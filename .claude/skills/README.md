@@ -18,3 +18,16 @@ folders and update the commit hash above.
 **Known difference:** `build-mcp-server/references/deploy-cloudflare-workers.md` still uses Cloudflare's
 `McpAgent` class, which Cloudflare has since deprecated. The bootcamp steps use the stateless
 `createMcpHandler` instead, and their prompts say so; follow the step prompts where they differ.
+
+## karpathy-guidelines (vendored)
+
+`karpathy-guidelines` is copied unchanged from
+[`multica-ai/andrej-karpathy-skills`](https://github.com/multica-ai/andrej-karpathy-skills)
+(`skills/karpathy-guidelines`), at commit `2c606141936f1eeef17fa3043a72095b4765b9c2` (2026-04-20). It is licensed under MIT
+(declared in its `SKILL.md` frontmatter; the upstream repo ships no separate `LICENSE` file).
+
+It is a short set of coding guidelines: think before coding, simplicity first, surgical changes,
+goal-driven execution. Claude loads it when writing, reviewing or refactoring code.
+
+To update, copy `skills/karpathy-guidelines/SKILL.md` from a newer commit of that repo and update
+the commit hash above.
