@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-03",
+  "main": "src/index.ts",
+  // Set to the day this step was created. Node.js compatibility is on by
+  // default for dates from 2026-08-04, so no nodejs_compat flag is needed.
+  "compatibility_date": "2026-11-28",
+  "kv_namespaces": [
+    {
+      // The notes store. Create it with `npx wrangler kv namespace create NOTES`
+      // and paste the "id" it prints below. wrangler dev and the tests use a
+      // local copy, so they work before the id is set.
+      "binding": "NOTES",
+      "id": "609bdef2663348a9a0695f8a26e093d7",
+    },
+  ],
+}
