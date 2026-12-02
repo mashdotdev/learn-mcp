@@ -1,0 +1,46 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-04",
+  "main": "src/index.ts",
+  // Set to the day this step was created. Node.js compatibility is on by
+  // default for dates from 2026-08-04, so no nodejs_compat flag is needed.
+  "compatibility_date": "2026-11-30",
+  // Bundling workaround. Better Auth loads some of its code with a dynamic
+  // import(), so esbuild initialises Zod lazily. The MCP SDK imports "zod/v4",
+  // a re-export file that esbuild flattens, losing the call that initialises
+  // Zod first, and the Worker crashes at startup ("ZodLazy is not a
+  // constructor"). In Zod 4, "zod" and "zod/v4" export the same API, so we
+  // point "zod/v4" at the ESM "zod" entry file, which esbuild initialises
+  // correctly. (Aliasing to the bare "zod" pulled in a second, CommonJS copy.)
+  "alias": {
+    "zod/v4": "./node_modules/zod/index.js",
+  },
+  "vars": {
+    // The public base URL of this Worker. Better Auth uses it as the OAuth
+    // issuer, and /mcp under it is the resource that tokens are bound to.
+    // .dev.vars overrides it with http://localhost:8787 for local runs.
+    "BETTER_AUTH_URL": "https://learn-mcp-step-04.mashrtx7.workers.dev",
+  },
+  "d1_databases": [
+    {
+      // Auth data only: users, sessions, OAuth clients and tokens, companies
+      // and memberships. Create it with
+      // `npx wrangler d1 create learn-mcp-step-04-auth` and paste the
+      // "database_id" it prints below. Local runs and tests use a local copy,
+      // so they work before the id is set.
+      "binding": "AUTH_DB",
+      "database_name": "learn-mcp-step-04-auth",
+      "database_id": "935c478c-581f-41ea-84f4-7b7802cd44b3",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "kv_namespaces": [
+    {
+      // The notes store, separate from step 3's. Create it with
+      // `npx wrangler kv namespace create learn-mcp-step-04-notes` and paste
+      // the "id" it prints below. wrangler dev and the tests use a local copy.
+      "binding": "NOTES",
+      "id": "512a0c17dba7407fa08ff520eb58e60d",
+    },
+  ],
+}

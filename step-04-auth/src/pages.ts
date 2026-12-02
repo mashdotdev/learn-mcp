@@ -1,0 +1,172 @@
+// The three pages a person sees while connecting Claude or ChatGPT:
+//   /sign-in         sign in, or create an account
+//   /choose-company  pick a company (only for people in more than one)
+//   /consent         allow or deny the AI app
+//
+// Better Auth redirects to each page with a signed copy of the OAuth request
+// in the query string. The page sends that back unchanged as oauth_query, and
+// Better Auth checks the signature and answers with the next URL to go to.
+// Plain HTML and a small script, so there's nothing to build or bundle.
+
+const PAGES: Record<string, { title: string; body: string; script: string }> = {
+  "/sign-in": {
+    title: "Sign in to Stockroom",
+    body: `
+      <h1>Sign in to Stockroom</h1>
+      <p class="muted">to connect your AI app to your notes.</p>
+      <form id="form">
+        <label id="name-row" hidden>Name <input name="name" autocomplete="name" maxlength="100"></label>
+        <label>Email <input name="email" type="email" autocomplete="email" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+        <button id="submit">Sign in</button>
+      </form>
+      <p><a href="#" id="toggle">New here? Create an account</a></p>`,
+    script: `
+      let signUp = false;
+      const form = document.getElementById("form");
+      document.getElementById("toggle").onclick = (e) => {
+        e.preventDefault();
+        signUp = !signUp;
+        document.getElementById("name-row").hidden = !signUp;
+        form.name.required = signUp;
+        form.password.autocomplete = signUp ? "new-password" : "current-password";
+        document.getElementById("submit").textContent = signUp ? "Create account" : "Sign in";
+        e.target.textContent = signUp ? "Already have an account? Sign in" : "New here? Create an account";
+      };
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        const body = { email: form.email.value, password: form.password.value };
+        if (signUp) body.name = form.name.value;
+        run(() => post(signUp ? "/sign-up/email" : "/sign-in/email", body));
+      };`,
+  },
+  "/choose-company": {
+    title: "Choose a company",
+    body: `
+      <h1>Choose a company</h1>
+      <p class="muted">Your AI app will work with this company's data until you reconnect.</p>
+      <div id="companies">Loading…</div>`,
+    script: `
+      (async () => {
+        const list = document.getElementById("companies");
+        const res = await fetch("/api/auth/organization/list");
+        const companies = res.ok ? await res.json() : [];
+        list.textContent = companies.length ? "" : "Couldn't load your companies. Reload the page.";
+        for (const company of companies) {
+          const button = document.createElement("button");
+          button.textContent = company.name;
+          // Make it the session's active company, then let Better Auth
+          // continue. The server checks the membership again, so editing
+          // this request can't pick someone else's company.
+          button.onclick = () => run(async () => {
+            await post("/organization/set-active", { organizationId: company.id }, false);
+            return post("/oauth2/continue", { postLogin: true });
+          });
+          list.append(button);
+        }
+      })();`,
+  },
+  "/consent": {
+    title: "Allow access?",
+    body: `
+      <h1>Allow <span id="client">this app</span> to use Stockroom?</h1>
+      <p class="muted">It will be able to read, create and delete your notes in the company you chose, until you disconnect it.</p>
+      <p id="identity"></p>
+      <p class="muted">After you answer, you'll be sent to <strong id="return-to"></strong>. Only allow access if that's the AI app you're connecting.</p>
+      <p class="muted">Requested permissions: <span id="scopes"></span></p>
+      <button id="allow">Allow</button>
+      <button id="deny" class="secondary">Deny</button>`,
+    script: `
+      const params = new URLSearchParams(location.search);
+      document.getElementById("scopes").textContent = params.get("scope") || "none";
+      // Anyone can register an app (open DCR) and call it "Claude", so the
+      // name alone proves nothing. A client ID that is an https URL (CIMD) was
+      // fetched from that domain, which does tell you who it is. These values
+      // come from the signed query, so they can't be edited without breaking
+      // the signature.
+      const clientId = params.get("client_id") || "";
+      const identity = document.getElementById("identity");
+      if (clientId.startsWith("https://")) {
+        identity.textContent = "Identity checked: this app is published by " + new URL(clientId).hostname + ".";
+      } else {
+        identity.textContent = "This app registered itself, so its name isn't verified.";
+        identity.className = "warning";
+      }
+      try {
+        document.getElementById("return-to").textContent = new URL(params.get("redirect_uri") || "").host;
+      } catch {
+        document.getElementById("return-to").textContent = "an unknown address";
+      }
+      fetch("/api/auth/oauth2/public-client?client_id=" + encodeURIComponent(params.get("client_id") || ""))
+        .then((res) => (res.ok ? res.json() : null))
+        .then((client) => {
+          if (client && client.client_name) document.getElementById("client").textContent = client.client_name;
+        });
+      document.getElementById("allow").onclick = () => run(() => post("/oauth2/consent", { accept: true }));
+      document.getElementById("deny").onclick = () => run(() => post("/oauth2/consent", { accept: false }));`,
+  },
+};
+
+// Shared by every page: POST to Better Auth with the signed OAuth request
+// attached, then follow the URL it returns.
+const SHARED_SCRIPT = `
+  const oauthQuery = location.search.slice(1);
+  async function post(path, body, withOAuthQuery = true) {
+    const res = await fetch("/api/auth" + path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(withOAuthQuery ? { ...body, oauth_query: oauthQuery } : body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || data.error_description || "Something went wrong. Please try again.");
+    return data;
+  }
+  async function run(action) {
+    const error = document.getElementById("error");
+    error.textContent = "";
+    try {
+      const data = await action();
+      if (data && data.url) location.href = data.url;
+      else error.textContent = "Done. You can close this window.";
+    } catch (e) {
+      error.textContent = e.message;
+    }
+  }`;
+
+const STYLE = `
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 26rem; margin: 4rem auto; padding: 0 1rem; color-scheme: light dark; }
+  label { display: block; margin: 0 0 .75rem; }
+  input { display: block; width: 100%; box-sizing: border-box; padding: .5rem; margin-top: .25rem; font: inherit; }
+  button { display: block; width: 100%; padding: .6rem; margin: .5rem 0; font: inherit; cursor: pointer; }
+  .muted { opacity: .75; }
+  #error, .warning { color: #d33; }`;
+
+// Returns the page for this path, or null if the path isn't one of ours.
+export function renderPage(pathname: string): Response | null {
+  const page = PAGES[pathname];
+  if (!page) return null;
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${page.title}</title>
+<style>${STYLE}</style>
+</head>
+<body>
+${page.body}
+<p id="error" role="alert"></p>
+<script>${SHARED_SCRIPT}${page.script}</script>
+</body>
+</html>`;
+  return new Response(html, {
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      // These pages grant access, so no other site may frame them
+      // (clickjacking), and they load nothing from anywhere else.
+      "content-security-policy":
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      "cache-control": "no-store",
+    },
+  });
+}
