@@ -18,8 +18,8 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import pg from "pg";
+import { copyDemoData, DEMO_ORG } from "../src/demo-data.ts";
 
-export const DEMO_ORG = "demo-company";
 const D1_DATABASE = "learn-mcp-step-05-auth";
 // Strict, because these values end up in a D1 command (wrangler d1 execute
 // takes no query parameters). Anything else is refused before it gets there.
@@ -81,57 +81,6 @@ function findCompany(where: "--remote" | "--local"): Company {
   return companies[0]!;
 }
 
-// Each table is copied by matching natural keys, so the copies get new IDs in
-// your company and their foreign keys point at your company's rows, never the
-// demo's. ON CONFLICT DO NOTHING makes a second run add only what's missing.
-export const COPY_STEPS: { table: string; sql: string }[] = [
-  {
-    table: "categories",
-    sql: `INSERT INTO categories (org_id, name)
-          SELECT $2::text, name FROM categories WHERE org_id = $1::text
-          ON CONFLICT (org_id, name) DO NOTHING`,
-  },
-  {
-    table: "customers",
-    sql: `INSERT INTO customers (org_id, name, email, city)
-          SELECT $2::text, name, email, city FROM customers WHERE org_id = $1::text
-          ON CONFLICT (org_id, email) DO NOTHING`,
-  },
-  {
-    table: "products",
-    sql: `INSERT INTO products (org_id, category_id, name, list_price)
-          SELECT $2::text, mine.category_id, p.name, p.list_price
-          FROM products p
-          JOIN categories demo ON demo.org_id = p.org_id AND demo.category_id = p.category_id
-          JOIN categories mine ON mine.org_id = $2::text AND mine.name = demo.name
-          WHERE p.org_id = $1::text
-          ON CONFLICT (org_id, name) DO NOTHING`,
-  },
-  {
-    table: "orders",
-    sql: `INSERT INTO orders (org_id, order_no, customer_id, order_date)
-          SELECT $2::text, o.order_no, mine.customer_id, o.order_date
-          FROM orders o
-          JOIN customers demo ON demo.org_id = o.org_id AND demo.customer_id = o.customer_id
-          JOIN customers mine ON mine.org_id = $2::text AND mine.email = demo.email
-          WHERE o.org_id = $1::text
-          ORDER BY o.order_no
-          ON CONFLICT (org_id, order_no) DO NOTHING`,
-  },
-  {
-    table: "order_items",
-    sql: `INSERT INTO order_items (org_id, order_id, line_no, product_id, quantity, unit_price)
-          SELECT $2::text, my_order.order_id, i.line_no, my_product.product_id, i.quantity, i.unit_price
-          FROM order_items i
-          JOIN orders   demo_order   ON demo_order.org_id = i.org_id AND demo_order.order_id = i.order_id
-          JOIN products demo_product ON demo_product.org_id = i.org_id AND demo_product.product_id = i.product_id
-          JOIN orders   my_order     ON my_order.org_id = $2::text AND my_order.order_no = demo_order.order_no
-          JOIN products my_product   ON my_product.org_id = $2::text AND my_product.name = demo_product.name
-          WHERE i.org_id = $1::text
-          ON CONFLICT (org_id, order_id, line_no) DO NOTHING`,
-  },
-];
-
 async function main(): Promise<void> {
   const remote = process.argv.includes("--remote");
   const local = process.argv.includes("--local");
@@ -151,9 +100,8 @@ async function main(): Promise<void> {
   try {
     // All or nothing: a failure part-way leaves your company as it was.
     await client.query("BEGIN");
-    for (const step of COPY_STEPS) {
-      const result = await client.query(step.sql, [DEMO_ORG, company.id]);
-      console.log(`  ${step.table.padEnd(12)} ${result.rowCount} added`);
+    for (const { table, added } of await copyDemoData(client, company.id)) {
+      console.log(`  ${table.padEnd(12)} ${added} added`);
     }
     await client.query("COMMIT");
   } catch (err) {
@@ -165,10 +113,7 @@ async function main(): Promise<void> {
   console.log("Done. Your signed-in account now sees this data through the tools.");
 }
 
-// Only when run as a script, so the copy steps can be imported and tested.
-if (import.meta.main) {
-  main().catch((err: unknown) => {
-    console.error(`Seed stopped. ${(err as Error).message}`);
-    process.exitCode = 1;
-  });
-}
+main().catch((err: unknown) => {
+  console.error(`Seed stopped. ${(err as Error).message}`);
+  process.exitCode = 1;
+});

@@ -172,8 +172,36 @@ Every foreign key in the diagram is a pair: `org_id` plus the ID.
 - Pair `--remote` (the deployed auth database) with the `step-05` Neon branch by setting `DATABASE_URL` for that run. Pair `--local` with `.dev.vars`.
 - Tested in a rolled-back transaction: a copy into a test company gave 7 / 12 / 16 / 167 / 427 rows and the same $25,172.40. A second pass added 0 rows, and no order pointed at another company's customer.
 
-## Things to remember for the tools (prompt 6)
+## The tools (prompt 6)
 
-- `pg` returns Postgres `bigint` values, including `count(*)`, as strings. Cast them in SQL (`count(*)::int`).
-- `pg` turns a `date` into a JavaScript `Date` at local midnight, which shifts the day outside UTC. Return dates as text (`order_date::text`).
-- Every query filters by `org_id` from the verified caller, never from tool input. Step 6 adds row-level security on top.
+Three tools replace the KV notes tools. They are all read-only (`readOnlyHint: true`), and `list_company_members` from step 4 stays.
+
+| Tool | Input (all from fixed choices) | What it returns |
+|---|---|---|
+| `describe_schema` | optional `table`: one of the five | Each table's purpose, columns and types, primary key, foreign keys, unique rules, checks, and the caller's row count. Read live from Postgres's catalog, so it always matches the migrations. |
+| `answer_business_question` | `question`: one of ten; optional `from`/`to` dates; `limit` 1–25 | Rows for that question, plus a short text summary. |
+| `compare_designs` | `comparison`: `customer_details`, `product_catalog`, `revenue_by_category` or `total_revenue` | The question answered from `staging.flat_sales` and from the normalized tables, with the differences and the anomalies behind them. |
+
+The ten questions are `monthly_revenue`, `top_products`, `top_customers`, `revenue_by_category`, `revenue_by_city`, `average_order_value`, `price_changes`, `lapsed_customers`, `slow_moving_products` and `orders_by_weekday`.
+
+**Never SQL from the model.** Each question is a fixed query in `src/questions.ts`. The model picks a name from an enum, and its dates and limit reach Postgres only as parameters (`$2`, `$3`, `$4`), so they can change *which* rows come back, never *what the query does*. An unknown question name is rejected by the schema with the list of valid ones. A test checks that no tool takes an input named `sql`, `query` or any company or user ID.
+
+**Scoped to the caller's company.** `$1` is always `caller.orgId`, taken from the verified token. Every table in every query is filtered or joined on it. Tests prove the scoping: Alice's company holds the demo data and Bob's is empty. Bob gets no rows from any question, a zero count in every table and a "no sales data yet" message, never Alice's figures.
+
+**The one shared table.** `compare_designs` reads `staging.flat_sales`, which has no `org_id`. It is the fixed demo spreadsheet from migration 0001, the same for every company, and no real company's data is ever written to it. The tool's description and every answer say so. The normalized side of each comparison is the caller's own company.
+
+**Honest empty answers.** When a company has no sales rows, every tool says so and points to `npm run db:seed`. It never reports "0 revenue" as if that were real.
+
+What `compare_designs` finds in the demo data:
+- **`customer_details`:** Hilltop Market has 2 cities (Austin, Round Rock), and Blue Bay Deli has 2 emails. The normalized tables have one of each.
+- **`total_revenue`:** the spreadsheet adds up to 24,501.10, against 25,172.40 normalized. The 671.30 gap is the 5 rows with lists in their cells, which can't be multiplied.
+- **`revenue_by_category`:** every category is short in the spreadsheet, and `Breakfast` shows up as a category of its own (64.60).
+- **`product_catalog`:** the spreadsheet seems to have 21 products, 5 of which are two products in one cell. Rolled Oats has two categories, and Saffron's only row is a delete anomaly waiting to happen.
+
+How results are shaped for the model:
+- Counts are cast to `int`. `pg` returns Postgres's `bigint` as a string.
+- Money is rounded to cents.
+- Dates are returned as `YYYY-MM-DD` text. Otherwise `pg` turns a `date` into a JavaScript `Date` at local midnight, which shifts the day outside UTC.
+- Ranked questions are capped at 25 rows.
+
+Step 6 adds row-level security, so Postgres enforces the company filter even if a query forgets it.

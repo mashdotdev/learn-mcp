@@ -68,6 +68,7 @@ async function callTool(
 
 interface ListedTool {
   name: string;
+  inputSchema?: { properties?: Record<string, unknown> };
   outputSchema?: unknown;
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }
@@ -110,14 +111,30 @@ async function listTools(): Promise<ListedTool[]> {
 describe("tool metadata", () => {
   // Hosts use these hints to decide what to auto-approve and what to confirm,
   // so a wrong hint is a real bug, not a cosmetic one. The KV notes tools are
-  // gone in step 5; the sales tools on Neon join this list in prompt 6.
+  // gone in step 5, replaced by read-only tools over the sales data on Neon.
   it("lists only the step 5 tools, each marked read-only", async () => {
     const tools = new Map((await listTools()).map((t) => [t.name, t]));
-    expect([...tools.keys()].sort()).toEqual(["list_company_members"]);
-    expect(tools.get("list_company_members")?.annotations).toMatchObject({
-      readOnlyHint: true,
-      destructiveHint: false,
-    });
+    expect([...tools.keys()].sort()).toEqual([
+      "answer_business_question",
+      "compare_designs",
+      "describe_schema",
+      "list_company_members",
+    ]);
+    for (const [name, tool] of tools) {
+      expect(tool.annotations, name).toMatchObject({
+        readOnlyHint: true,
+        destructiveHint: false,
+      });
+    }
+  });
+
+  it("never takes SQL, or a company or user ID, as input", async () => {
+    for (const tool of await listTools()) {
+      const inputs = Object.keys(tool.inputSchema?.properties ?? {});
+      for (const forbidden of ["sql", "query", "orgId", "org_id", "userId", "companyId"]) {
+        expect(inputs, tool.name).not.toContain(forbidden);
+      }
+    }
   });
 
   it("gives every tool an output schema", async () => {
