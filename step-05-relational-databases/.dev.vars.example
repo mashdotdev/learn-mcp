@@ -1,0 +1,14 @@
+# Copy to .dev.vars for local runs. .dev.vars is gitignored: never commit it.
+# Local base URL; overrides the deployed URL in wrangler.jsonc.
+BETTER_AUTH_URL=http://localhost:8787
+# Signs sessions and encrypts Better Auth's secrets. Generate your own, e.g.
+#   node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+# In production set it with: npx wrangler secret put BETTER_AUTH_SECRET
+BETTER_AUTH_SECRET=replace-with-a-long-random-value
+# Neon connection string for local runs and migrations: your step-05-dev
+# branch, pooled endpoint (the host ends in -pooler), with sslmode=verify-full
+# so the server certificate is always checked. Get it with
+#   npx neonctl connection-string step-05-dev --pooled
+# In production set the step-05 branch's string with:
+#   npx wrangler secret put DATABASE_URL
+DATABASE_URL=postgresql://user:password@ep-example-pooler.us-east-1.aws.neon.tech/neondb?sslmode=verify-full

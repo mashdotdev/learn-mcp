@@ -1,0 +1,138 @@
+import { exports } from "cloudflare:workers";
+import { beforeAll, describe, expect, it } from "vitest";
+import { connectNewUser } from "./oauth";
+
+const PROTOCOL_VERSION = "2026-07-28";
+
+// /mcp needs a signed-in user's access token from step 4 on.
+let token: string;
+beforeAll(async () => {
+  const connection = await connectNewUser();
+  token = connection.token;
+});
+
+interface ToolReply {
+  result: {
+    isError?: boolean;
+    content: { type: string; text: string }[];
+    structuredContent?: Record<string, unknown>;
+  };
+}
+
+let nextId = 1;
+
+// Sends one tools/call the way a 2026-07-28 client does: the method and tool
+// name in headers, and the protocol version and capabilities in _meta.
+async function callTool(
+  name: string,
+  args: Record<string, unknown>,
+): Promise<ToolReply> {
+  const response = await exports.default.fetch("http://example.com/mcp", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": PROTOCOL_VERSION,
+      "Mcp-Method": "tools/call",
+      "Mcp-Name": name,
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: nextId++,
+      method: "tools/call",
+      params: {
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+        name,
+        arguments: args,
+      },
+    }),
+  });
+  expect(response.status).toBe(200);
+
+  // The handler may answer as plain JSON or as a one-event SSE stream.
+  const text = await response.text();
+  const json = text.startsWith("{")
+    ? text
+    : text
+        .split("\n")
+        .find((line) => line.startsWith("data: "))
+        ?.slice("data: ".length);
+  if (json === undefined)
+    throw new Error(`No JSON-RPC message in response: ${text}`);
+  return JSON.parse(json) as ToolReply;
+}
+
+interface ListedTool {
+  name: string;
+  outputSchema?: unknown;
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+}
+
+// Asks the server for its tool list, as a client does before showing tools.
+async function listTools(): Promise<ListedTool[]> {
+  const response = await exports.default.fetch("http://example.com/mcp", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": PROTOCOL_VERSION,
+      "Mcp-Method": "tools/list",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: nextId++,
+      method: "tools/list",
+      params: {
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
+          "io.modelcontextprotocol/clientCapabilities": {},
+        },
+      },
+    }),
+  });
+  const text = await response.text();
+  const json = text.startsWith("{")
+    ? text
+    : text
+        .split("\n")
+        .find((line) => line.startsWith("data: "))
+        ?.slice("data: ".length);
+  if (json === undefined)
+    throw new Error(`No JSON-RPC message in response: ${text}`);
+  return (JSON.parse(json) as { result: { tools: ListedTool[] } }).result.tools;
+}
+
+describe("tool metadata", () => {
+  // Hosts use these hints to decide what to auto-approve and what to confirm,
+  // so a wrong hint is a real bug, not a cosmetic one. The KV notes tools are
+  // gone in step 5; the sales tools on Neon join this list in prompt 6.
+  it("lists only the step 5 tools, each marked read-only", async () => {
+    const tools = new Map((await listTools()).map((t) => [t.name, t]));
+    expect([...tools.keys()].sort()).toEqual(["list_company_members"]);
+    expect(tools.get("list_company_members")?.annotations).toMatchObject({
+      readOnlyHint: true,
+      destructiveHint: false,
+    });
+  });
+
+  it("gives every tool an output schema", async () => {
+    for (const tool of await listTools()) {
+      expect(tool.outputSchema, tool.name).toBeDefined();
+    }
+  });
+});
+
+describe("tool results", () => {
+  it("returns a short text summary next to the structured content", async () => {
+    // connectNewUser creates the company, so this user is its admin.
+    const reply = await callTool("list_company_members", {});
+    expect(reply.result.isError).toBeFalsy();
+    expect(reply.result.content[0]?.text).toMatch(/^1 member\(s\):/);
+    expect(reply.result.structuredContent?.members).toHaveLength(1);
+  });
+});
