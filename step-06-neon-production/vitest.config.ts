@@ -1,5 +1,5 @@
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { defineConfig } from "vitest/config";
 
@@ -29,6 +29,13 @@ export default defineConfig({
           // A real database can't be faked here, so this one is your dev
           // branch (see above), or empty to skip the Neon tests.
           DATABASE_URL,
+          // The server's source, for test/query-check.test.ts: workerd can't
+          // read files, so they are read here, in Node, on every run.
+          SOURCE_FILES: Object.fromEntries(
+            readdirSync("src")
+              .filter((f) => f.endsWith(".ts"))
+              .map((f) => [f, readFileSync(`src/${f}`, "utf8")]),
+          ),
           // Read in Node, applied to D1 by test/apply-migrations.ts.
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
         },
@@ -38,6 +45,10 @@ export default defineConfig({
   // The first run on a fresh clone pre-bundles dependencies and can pass 5 s.
   test: {
     testTimeout: 30_000,
+    // beforeAll/afterAll create and delete whole test companies on Neon
+    // (the data matrix copies the demo data twice), many round trips from a
+    // laptop while other test files run at the same time.
+    hookTimeout: 60_000,
     setupFiles: ["./test/apply-migrations.ts"],
   },
 });

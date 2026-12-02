@@ -5,15 +5,18 @@ import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { type Auth, createAuth, ORG_CLAIM } from "./auth";
 import { COMPARISONS, compareDesigns, comparisonHelp } from "./compare";
-import { withDb } from "./db";
+import { forTenant } from "./db";
 import { getMembership, listCompanyMembers } from "./members";
 import { renderPage } from "./pages";
+import { createOrder, decodeCursor, listOrders } from "./orders";
 import {
   answerQuestion,
   companyHasOrders,
   QUESTIONS,
   questionHelp,
   questionTitle,
+  SUMMARY_GROUPS,
+  salesSummary,
 } from "./questions";
 import { describeSchema, TABLES } from "./schema-info";
 
@@ -56,17 +59,34 @@ function toolError(text: string) {
 // Wraps a tool handler so an unexpected failure (a database that can't be
 // reached, a query that breaks) becomes a safe, recoverable error instead of a thrown one. The
 // SDK would otherwise send the raw exception message to the model, which it
-// can't act on and which may expose internal details. The real error goes to
-// the Worker's logs, named by tool, so you can still debug it.
+// can't act on and which may expose internal details.
+//
+// What reaches the Worker's logs is deliberately thin (book lesson 19.10):
+// the tool, the company, and the error's name, Postgres code and constraint.
+// Never the message, the detail, the SQL or any row: Postgres messages can
+// quote values ("Key (org_id, email)=(..., ...) already exists"), and logs are
+// read by people and systems that must not see one company's data. The code
+// and constraint are enough to find the failing query.
 function safely<Args extends unknown[], Result>(
   tool: string,
+  orgId: string,
   handler: (...args: Args) => Promise<Result>,
 ): (...args: Args) => Promise<Result | ReturnType<typeof toolError>> {
   return async (...args) => {
     try {
       return await handler(...args);
     } catch (err) {
-      console.error(`${tool} failed`, err);
+      const e = err as { name?: string; code?: string; constraint?: string };
+      console.error(
+        JSON.stringify({
+          event: "tool_failed",
+          tool,
+          orgId,
+          error: e.name ?? "Error",
+          code: e.code ?? null,
+          constraint: e.constraint ?? null,
+        }),
+      );
       return toolError(
         `${tool} failed because of a temporary server problem, not a problem with your input. Try once more, and if it fails again, tell the user the Stockroom data service is unavailable.`,
       );
@@ -123,7 +143,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safely("list_company_members", async () => {
+    safely("list_company_members", caller.orgId, async () => {
       // The role was read from the membership table on this request, so a
       // demoted admin loses this tool on their very next call.
       if (caller.role !== "admin") {
@@ -187,8 +207,8 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       }),
       annotations: READ_ONLY,
     },
-    safely("describe_schema", async ({ table }) => {
-      const tables = await withDb((db) => describeSchema(db, caller.orgId, table));
+    safely("describe_schema", caller.orgId, async ({ table }) => {
+      const tables = await forTenant(caller, (db) => describeSchema(db, caller.orgId, table), { readOnly: true });
       const text = tables
         .map((t) => {
           const fks = t.foreignKeys
@@ -253,14 +273,14 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       }),
       annotations: READ_ONLY,
     },
-    safely("answer_business_question", async ({ question, from, to, limit }) => {
+    safely("answer_business_question", caller.orgId, async ({ question, from, to, limit }) => {
       if (from && to && from > to) {
         return toolError(`from (${from}) is after to (${to}). Swap them, or omit one.`);
       }
-      const { rows, hasOrders } = await withDb(async (db) => {
+      const { rows, hasOrders } = await forTenant(caller, async (db) => {
         const rows = await answerQuestion(db, question, { orgId: caller.orgId, from, to, limit });
         return { rows, hasOrders: rows.length > 0 || (await companyHasOrders(db, caller.orgId)) };
-      });
+      }, { readOnly: true });
       const title = questionTitle(question);
       const period = from || to ? ` (${from ?? "start"} to ${to ?? "end"})` : "";
       const text = !hasOrders
@@ -271,6 +291,283 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       return {
         content: [{ type: "text", text }],
         structuredContent: { question, title, from: from ?? null, to: to ?? null, rows },
+      };
+    }),
+  );
+
+  // --- Production data tools (step 6): pages and summaries ------------------
+  // Both keep their replies small on purpose: a page of at most 50 orders, or
+  // at most 25 groups plus one totals row. The model asks for more only if it
+  // needs it, instead of receiving a whole table.
+
+  // Date filters shared by the step 6 tools.
+  const fromDate = z.iso
+    .date({ error: "from must be a date like '2026-01-01'." })
+    .optional()
+    .describe("Only orders on or after this date, YYYY-MM-DD. Omit for no lower bound.");
+  const toDate = z.iso
+    .date({ error: "to must be a date like '2026-06-30'." })
+    .optional()
+    .describe("Only orders on or before this date, YYYY-MM-DD. Omit for no upper bound.");
+
+  server.registerTool(
+    "list_orders",
+    {
+      title: "List orders",
+      description:
+        "List the user's company's individual orders, newest first, one page at a time: order number, date, customer, city, number of lines, units and order total. Use when the user wants to see, find or browse specific orders, e.g. 'orders from Blue Bay Deli in March' or 'recent orders with olive oil'. Filter by date range, customer (part of the name or email) and product (part of the name). If next_cursor is not null there are more orders: call again with the same filters and cursor set to next_cursor, but only if the user needs more. For totals or rankings use get_sales_summary instead of paging through everything.",
+      inputSchema: z.object({
+        from: fromDate,
+        to: toDate,
+        customer: z
+          .string()
+          .trim()
+          .min(1, { error: "customer can't be empty. Omit it to include all customers." })
+          .max(100, { error: "customer can be at most 100 characters." })
+          .optional()
+          .describe("Only orders from customers whose name or email contains this text (case-insensitive)."),
+        product: z
+          .string()
+          .trim()
+          .min(1, { error: "product can't be empty. Omit it to include all products." })
+          .max(100, { error: "product can be at most 100 characters." })
+          .optional()
+          .describe("Only orders with at least one line for a product whose name contains this text (case-insensitive)."),
+        limit: z
+          .number({ error: "limit must be a number from 1 to 50." })
+          .int({ error: "limit must be a whole number from 1 to 50." })
+          .min(1, { error: "limit must be at least 1." })
+          .max(50, { error: "limit can be at most 50." })
+          .default(20)
+          .describe("Orders per page, 1 to 50. Defaults to 20."),
+        cursor: z
+          .string()
+          .max(200, { error: "cursor is too long. Pass next_cursor exactly as returned." })
+          .optional()
+          .describe("next_cursor from the previous page, unchanged. Omit for the first page."),
+      }),
+      outputSchema: z.object({
+        orders: z.array(
+          z.object({
+            order_no: z.string(),
+            order_date: z.string(),
+            customer: z.string(),
+            city: z.string(),
+            lines: z.number(),
+            units: z.number(),
+            total: z.number(),
+          }),
+        ),
+        next_cursor: z.string().nullable(),
+      }),
+      annotations: READ_ONLY,
+    },
+    safely("list_orders", caller.orgId, async ({ from, to, customer, product, limit, cursor }) => {
+      if (from && to && from > to) {
+        return toolError(`from (${from}) is after to (${to}). Swap them, or omit one.`);
+      }
+      const after = cursor === undefined ? undefined : decodeCursor(cursor);
+      if (cursor !== undefined && !after) {
+        return toolError(
+          "cursor isn't a valid next_cursor. Pass next_cursor exactly as the previous page returned it, or omit cursor to start from the newest order.",
+        );
+      }
+      const { orders, nextCursor, hasOrders } = await forTenant(caller, async (db) => {
+        const page = await listOrders(db, caller.orgId, { from, to, customer, product }, limit, after);
+        return { ...page, hasOrders: page.orders.length > 0 || (await companyHasOrders(db, caller.orgId)) };
+      }, { readOnly: true });
+      const lines = orders.map(
+        (o) =>
+          `- ${o.order_no} ${o.order_date} ${o.customer} (${o.city}): ${o.lines} line(s), ${o.units} unit(s), ${o.total.toFixed(2)}`,
+      );
+      const text = !hasOrders
+        ? NO_SALES_DATA
+        : orders.length === 0
+          ? after
+            ? "No more orders: that was the last page."
+            : "No orders match these filters. Try a wider date range or a shorter customer or product text."
+          : [
+              `${orders.length} order(s), newest first:`,
+              ...lines,
+              nextCursor
+                ? `More orders match. For the next page, call list_orders again with the same filters and cursor "${nextCursor}".`
+                : "That is the last page.",
+            ].join("\n");
+      return {
+        content: [{ type: "text", text }],
+        structuredContent: { orders, next_cursor: nextCursor },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "get_sales_summary",
+    {
+      title: "Summarize sales",
+      description:
+        "Summarize the user's company's sales for a period: overall totals (orders, revenue, average, smallest and largest order) plus revenue and orders grouped by month, product or customer. Use for questions like 'how did we do this quarter', 'sales by month', 'which products or customers bring in the most'. group_by=month gives the latest months in the range, oldest first; product and customer give the highest revenue first. For individual orders use list_orders; for other analyses (categories, cities, price changes, lapsed customers, weekdays) use answer_business_question.",
+      inputSchema: z.object({
+        group_by: z
+          .enum(SUMMARY_GROUPS, { error: `group_by must be one of: ${SUMMARY_GROUPS.join(", ")}.` })
+          .describe("Group revenue by month, product or customer."),
+        from: fromDate,
+        to: toDate,
+        limit: z
+          .number({ error: "limit must be a number from 1 to 25." })
+          .int({ error: "limit must be a whole number from 1 to 25." })
+          .min(1, { error: "limit must be at least 1." })
+          .max(25, { error: "limit can be at most 25." })
+          .default(12)
+          .describe("At most this many groups (months, products or customers), 1 to 25. Defaults to 12."),
+      }),
+      outputSchema: z.object({
+        group_by: z.enum(SUMMARY_GROUPS),
+        from: z.string().nullable(),
+        to: z.string().nullable(),
+        totals: resultRow.nullable(),
+        groups: z.array(resultRow),
+        truncated: z.boolean(),
+      }),
+      annotations: READ_ONLY,
+    },
+    safely("get_sales_summary", caller.orgId, async ({ group_by, from, to, limit }) => {
+      if (from && to && from > to) {
+        return toolError(`from (${from}) is after to (${to}). Swap them, or omit one.`);
+      }
+      const { summary, hasOrders } = await forTenant(caller, async (db) => {
+        const summary = await salesSummary(db, group_by, { orgId: caller.orgId, from, to, limit });
+        return { summary, hasOrders: summary.totals !== null || (await companyHasOrders(db, caller.orgId)) };
+      }, { readOnly: true });
+      const period = from || to ? ` (${from ?? "start"} to ${to ?? "end"})` : "";
+      const t = summary.totals;
+      const text = !hasOrders
+        ? NO_SALES_DATA
+        : !t
+          ? `No orders${period}. Try a wider date range.`
+          : [
+              `Sales${period}: ${t.orders} orders, revenue ${t.revenue}, average order ${t.average_order_value} (smallest ${t.smallest_order}, largest ${t.largest_order}).`,
+              `By ${group_by}${summary.truncated ? ` (${group_by === "month" ? "latest" : "top"} ${summary.groups.length} only; raise limit or narrow the dates for more)` : ""}:`,
+              formatRows(summary.groups),
+            ].join("\n");
+      return {
+        content: [{ type: "text", text }],
+        structuredContent: { group_by, from: from ?? null, to: to ?? null, ...summary },
+      };
+    }),
+  );
+
+  // --- The first write tool ---------------------------------------------------
+  server.registerTool(
+    "create_order",
+    {
+      title: "Create an order",
+      description:
+        "Record a new sales order for an existing customer of the user's company: the customer's email, the order date (defaults to today) and 1 to 20 lines of product name and quantity. Each line's price is the product's current list price, set by the server; prices can't be chosen. Returns the new order number, lines and total. Only call this when the user has clearly asked to record an order, and confirm the customer, products and quantities with them first: each call creates a new order, so calling twice records it twice. It can't create customers or products, or change or delete orders.",
+      inputSchema: z.object({
+        customer_email: z
+          .email({ error: "customer_email must be an email address like orders@example.com." })
+          .max(254, { error: "customer_email can be at most 254 characters." })
+          .describe("The email of an existing customer of the user's company."),
+        order_date: z.iso
+          .date({ error: "order_date must be a date like '2026-11-30'." })
+          .optional()
+          .describe("The order date, YYYY-MM-DD, not in the future. Omit for today (UTC)."),
+        items: z
+          .array(
+            z.object({
+              product: z
+                .string()
+                .trim()
+                .min(1, { error: "Each item needs a product name." })
+                .max(100, { error: "A product name can be at most 100 characters." })
+                .describe("The product's exact name (case doesn't matter)."),
+              quantity: z
+                .number({ error: "quantity must be a number from 1 to 10000." })
+                .int({ error: "quantity must be a whole number from 1 to 10000." })
+                .min(1, { error: "quantity must be at least 1." })
+                .max(10_000, { error: "quantity can be at most 10000." })
+                .describe("How many units, 1 to 10000."),
+            }),
+          )
+          .min(1, { error: "items needs at least one line." })
+          .max(20, { error: "items can have at most 20 lines." })
+          .refine((items) => new Set(items.map((i) => i.product.toLowerCase())).size === items.length, {
+            error: "Each product may appear only once in items. Add the quantities together into one line.",
+          })
+          .describe("The order lines, each product at most once."),
+      }),
+      outputSchema: z.object({
+        order_no: z.string(),
+        order_date: z.string(),
+        customer: z.string(),
+        city: z.string(),
+        lines: z.array(
+          z.object({
+            line_no: z.number(),
+            product: z.string(),
+            quantity: z.number(),
+            unit_price: z.number(),
+            amount: z.number(),
+          }),
+        ),
+        total: z.number(),
+      }),
+      annotations: {
+        // It writes, so hosts should ask before running it.
+        readOnlyHint: false,
+        // It only adds a new order; nothing existing is changed or removed.
+        destructiveHint: false,
+        // Calling it twice creates two orders.
+        idempotentHint: false,
+        // It only touches this server's own database.
+        openWorldHint: false,
+      },
+    },
+    safely("create_order", caller.orgId, async ({ customer_email, order_date, items }) => {
+      const today = new Date().toISOString().slice(0, 10);
+      const orderDate = order_date ?? today;
+      if (orderDate > today) {
+        return toolError(`order_date (${orderDate}) is in the future. Use today (${today}) or an earlier date.`);
+      }
+      if (orderDate < "2000-01-01") {
+        return toolError(`order_date (${orderDate}) is before 2000. Check the date with the user.`);
+      }
+      let result;
+      try {
+        // One transaction for the lookups, the order and all its lines.
+        result = await forTenant(caller, (db) =>
+          createOrder(db, caller.orgId, { customerEmail: customer_email.toLowerCase(), orderDate, items }),
+        );
+      } catch (err) {
+        // A rule in the database refused the write (a check, a unique key or
+        // a foreign key: Postgres codes 23xxx). Name the rule, never the row
+        // values in the error's detail. The whole order was rolled back.
+        const code = (err as { code?: unknown }).code;
+        if (typeof code === "string" && code.startsWith("23")) {
+          const rule = (err as { constraint?: string }).constraint ?? "a data rule";
+          return toolError(
+            `The database refused this order (${rule}), so nothing was saved. Check the customer, products, quantities and date with the user and try again.`,
+          );
+        }
+        throw err;
+      }
+      if (!result.ok) return toolError(result.reason);
+      const o = result.order;
+      const lines = o.lines.map(
+        (l) => `- ${l.line_no}. ${l.product}: ${l.quantity} x ${l.unit_price.toFixed(2)} = ${l.amount.toFixed(2)}`,
+      );
+      return {
+        content: [
+          {
+            type: "text",
+            text: [
+              `Created order ${o.order_no} for ${o.customer} (${o.city}) on ${o.order_date}:`,
+              ...lines,
+              `Total: ${o.total.toFixed(2)}`,
+            ].join("\n"),
+          },
+        ],
+        structuredContent: o,
       };
     }),
   );
@@ -297,11 +594,11 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       }),
       annotations: READ_ONLY,
     },
-    safely("compare_designs", async ({ comparison }) => {
-      const { result, hasOrders } = await withDb(async (db) => ({
+    safely("compare_designs", caller.orgId, async ({ comparison }) => {
+      const { result, hasOrders } = await forTenant(caller, async (db) => ({
         result: await compareDesigns(db, caller.orgId, comparison),
         hasOrders: await companyHasOrders(db, caller.orgId),
-      }));
+      }), { readOnly: true });
       const text = [
         `${result.title}: flat spreadsheet vs your company's normalized tables.`,
         "Differences:",

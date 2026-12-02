@@ -224,6 +224,43 @@ export async function answerQuestion(db: Db, question: Question, input: Question
   return rows;
 }
 
+// --- get_sales_summary: totals by month, product or customer ---------------
+// No new SQL: each grouping is one of the questions above, and the overall
+// totals are average_order_value's single row. One query per fact means one
+// place to fix it, and the two tools can never disagree.
+export const SUMMARY_GROUPS = ["month", "product", "customer"] as const;
+export type SummaryGroup = (typeof SUMMARY_GROUPS)[number];
+
+const SUMMARY_QUESTION: Record<SummaryGroup, Question> = {
+  month: "monthly_revenue",
+  product: "top_products",
+  customer: "top_customers",
+};
+
+export interface SalesSummary {
+  // Orders, revenue, average/smallest/largest order for the whole period;
+  // null when there are no orders in it.
+  totals: Row | null;
+  // One row per month (oldest first) or per product/customer (highest
+  // revenue first), at most `limit` of them.
+  groups: Row[];
+  // True when there were more groups than `limit` and some were left out.
+  truncated: boolean;
+}
+
+export async function salesSummary(db: Db, groupBy: SummaryGroup, input: QuestionInput): Promise<SalesSummary> {
+  const [totals] = await answerQuestion(db, "average_order_value", input);
+  if (groupBy === "month") {
+    // monthly_revenue returns every month in range; keep the latest `limit`
+    // so a long history can't flood the model's context.
+    const months = await answerQuestion(db, SUMMARY_QUESTION.month, input);
+    return { totals: totals ?? null, groups: months.slice(-input.limit), truncated: months.length > input.limit };
+  }
+  // Ask for one more than needed, to know whether any were left out.
+  const groups = await answerQuestion(db, SUMMARY_QUESTION[groupBy], { ...input, limit: input.limit + 1 });
+  return { totals: totals ?? null, groups: groups.slice(0, input.limit), truncated: groups.length > input.limit };
+}
+
 // Whether the company has any orders at all, to tell "no sales data yet" apart
 // from "nothing in this period".
 export async function companyHasOrders(db: Db, orgId: string): Promise<boolean> {

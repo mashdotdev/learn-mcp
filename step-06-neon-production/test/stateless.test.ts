@@ -111,21 +111,35 @@ async function listTools(): Promise<ListedTool[]> {
 describe("tool metadata", () => {
   // Hosts use these hints to decide what to auto-approve and what to confirm,
   // so a wrong hint is a real bug, not a cosmetic one. The KV notes tools are
-  // gone in step 5, replaced by read-only tools over the sales data on Neon.
-  it("lists only the step 5 tools, each marked read-only", async () => {
+  // gone in step 5, replaced by read-only tools over the sales data on Neon;
+  // step 6 adds list_orders and get_sales_summary (read-only) and
+  // create_order, the first tool that writes.
+  it("lists only the expected tools, with the right hints", async () => {
     const tools = new Map((await listTools()).map((t) => [t.name, t]));
     expect([...tools.keys()].sort()).toEqual([
       "answer_business_question",
       "compare_designs",
+      "create_order",
       "describe_schema",
+      "get_sales_summary",
       "list_company_members",
+      "list_orders",
     ]);
     for (const [name, tool] of tools) {
+      if (name === "create_order") continue;
       expect(tool.annotations, name).toMatchObject({
         readOnlyHint: true,
         destructiveHint: false,
       });
     }
+    // Writes (so hosts ask first), only adds (nothing is destroyed), and a
+    // second call makes a second order (not idempotent).
+    expect(tools.get("create_order")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    });
   });
 
   it("never takes SQL, or a company or user ID, as input", async () => {
