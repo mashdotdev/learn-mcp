@@ -7,7 +7,9 @@
     "dev": "wrangler dev",
     "test": "vitest run",
     "deploy": "wrangler deploy",
-    "typecheck": "wrangler types && tsc && tsc -p test"
+    "typecheck": "wrangler types && tsc && tsc -p test && tsc -p scripts",
+    "db:migrate": "node --env-file-if-exists=.dev.vars scripts/migrate.ts",
+    "db:status": "node --env-file-if-exists=.dev.vars scripts/migrate.ts --status"
   },
   "dependencies": {
     "@better-auth/cimd": "1.7.29",

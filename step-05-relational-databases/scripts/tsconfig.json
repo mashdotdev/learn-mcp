@@ -1,0 +1,10 @@
+{
+  // Type-checks the Node scripts (not the Worker). Node 24 runs them by
+  // stripping types, so only syntax that can be erased is allowed.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "erasableSyntaxOnly": true
+  },
+  "include": ["./**/*.ts"]
+}

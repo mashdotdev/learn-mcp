@@ -1,5 +1,13 @@
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
+import { existsSync, readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
 import { defineConfig } from "vitest/config";
+
+// The Neon tests use your step-05-dev branch: DATABASE_URL from the
+// environment, else from .dev.vars. Without one they are skipped, so the rest
+// of the suite still runs on a fresh clone.
+const devVars = existsSync(".dev.vars") ? parseEnv(readFileSync(".dev.vars", "utf8")) : {};
+const DATABASE_URL = process.env.DATABASE_URL ?? devVars.DATABASE_URL ?? "";
 
 // Runs the tests inside the Workers runtime (workerd), using this step's wrangler config.
 export default defineConfig({
@@ -8,9 +16,13 @@ export default defineConfig({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
         bindings: {
-          // Test-only values, so the tests never depend on your .dev.vars.
+          // Test-only auth values, so the auth tests never depend on your
+          // .dev.vars.
           BETTER_AUTH_URL: "http://localhost:8787",
           BETTER_AUTH_SECRET: "test-only-secret-not-used-anywhere-else-0123456789",
+          // A real database can't be faked here, so this one is your dev
+          // branch (see above), or empty to skip the Neon tests.
+          DATABASE_URL,
           // Read in Node, applied to D1 by test/apply-migrations.ts.
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
         },
