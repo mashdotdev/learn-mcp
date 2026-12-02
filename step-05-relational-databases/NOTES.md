@@ -1,6 +1,8 @@
 # Step 05 notes: Neon Postgres and normalization
 
-**Live `/mcp` URL:** _added after the deploy in prompt 7_
+**Live `/mcp` URL:** <https://learn-mcp-step-05.mashrtx7.workers.dev/mcp>
+
+Deployed on 2026-12-02 against the `step-05` Neon branch. The branch started with no tables, and all four migrations ran cleanly on it (`npm run db:status`: 4 applied, 0 pending).
 
 ## Setup
 
