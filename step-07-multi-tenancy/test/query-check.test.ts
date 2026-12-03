@@ -82,6 +82,21 @@ describe("query check", () => {
     expect(offenders, "queries with no org_id = $n").toEqual([]);
   });
 
+  // Step 7: the tenant router is the only code that knows where a company's
+  // data lives. Tools pass their tenant context to forTenant and never look at
+  // the tier or the database binding, so a tool can't treat an enterprise
+  // company differently by mistake, and adding an enterprise database needs no
+  // tool change.
+  it("keeps the tier and the database binding out of tool code", () => {
+    const ROUTING = ["db.ts", "tenant.ts", "members.ts"];
+    for (const [file, code] of SOURCES) {
+      if (ROUTING.includes(file)) continue;
+      const body = withoutComments(code);
+      expect(body, `${file} reads the tier`).not.toMatch(/\.tier\b|\btier\s*[:=]/);
+      expect(body, `${file} reads the database binding`).not.toMatch(/\bdbBinding\b|\bdb_binding\b|HYPERDRIVE/);
+    }
+  });
+
   it("never reads the owner's connection string", () => {
     for (const [file, code] of SOURCES) {
       expect(withoutComments(code), file).not.toMatch(/DATABASE_URL/);

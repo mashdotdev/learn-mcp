@@ -14,13 +14,17 @@
 // Everything below the gate (tools, database, keys, logs, later background
 // work) gets the company from this context and nowhere else.
 import type { AuthInfo } from "@modelcontextprotocol/server";
-import { getMembership } from "./members";
+import { getTenantMembership } from "./members";
 
 // How a company's data is kept apart (see TENANCY.md). "shared" companies use
 // the shared tables under row-level security; "enterprise" companies get
-// their own Neon project. Every company is "shared" until step 7's tenant
-// router (prompt 4) adds the tenants table that records the tier.
+// their own Neon project. Recorded per company in D1's tenants table.
 export type TenantTier = "shared" | "enterprise";
+
+// The Hyperdrive binding that reaches a company's database: HYPERDRIVE for
+// the shared one, HYPERDRIVE_ENT_<NAME> for an enterprise company's own.
+// Only the tenant router (src/db.ts) reads it; tools never do.
+const DB_BINDING = /^HYPERDRIVE(?:_ENT_[A-Z0-9_]+)?$/;
 
 export interface TenantContext {
   readonly orgId: string;
@@ -28,6 +32,7 @@ export interface TenantContext {
   // "admin" or "member": decides what a call may do inside the company.
   readonly role: string;
   readonly tier: TenantTier;
+  readonly dbBinding: string;
   // One ID per /mcp request, so log lines (and later queue messages, Workflow
   // runs, tasks and events) from the same call can be tied together.
   readonly requestId: string;
@@ -35,7 +40,7 @@ export interface TenantContext {
 
 // Why a request gets no tenant context. The gate turns each into a 403 with a
 // message that tells the user what to do.
-export type TenantRefusal = "no_company" | "not_member";
+export type TenantRefusal = "no_company" | "not_member" | "not_set_up";
 
 // Resolves the tenant context from the token's verified claims, or says why
 // not. Membership decides which company's data the call may touch; the role,
@@ -53,15 +58,23 @@ export async function resolveTenant(
   if (typeof userId !== "string" || !userId || typeof orgId !== "string" || !orgId) {
     return { ok: false, reason: "no_company" };
   }
-  const membership = await getMembership(authDb, userId, orgId);
-  if (!membership) return { ok: false, reason: "not_member" };
-  const ctx: TenantContext = Object.freeze({
-    orgId,
-    userId,
-    role: membership.role,
-    tier: "shared",
-    requestId,
-  });
+  // Membership, role, tier and database binding in one D1 query.
+  const row = await getTenantMembership(authDb, userId, orgId);
+  if (!row) return { ok: false, reason: "not_member" };
+  // A company with no tenants row, or a row that doesn't make sense, is
+  // refused: never routed to the shared database by default. (D1's checks
+  // already allow only valid rows; this is the second guard.)
+  const tier = row.tier;
+  const dbBinding = row.dbBinding;
+  if (
+    (tier !== "shared" && tier !== "enterprise") ||
+    !dbBinding ||
+    !DB_BINDING.test(dbBinding) ||
+    (tier === "shared") !== (dbBinding === "HYPERDRIVE")
+  ) {
+    return { ok: false, reason: "not_set_up" };
+  }
+  const ctx: TenantContext = Object.freeze({ orgId, userId, role: row.role, tier, dbBinding, requestId });
   return { ok: true, ctx };
 }
 

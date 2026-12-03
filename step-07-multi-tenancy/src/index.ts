@@ -669,7 +669,9 @@ const getMcpGate = () =>
         return forbidden(
           resolved.reason === "no_company"
             ? "This connection has no company. Disconnect the Stockroom connector and connect again."
-            : "You are no longer a member of the company this connection was made for. Disconnect the Stockroom connector and connect again with a company you belong to.",
+            : resolved.reason === "not_member"
+              ? "You are no longer a member of the company this connection was made for. Disconnect the Stockroom connector and connect again with a company you belong to."
+              : "Your company isn't set up on this Stockroom server yet. Tell the user to ask whoever runs the server to finish setting up their company.",
         );
       }
       const ctx = resolved.ctx;

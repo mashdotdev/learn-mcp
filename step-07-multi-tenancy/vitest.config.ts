@@ -2,18 +2,26 @@ import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { defineConfig } from "vitest/config";
+import { localConnectionVar, TENANT_DATABASES } from "./scripts/tenant-databases";
 
-// The Neon tests use your step-07-dev branch: DATABASE_URL from the
-// environment, else from .dev.vars. Without one they are skipped, so the rest
-// of the suite still runs on a fresh clone.
+// The Neon tests use your step-07-dev branches: each tenant database's owner
+// string from the environment, else from .dev.vars. Without the shared one
+// (DATABASE_URL) the Neon tests are skipped, so the rest of the suite still
+// runs on a fresh clone; without an enterprise one, only the tests that need
+// that database are skipped.
 const devVars = existsSync(".dev.vars") ? parseEnv(readFileSync(".dev.vars", "utf8")) : {};
-const DATABASE_URL = process.env.DATABASE_URL ?? devVars.DATABASE_URL ?? "";
+const ownerUrl = (name: string) => process.env[name] ?? devVars[name] ?? "";
+const DATABASE_URL = ownerUrl("DATABASE_URL");
 
-// The HYPERDRIVE binding's local connection string: the connector role on the
-// dev branch (written by `npm run db:connector -- --dev`). Wrangler reads it
-// from the environment, so copy it there before the plugin loads the config.
-const LOCAL_HYPERDRIVE = "CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE";
-process.env[LOCAL_HYPERDRIVE] ??= devVars[LOCAL_HYPERDRIVE] ?? "postgresql://unset@localhost:5432/unset";
+// Each Hyperdrive binding's local connection string: the connector role on
+// that database's dev branch (written by `npm run db:connector -- --dev
+// [--tenant <binding>]`). Wrangler reads them from the environment, so copy
+// them there before the plugin loads the config. Wrangler needs one for every
+// binding, so a missing one gets a placeholder that can't connect.
+for (const db of TENANT_DATABASES) {
+  const name = localConnectionVar(db.binding);
+  process.env[name] ??= devVars[name] ?? "postgresql://unset@localhost:5432/unset";
+}
 
 // Runs the tests inside the Workers runtime (workerd), using this step's wrangler config.
 export default defineConfig({
@@ -29,6 +37,11 @@ export default defineConfig({
           // A real database can't be faked here, so this one is your dev
           // branch (see above), or empty to skip the Neon tests.
           DATABASE_URL,
+          // Owner strings for the enterprise databases' dev branches, by
+          // their variable name (e.g. DATABASE_URL_ENT_RETAILER).
+          ...Object.fromEntries(
+            TENANT_DATABASES.filter((db) => db.tier === "enterprise").map((db) => [db.ownerUrlVar, ownerUrl(db.ownerUrlVar)]),
+          ),
           // The server's source, for test/query-check.test.ts: workerd can't
           // read files, so they are read here, in Node, on every run.
           SOURCE_FILES: Object.fromEntries(

@@ -62,3 +62,40 @@ export async function getMembership(
     .bind(userId, organizationId)
     .first<Membership>();
 }
+
+// --- The tenant directory (migrations/0003_tenants.sql) ----------------------
+
+// A new company's row: the shared tier and the shared database. Safe to run
+// twice (a retried sign-up), and it never changes an existing row's tier.
+export async function createTenantRow(db: D1Database, organizationId: string): Promise<void> {
+  await db
+    .prepare(`insert into "tenants" ("org_id", "tier", "db_binding") values (?, 'shared', 'HYPERDRIVE') on conflict ("org_id") do nothing`)
+    .bind(organizationId)
+    .run();
+}
+
+export interface TenantMembership {
+  role: string;
+  // null when the company has no tenants row: it isn't set up, so the gate
+  // refuses rather than guessing a database.
+  tier: string | null;
+  dbBinding: string | null;
+}
+
+// The user's role in one company plus the company's tier and database, in
+// one query: what the /mcp gate needs on every request. null if the user
+// isn't a member.
+export async function getTenantMembership(
+  db: D1Database,
+  userId: string,
+  organizationId: string,
+): Promise<TenantMembership | null> {
+  return db
+    .prepare(
+      `select m."role", t."tier", t."db_binding" as "dbBinding"
+         from "member" m left join "tenants" t on t."org_id" = m."organizationId"
+        where m."userId" = ? and m."organizationId" = ?`,
+    )
+    .bind(userId, organizationId)
+    .first<TenantMembership>();
+}

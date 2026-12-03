@@ -47,8 +47,8 @@ function leaks(reply: unknown): string[] {
 }
 
 describe.skipIf(!env.DATABASE_URL)("data matrix", () => {
-  let a: { token: string; orgId: string };
-  let b: { token: string; orgId: string };
+  let a: { token: string; orgId: string; dbBinding: string };
+  let b: { token: string; orgId: string; dbBinding: string };
   // The true row counts per company and table, read by the owner.
   const truth: Record<string, Record<string, number>> = {};
 
@@ -105,7 +105,7 @@ describe.skipIf(!env.DATABASE_URL)("data matrix", () => {
     it.each(TABLES)("%s: A sees exactly its own rows, B exactly its own", async (table) => {
       for (const org of [a.orgId, b.orgId]) {
         // No WHERE clause on purpose: row-level security alone decides.
-        const seen = await forTenant({ orgId: org }, async (db) => {
+        const seen = await forTenant({ orgId: org, dbBinding: "HYPERDRIVE" }, async (db) => {
           const { rows } = await db.query<{ total: number; foreign: number }>(
             `SELECT count(*)::int AS total,
                     count(*) FILTER (WHERE org_id <> current_setting('app.tenant_id'))::int AS foreign

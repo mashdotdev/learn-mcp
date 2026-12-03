@@ -15,8 +15,8 @@ type Row = Record<string, unknown>;
 const rowsOf = (reply: ToolReply) => (reply.result?.structuredContent?.rows ?? []) as Row[];
 
 describe.skipIf(!env.DATABASE_URL)("sales tools", () => {
-  let alice: { token: string; orgId: string };
-  let bob: { token: string; orgId: string };
+  let alice: { token: string; orgId: string; dbBinding: string };
+  let bob: { token: string; orgId: string; dbBinding: string };
 
   beforeAll(async () => {
     alice = await connectNewUser("Alice Seller");

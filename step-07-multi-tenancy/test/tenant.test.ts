@@ -14,7 +14,7 @@ import { connectNewUser, removeMember, setRole } from "./oauth";
 
 const PROTOCOL_VERSION = "2026-07-28";
 
-const ctx: TenantContext = { orgId: "orgA", userId: "userA", role: "admin", tier: "shared", requestId: "req-1" };
+const ctx: TenantContext = { orgId: "orgA", userId: "userA", role: "admin", tier: "shared", dbBinding: "HYPERDRIVE", requestId: "req-1" };
 
 // tools/list as the user who owns `token`.
 async function listTools(token: string): Promise<{ name: string; inputSchema: { properties?: Record<string, unknown> } }[]> {
@@ -115,7 +115,7 @@ describe("resolveTenant", () => {
     const resolved = await resolveTenant(env.AUTH_DB, { userId: user.userId, orgId: user.orgId }, "req-9");
     expect(resolved).toEqual({
       ok: true,
-      ctx: { orgId: user.orgId, userId: user.userId, role: "admin", tier: "shared", requestId: "req-9" },
+      ctx: { orgId: user.orgId, userId: user.userId, role: "admin", tier: "shared", dbBinding: "HYPERDRIVE", requestId: "req-9" },
     });
     if (resolved.ok) expect(Object.isFrozen(resolved.ctx)).toBe(true);
   });

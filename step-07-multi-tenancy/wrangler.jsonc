@@ -51,10 +51,26 @@
       // step-07-dev branch instead, with no pooling, using
       // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE from .dev.vars
       // (written by `npm run db:connector -- --dev`).
+      //
+      // This is the SHARED database: every company on the shared tier.
       "binding": "HYPERDRIVE",
       "id": "5680e6175b574fe89b9c040d35f2a4d5",
     },
+    {
+      // An ENTERPRISE company's own database (TENANCY.md): Stockroom's large
+      // retailer, in its own Neon project (learn-mcp-ent-retailer, branch
+      // step-07), with its own stockroom_app password and caching disabled.
+      // The tenant router (src/db.ts) uses it for a company whose D1 tenants
+      // row names this binding. Created by
+      // `npm run db:connector -- --prod --tenant HYPERDRIVE_ENT_RETAILER`.
+      // Locally: CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENT_RETAILER
+      // in .dev.vars, the project's step-07-dev branch. Every enterprise
+      // database is listed in scripts/tenant-databases.ts too.
+      "binding": "HYPERDRIVE_ENT_RETAILER",
+      "id": "180b7398450748c69eb999268d4ebf30",
+    },
   ],
-  // The owner's connection string (DATABASE_URL in .dev.vars) is for
-  // migrations, db:seed and test setup only. The Worker never reads it.
+  // The owners' connection strings (.dev.vars for the dev branches,
+  // .dev.vars.prod for the deployed ones) are for migrations, db:seed and
+  // test setup only. The Worker never reads them.
 }

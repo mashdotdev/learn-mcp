@@ -13,6 +13,7 @@ export interface Connection {
   token: string;
   userId: string;
   orgId: string;
+  dbBinding: string;
   email: string;
 }
 
@@ -138,7 +139,8 @@ export async function connectNewUser(name = "Test User"): Promise<Connection> {
     },
   });
   const claims = JSON.parse(atob(token.data.access_token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
-  return { token: token.data.access_token, userId: claims.sub, orgId: claims.org_id, email };
+  // Every new company starts on the shared tier (its D1 tenants row).
+  return { token: token.data.access_token, userId: claims.sub, orgId: claims.org_id, email, dbBinding: "HYPERDRIVE" };
 }
 
 // Changes a member's role directly in D1, as an admin screen would.

@@ -28,6 +28,11 @@ We also ruled out **a separate deployment per company** (book 18.9, model 3). It
 - **Where a company's tier is recorded.** A `tenants` table in D1 (`org_id`, `tier` = `shared` or `enterprise`, `db_binding`) sits beside Better Auth's `member` table. The `/mcp` gate needs the tier before it can choose a database, so it reads membership, role and tier in one D1 query. That keeps the table out of Neon, where it would need a policy exception and an extra round trip on every call. It is sign-in and routing data, not business data.
 - **Companies with no row are refused.** Existing companies get a `shared` row when the table is created, and creating a company inserts its row. A company without a row is refused with a clear error, never sent to the shared database by default.
 - **The enterprise database.** It is a separate Neon project with the same numbered migrations, its own `stockroom_app` connector role (without `BYPASSRLS`) and its own Hyperdrive config with caching off. RLS stays on there too, as a second guard.
+- **What was built (prompt 4).**
+  - The first enterprise database is Neon project `learn-mcp-ent-retailer`, with branches `step-07` and `step-07-dev`. It is reached through the Hyperdrive config `learn-mcp-step-07-ent-retailer`, binding `HYPERDRIVE_ENT_RETAILER`.
+  - The D1 `tenants` table (`migrations/0003_tenants.sql`) only accepts `shared` with `HYPERDRIVE`, or `enterprise` with `HYPERDRIVE_ENT_<NAME>`.
+  - `npm run db:migrate:all` (or `db:migrate:all:prod`) applies the same numbered migrations to every database listed in `scripts/tenant-databases.ts`.
+  - A test fails if any tool file mentions the tier or the binding.
 - **Tools don't know their tier.** Tools call one data function. Only the tenant router knows which Hyperdrive binding serves which company.
 - **Moving a company up a tier** takes four steps, each in one transaction:
   1. Export its rows by `org_id`.

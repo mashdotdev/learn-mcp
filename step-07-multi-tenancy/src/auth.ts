@@ -10,7 +10,7 @@ import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { jwt, organization } from "better-auth/plugins";
 import { isTrustedClientUrl, workersCimdTransport } from "./cimd-transport";
-import { getMembership, listMemberships } from "./members";
+import { createTenantRow, getMembership, listMemberships } from "./members";
 
 export interface AuthEnv {
   AUTH_DB: D1Database;
@@ -96,6 +96,15 @@ export function createAuth(env: AuthEnv) {
       organization({
         creatorRole: "admin",
         requireEmailVerificationOnInvitation: true,
+        organizationHooks: {
+          // Every new company starts on the shared tier (TENANCY.md). Its
+          // tenants row is what the /mcp gate routes by; a company without
+          // one is refused rather than sent anywhere by default. Moving a
+          // company to its own database is a deliberate operator step.
+          afterCreateOrganization: async ({ organization: org }) => {
+            await createTenantRow(env.AUTH_DB, org.id);
+          },
+        },
       }),
       // Better Auth's OAuth 2.1 provider, configured for MCP. It also serves
       // the protected-resource metadata clients read after a 401.

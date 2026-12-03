@@ -3,13 +3,17 @@
 // reads it. Run it once per branch after `npm run db:migrate`, and again
 // whenever you want to rotate the password.
 //
-//   npm run db:connector -- --dev    step-07-dev: writes the string into .dev.vars
-//   npm run db:connector -- --prod   step-07: creates or updates the Hyperdrive config
+//   npm run db:connector -- --dev    dev branch: writes the string into .dev.vars
+//   npm run db:connector -- --prod   deployed branch: creates or updates the Hyperdrive config
 //
-// It connects as the owner, from DATABASE_URL, the same way db:migrate does:
-// .dev.vars (your step-07-dev branch) unless DATABASE_URL is already set in
-// the environment. For --prod, set DATABASE_URL to the step-07 owner string
-// for that one run; the script refuses if it still points at your dev branch.
+// Add --tenant <binding> for a database other than the shared one, e.g.
+//   npm run db:connector -- --dev --tenant HYPERDRIVE_ENT_RETAILER
+// The bindings, and where each one's owner string lives, are listed in
+// scripts/tenant-databases.ts. Each database gets its own connector password.
+//
+// It connects as the owner. --dev reads the owner string from .dev.vars (or
+// the environment), --prod from .dev.vars.prod (both git-ignored), and --prod
+// refuses if that string still points at your dev branch.
 //
 // The password is never printed, logged or written to a file in git. It
 // exists only in the database, in .dev.vars (gitignored) and in Cloudflare's
@@ -20,15 +24,13 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import pg from "pg";
+import { localConnectionVar, TENANT_DATABASES, type TenantDatabase } from "./tenant-databases.ts";
 
 const ROLE = "stockroom_app";
-const HYPERDRIVE_NAME = "learn-mcp-step-07";
-// The variable `wrangler dev` reads for the HYPERDRIVE binding's local
-// connection string (it wins over localConnectionString in wrangler.jsonc).
-const LOCAL_VAR = "CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE";
 
 const ROOT = join(import.meta.dirname, "..");
 const DEV_VARS = join(ROOT, ".dev.vars");
+const PROD_VARS = join(ROOT, ".dev.vars.prod");
 const WRANGLER = join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
 
 function describeTarget(url: URL): string {
@@ -60,10 +62,26 @@ function setDevVar(key: string, value: string): void {
   writeFileSync(DEV_VARS, updated);
 }
 
-// The id of the HYPERDRIVE binding in wrangler.jsonc, if it has been added.
-function hyperdriveIdFromConfig(): string | undefined {
+// The id of this binding's Hyperdrive config in wrangler.jsonc, if it has
+// been added.
+function hyperdriveIdFromConfig(binding: string): string | undefined {
   const config = readFileSync(join(ROOT, "wrangler.jsonc"), "utf8");
-  return config.match(/"binding":\s*"HYPERDRIVE",\s*"id":\s*"([0-9a-f]{32})"/)?.[1];
+  // String.raw keeps the backslashes, so \s reaches the RegExp intact.
+  return config.match(new RegExp(String.raw`"binding":\s*"${binding}",\s*"id":\s*"([0-9a-f]{32})"`))?.[1];
+}
+
+const readVars = (path: string): Record<string, string | undefined> =>
+  existsSync(path) ? parseEnv(readFileSync(path, "utf8")) : {};
+
+// Which database: --tenant <binding>, or the shared one.
+function chooseDatabase(): TenantDatabase {
+  const i = process.argv.indexOf("--tenant");
+  const binding = i === -1 ? "HYPERDRIVE" : process.argv[i + 1];
+  const db = TENANT_DATABASES.find((d) => d.binding === binding);
+  if (!db) {
+    throw new Error(`Unknown --tenant ${binding}. Choose one of: ${TENANT_DATABASES.map((d) => d.binding).join(", ")}.`);
+  }
+  return db;
 }
 
 // Runs Wrangler with an argument list, never through a shell, so the password
@@ -79,21 +97,24 @@ function wrangler(args: string[]): string {
 
 async function main(): Promise<void> {
   const mode = process.argv.includes("--prod") ? "prod" : process.argv.includes("--dev") ? "dev" : undefined;
-  if (!mode) throw new Error("Pass --dev (step-07-dev, writes .dev.vars) or --prod (step-07, updates Hyperdrive).");
-  const ownerString = process.env.DATABASE_URL;
-  if (!ownerString) throw new Error("DATABASE_URL is not set. Add your owner connection string to .dev.vars.");
+  if (!mode) throw new Error("Pass --dev (dev branch, writes .dev.vars) or --prod (deployed branch, updates Hyperdrive).");
+  const target = chooseDatabase();
+  const devVars = readVars(DEV_VARS);
+  const ownerString =
+    mode === "prod" ? readVars(PROD_VARS)[target.ownerUrlVar] : process.env[target.ownerUrlVar] ?? devVars[target.ownerUrlVar];
+  if (!ownerString) {
+    throw new Error(`${target.ownerUrlVar} is not set. Add its owner connection string to ${mode === "prod" ? ".dev.vars.prod" : ".dev.vars"}.`);
+  }
   const owner = new URL(ownerString);
 
   if (mode === "prod") {
     // Guard against pointing production at the dev branch by accident.
-    const devVars = existsSync(DEV_VARS) ? parseEnv(readFileSync(DEV_VARS, "utf8")) : {};
-    if (devVars.DATABASE_URL && new URL(devVars.DATABASE_URL).host === owner.host) {
-      throw new Error(
-        "DATABASE_URL is your dev branch (the one in .dev.vars). For --prod, set DATABASE_URL to the step-07 owner string for this run.",
-      );
+    const dev = devVars[target.ownerUrlVar];
+    if (dev && new URL(dev).host === owner.host) {
+      throw new Error(`${target.ownerUrlVar} in .dev.vars.prod is your dev branch. Put the deployed branch's owner string there.`);
     }
   }
-  console.log(`Database: ${describeTarget(owner)} (${mode})`);
+  console.log(`Database: ${describeTarget(owner)} (${target.binding}, ${mode})`);
 
   // 32 random bytes: far above Neon's 60-bit minimum, and base64url has no
   // characters that need escaping in a URL.
@@ -131,14 +152,15 @@ async function main(): Promise<void> {
   console.log(`Password set for ${ROLE}; signed in as it, with no BYPASSRLS.`);
 
   if (mode === "dev") {
-    setDevVar(LOCAL_VAR, local.toString());
-    console.log(`Wrote ${LOCAL_VAR} to .dev.vars (wrangler dev and the tests connect with it).`);
+    const localVar = localConnectionVar(target.binding);
+    setDevVar(localVar, local.toString());
+    console.log(`Wrote ${localVar} to .dev.vars (wrangler dev and the tests connect with it).`);
     return;
   }
 
   // Production: Hyperdrive holds the connector's string. Caching stays off,
   // because the cache doesn't know which company a query ran for (lesson 19.9).
-  const existing = hyperdriveIdFromConfig();
+  const existing = hyperdriveIdFromConfig(target.binding);
   try {
     if (existing) {
       wrangler(["hyperdrive", "update", existing, "--origin-password", password, "--caching-disabled"]);
@@ -149,7 +171,7 @@ async function main(): Promise<void> {
       const out = wrangler([
         "hyperdrive",
         "create",
-        HYPERDRIVE_NAME,
+        target.hyperdriveName,
         "--connection-string",
         prod.toString(),
         "--sslmode",
@@ -158,7 +180,9 @@ async function main(): Promise<void> {
       ]);
       const id = out.match(/"id":\s*"([0-9a-f]{32})"/)?.[1] ?? out.match(/\b([0-9a-f]{32})\b/)?.[1];
       if (!id) throw new Error("Hyperdrive was created, but its id wasn't in Wrangler's output. Run `npx wrangler hyperdrive list`.");
-      console.log(`Created Hyperdrive config ${HYPERDRIVE_NAME} (caching disabled). Put this id in wrangler.jsonc: ${id}`);
+      console.log(
+        `Created Hyperdrive config ${target.hyperdriveName} (caching disabled). Put this id in wrangler.jsonc, binding ${target.binding}: ${id}`,
+      );
     }
   } catch (err) {
     // Wrangler's own message may contain the connection string: show only

@@ -5,8 +5,13 @@
 import { env } from "cloudflare:workers";
 import { Client } from "pg";
 
-export async function withOwnerDb<T>(fn: (db: Client) => Promise<T>): Promise<T> {
-  const client = new Client({ connectionString: env.DATABASE_URL, connectionTimeoutMillis: 10_000 });
+// connectionString defaults to the shared database's dev branch; pass
+// env.DATABASE_URL_ENT_RETAILER for the enterprise one.
+export async function withOwnerDb<T>(
+  fn: (db: Client) => Promise<T>,
+  connectionString: string = env.DATABASE_URL,
+): Promise<T> {
+  const client = new Client({ connectionString, connectionTimeoutMillis: 10_000 });
   // See src/db.ts: pg reports an expected error when the socket closes.
   let closing = false;
   client.on("error", (err) => {

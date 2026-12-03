@@ -6,7 +6,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { forTenant } from "../src/db";
 
-const SOME_COMPANY = { orgId: "db-test-company" };
+const SOME_COMPANY = { orgId: "db-test-company", dbBinding: "HYPERDRIVE" };
 
 describe.skipIf(!env.DATABASE_URL)("Neon connection", () => {
   it("runs a query from the Worker runtime, with the company set for the transaction", async () => {
@@ -42,7 +42,7 @@ describe.skipIf(!env.DATABASE_URL)("Neon connection", () => {
   });
 
   it("refuses to run without a company", async () => {
-    await expect(forTenant({ orgId: "" }, (db) => db.query("SELECT 1"))).rejects.toThrow(/company/);
+    await expect(forTenant({ orgId: "", dbBinding: "HYPERDRIVE" }, (db) => db.query("SELECT 1"))).rejects.toThrow(/company/);
   });
 
   it("makes read-only transactions refuse writes", async () => {
