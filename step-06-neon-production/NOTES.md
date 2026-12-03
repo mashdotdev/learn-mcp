@@ -1,6 +1,6 @@
 # Step 06 notes
 
-Live `/mcp` URL: _not deployed yet (added after prompt 7)_
+Live `/mcp` URL: https://learn-mcp-step-06.mashrtx7.workers.dev/mcp
 
 ## Row-level security: planted bugs (book lesson 19.12)
 
