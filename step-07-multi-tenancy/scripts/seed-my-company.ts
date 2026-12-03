@@ -6,10 +6,13 @@
 //   npm run db:seed -- --org <organizationId> --remote
 //
 // Your company lives in the auth database (D1), so you must sign up first:
-// - --remote reads the deployed Worker's D1. Pair it with the Neon branch the
-//   deployed Worker uses (step-07), by setting DATABASE_URL for this run.
-// - --local reads `wrangler dev`'s local D1. Pair it with .dev.vars's
-//   DATABASE_URL (step-07-dev), the default.
+// - --remote reads the deployed Worker's D1 and writes to the deployed
+//   branches (step-07), with owner strings from .dev.vars.prod.
+// - --local reads `wrangler dev`'s local D1 and writes to the dev branches
+//   (step-07-dev), with owner strings from .dev.vars.
+// Step 7: the data goes to the database the company's D1 tenants row names
+// (the shared one, or an enterprise company's own project), the same one the
+// tenant router will read it from.
 // With --email it finds the companies you belong to; if you belong to more
 // than one, it lists them and asks you to choose with --org.
 //
@@ -17,8 +20,11 @@
 // name, customer email, product name and order number) are skipped.
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { parseEnv } from "node:util";
 import pg from "pg";
 import { copyDemoData, DEMO_ORG } from "../src/demo-data.ts";
+import { TENANT_DATABASES } from "./tenant-databases.ts";
 
 const D1_DATABASE = "learn-mcp-step-07-auth";
 // Strict, because these values end up in a D1 command (wrangler d1 execute
@@ -30,6 +36,7 @@ interface Company {
   id: string;
   name: string;
   role?: string;
+  db_binding?: string;
 }
 
 function argValue(name: string): string | undefined {
@@ -39,14 +46,14 @@ function argValue(name: string): string | undefined {
 
 // Runs one SELECT on the auth database through Wrangler. Called as
 // `node wrangler.js`, not `npx`, so no shell parses the SQL.
-function queryD1(sql: string, where: "--remote" | "--local"): Company[] {
+function queryD1<T = Company>(sql: string, where: "--remote" | "--local"): T[] {
   const wrangler = join(import.meta.dirname, "..", "node_modules", "wrangler", "bin", "wrangler.js");
   const out = execFileSync(
     process.execPath,
     [wrangler, "d1", "execute", D1_DATABASE, where, "--json", "--command", sql],
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
   );
-  const parsed = JSON.parse(out) as { results: Company[] }[];
+  const parsed = JSON.parse(out) as { results: T[] }[];
   return parsed[0]?.results ?? [];
 }
 
@@ -87,13 +94,22 @@ async function main(): Promise<void> {
   if (remote === local) {
     throw new Error("Say which auth database your account is in: --remote (deployed) or --local (wrangler dev).");
   }
-  const url = process.env.DATABASE_URL;
-  if (!url) throw new Error("DATABASE_URL is not set. Add it to .dev.vars (see .dev.vars.example).");
-
-  const company = findCompany(remote ? "--remote" : "--local");
+  const where = remote ? "--remote" : "--local";
+  const company = findCompany(where);
   if (company.id === DEMO_ORG) throw new Error("That is the demo company itself.");
+
+  // Which database holds this company's data: its tenants row (company.id
+  // passed ORG_ID's strict check, or came from D1 itself).
+  const [row] = queryD1<{ db_binding: string }>(`SELECT db_binding FROM tenants WHERE org_id = '${company.id}'`, where);
+  const target = TENANT_DATABASES.find((d) => d.binding === row?.db_binding);
+  if (!target) throw new Error(`"${company.name}" has no usable tenants row in the ${where.slice(2)} auth database.`);
+  const vars = remote
+    ? existsSync(".dev.vars.prod") ? parseEnv(readFileSync(".dev.vars.prod", "utf8")) : {}
+    : process.env;
+  const url = vars[target.ownerUrlVar];
+  if (!url) throw new Error(`${target.ownerUrlVar} is not set in ${remote ? ".dev.vars.prod" : ".dev.vars"}.`);
   const { host } = new URL(url);
-  console.log(`Copying the demo data into "${company.name}" (${company.id}) on ${host}`);
+  console.log(`Copying the demo data into "${company.name}" (${company.id}, ${target.tier}: ${target.binding}) on ${host}`);
 
   const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 15_000 });
   await client.connect();

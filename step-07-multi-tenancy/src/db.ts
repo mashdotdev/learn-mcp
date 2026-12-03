@@ -53,9 +53,11 @@ const DB_BINDING = /^HYPERDRIVE(?:_ENT_[A-Z0-9_]+)?$/;
 // closed: a name of the wrong shape, or one with no binding in
 // wrangler.jsonc, is an error, never a fallback to the shared database.
 function hyperdriveFor(dbBinding: string): Hyperdrive {
-  if (!DB_BINDING.test(dbBinding)) throw new Error("Unknown database binding for this company.");
+  if (!DB_BINDING.test(dbBinding))
+    throw new Error("Unknown database binding for this company.");
   // Bindings are properties of env; only Hyperdrive-shaped ones pass.
-  const binding = (env as unknown as Record<string, unknown>)[dbBinding] as Partial<Hyperdrive> | undefined;
+  const binding = (env as unknown as Record<string, unknown>)[dbBinding] as
+    Partial<Hyperdrive> | undefined;
   if (typeof binding?.connectionString !== "string") {
     throw new Error(`No Hyperdrive binding ${dbBinding} in this Worker.`);
   }
@@ -91,6 +93,12 @@ export async function forTenant<T>(
   if (!ctx.orgId) throw new Error("forTenant needs the caller's company.");
   // The router: this company's database, chosen before any connection opens.
   const hyperdrive = hyperdriveFor(ctx.dbBinding);
+  // One line per transaction saying which database it went to, so an
+  // operator can confirm the routing with `wrangler tail` (the company and
+  // the binding name only: never SQL, values or a connection string).
+  console.log(
+    JSON.stringify({ event: "db_route", orgId: ctx.orgId, db: ctx.dbBinding }),
+  );
   return withDb(hyperdrive, ctx.orgId, async (db) => {
     await db.query(options.readOnly ? "BEGIN READ ONLY" : "BEGIN");
     try {
@@ -114,7 +122,11 @@ export async function forTenant<T>(
 // run here directly would have no company set, so row-level security would
 // show it nothing. Everything goes through forTenant above.
 // orgId is used only to label a connection error in the logs.
-async function withDb<T>(hyperdrive: Hyperdrive, orgId: string, fn: (db: Db) => Promise<T>): Promise<T> {
+async function withDb<T>(
+  hyperdrive: Hyperdrive,
+  orgId: string,
+  fn: (db: Db) => Promise<T>,
+): Promise<T> {
   const client = new Client({
     // Hyperdrive's address for this request, with credentials it manages.
     connectionString: hyperdrive.connectionString,
@@ -132,7 +144,11 @@ async function withDb<T>(hyperdrive: Hyperdrive, orgId: string, fn: (db: Db) => 
   client.on("error", (err) => {
     if (!closing) {
       console.error(
-        JSON.stringify({ event: "neon_connection_error", orgId, code: (err as { code?: string }).code ?? null }),
+        JSON.stringify({
+          event: "neon_connection_error",
+          orgId,
+          code: (err as { code?: string }).code ?? null,
+        }),
       );
     }
   });
