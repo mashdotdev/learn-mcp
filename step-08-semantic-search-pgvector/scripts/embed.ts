@@ -23,17 +23,13 @@
 // It connects as the owner, which bypasses row-level security, so EVERY
 // statement names the company explicitly (org_id = $1). Embedding comes
 // first, before the transaction opens, so no transaction waits on the network.
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import pg from "pg";
 import { DEMO_ORG } from "../src/demo-data.ts";
 import { toVectorLiteral } from "../src/embeddings.ts";
-import { splitIntoPassages, titleOf } from "../src/passages.ts";
+import { splitIntoPassages } from "../src/passages.ts";
 import { argValue, companyDatabase, findCompany, whereFromArgs } from "./company-lookup.ts";
-import { embedderFromArgs, embedTexts, modelOf } from "./workers-ai.ts";
-
-const POLICIES = join(import.meta.dirname, "..", "policies");
-const SET = /^[a-z0-9-]{1,40}$/;
+import { POLICY_SET, readPolicySet } from "./policy-files.ts";
+import { closeEmbedder, embedderFromArgs, embedTexts, modelOf } from "./workers-ai.ts";
 
 interface Document {
   slug: string;
@@ -41,25 +37,9 @@ interface Document {
   passages: { line: number; content: string; embedding: number[] }[];
 }
 
-function readPolicySet(set: string): { slug: string; title: string; text: string }[] {
-  const dir = join(POLICIES, set);
-  let files: string[];
-  try {
-    files = readdirSync(dir).filter((f) => f.endsWith(".md")).sort();
-  } catch {
-    throw new Error(`No policy set "${set}" (looked in policies/${set}/).`);
-  }
-  if (files.length === 0) throw new Error(`policies/${set}/ has no .md documents.`);
-  return files.map((file) => {
-    const slug = file.replace(/\.md$/, "");
-    const text = readFileSync(join(dir, file), "utf8");
-    return { slug, title: titleOf(text) ?? slug, text };
-  });
-}
-
 async function main(): Promise<void> {
   const set = argValue("--policies");
-  if (!set || !SET.test(set)) throw new Error("Pass --policies <set>, a folder in policies/ (harbor or northline).");
+  if (!set || !POLICY_SET.test(set)) throw new Error("Pass --policies <set>, a folder in policies/ (harbor or northline).");
   const embedder = embedderFromArgs();
   const model = modelOf(embedder);
   const where = whereFromArgs();
@@ -142,7 +122,9 @@ async function main(): Promise<void> {
   console.log("Done.");
 }
 
-main().catch((err: unknown) => {
-  console.error(`Embed stopped. ${(err as Error).message}`);
-  process.exitCode = 1;
-});
+main()
+  .catch((err: unknown) => {
+    console.error(`Embed stopped. ${(err as Error).message}`);
+    process.exitCode = 1;
+  })
+  .finally(closeEmbedder);

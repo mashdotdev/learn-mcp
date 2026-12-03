@@ -10,7 +10,11 @@
 //   { "text": ["...", "..."] }  ->  { "success": true, "result": { "shape": [n, 1024], "data": [[...], ...] } }
 //
 // The token and account ID come from .env.workers-ai (git-ignored; copy
-// .env.workers-ai.example). The names are deliberately NOT CLOUDFLARE_API_TOKEN
+// .env.workers-ai.example). Without them, the scripts fall back to your
+// Wrangler login: Wrangler's getPlatformProxy hands Node the Worker's own AI
+// binding (wrangler.jsonc), connected to Workers AI. That needs `npx wrangler
+// login` with the ai permission, and nothing stored; the token is the narrower
+// choice, so it wins when both are there. The names are deliberately NOT CLOUDFLARE_API_TOKEN
 // and CLOUDFLARE_ACCOUNT_ID: Wrangler reads those from the environment for
 // every command, deploys included, so a narrow Workers-AI-only token under
 // that name would quietly replace your own login, and break deploys.
@@ -35,17 +39,46 @@ export function modelOf(embedder: Embedder): string {
   return embedder === "test" ? TEST_EMBEDDING_MODEL : EMBEDDING_MODEL;
 }
 
+interface AiBinding {
+  run(model: string, input: { text: string[] }): Promise<unknown>;
+}
+let proxy: { env: { AI: AiBinding }; dispose(): Promise<void> } | undefined;
+
+// The AI binding through your Wrangler login, started on first use.
+async function embedViaLogin(texts: string[]): Promise<number[][]> {
+  if (!proxy) {
+    console.log("No WORKERS_AI_API_TOKEN in .env.workers-ai: using your Wrangler login (the Worker's AI binding) instead.");
+    const { getPlatformProxy } = await import("wrangler");
+    try {
+      proxy = (await getPlatformProxy({ configPath: "wrangler.jsonc", remoteBindings: true })) as unknown as typeof proxy;
+    } catch (err) {
+      throw new Error(
+        `Couldn't reach Workers AI through your Wrangler login (${(err as Error).message}). Run npx wrangler login, ` +
+          "or set WORKERS_AI_API_TOKEN and WORKERS_AI_ACCOUNT_ID in .env.workers-ai (copy .env.workers-ai.example). " +
+          "Or pass --embedder test to use test vectors without Workers AI.",
+      );
+    }
+  }
+  const vectors: number[][] = [];
+  for (let i = 0; i < texts.length; i += BATCH_SIZE) {
+    const batch = texts.slice(i, i + BATCH_SIZE);
+    vectors.push(...checkEmbeddings(await proxy!.env.AI.run(EMBEDDING_MODEL, { text: batch }), batch.length));
+  }
+  return vectors;
+}
+
+// Stops the Wrangler proxy, if one was started, so the script can exit.
+export async function closeEmbedder(): Promise<void> {
+  await proxy?.dispose();
+  proxy = undefined;
+}
+
 export async function embedTexts(texts: string[], embedder: Embedder): Promise<number[][]> {
-  if (embedder === "test") return texts.map(testEmbed);
+  if (embedder === "test" || texts.length === 0) return texts.map(testEmbed);
 
   const token = process.env.WORKERS_AI_API_TOKEN;
   const account = process.env.WORKERS_AI_ACCOUNT_ID;
-  if (!token || !account) {
-    throw new Error(
-      "WORKERS_AI_API_TOKEN and WORKERS_AI_ACCOUNT_ID must be set in .env.workers-ai (copy .env.workers-ai.example). " +
-        "Or pass --embedder test to load test vectors without Workers AI.",
-    );
-  }
+  if (!token || !account) return embedViaLogin(texts);
   const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(account)}/ai/run/${EMBEDDING_MODEL}`;
   const vectors: number[][] = [];
   for (let i = 0; i < texts.length; i += BATCH_SIZE) {

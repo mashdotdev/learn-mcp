@@ -17,10 +17,12 @@ const DATABASE_URL = ownerUrl("DATABASE_URL");
 // that database's dev branch (written by `npm run db:connector -- --dev
 // [--tenant <binding>]`). Wrangler reads them from the environment, so copy
 // them there before the plugin loads the config. Wrangler needs one for every
-// binding, so a missing one gets a placeholder that can't connect.
+// binding, so a missing one (in CI, or on a fresh clone) gets a placeholder
+// that can't connect. It has a password because the Hyperdrive binding
+// refuses a connection string without one.
 for (const db of TENANT_DATABASES) {
   const name = localConnectionVar(db.binding);
-  process.env[name] ??= devVars[name] ?? "postgresql://unset@localhost:5432/unset";
+  process.env[name] ??= devVars[name] ?? "postgresql://unset:unset@localhost:5432/unset";
 }
 
 // Runs the tests inside the Workers runtime (workerd), using this step's wrangler config.

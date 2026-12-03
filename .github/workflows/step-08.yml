@@ -1,0 +1,44 @@
+# Step 8 CI: type-checks, runs the tests and the retrieval eval for
+# step-08-semantic-search-pgvector on every push and pull request that
+# touches it. No secrets, no database and no Cloudflare login:
+# - the tests turn remote bindings off and embed with the test embedder, and
+#   the Neon tests skip themselves without a DATABASE_URL;
+# - the eval ranks in code with the test embedder, and fails if found-in-top-3
+#   or correct abstentions drop below evals/baseline.json.
+name: step-08
+
+on:
+  push:
+    paths:
+      - "step-08-semantic-search-pgvector/**"
+      - ".github/workflows/step-08.yml"
+  pull_request:
+    paths:
+      - "step-08-semantic-search-pgvector/**"
+      - ".github/workflows/step-08.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: step-08-semantic-search-pgvector
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # The scripts are TypeScript run directly by Node (type stripping).
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-08-semantic-search-pgvector/package-lock.json
+      - run: npm ci
+      # CI has no .dev.vars, so the secret names (BETTER_AUTH_SECRET) for the
+      # generated Env type come from the committed .dev.vars.example.
+      - run: npm run typecheck:ci
+      - run: npm test
+      - name: Retrieval eval (test embedder)
+        run: npm run eval:retrieval -- --embedder test --check

@@ -15,14 +15,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { copyDemoData } from "../src/demo-data";
 import { EMBEDDING_MODEL, TEST_EMBEDDING_MODEL } from "../src/embeddings";
 import { LIMITS } from "../src/passages";
-import { decide, THRESHOLDS, thresholdsFor } from "../src/retrieval";
+import { decide, mergeProducts, type ProductMatch, THRESHOLDS, thresholdsFor } from "../src/retrieval";
 import { callTool, type ToolReply } from "./mcp";
 import { type Connection, connectNewUser, setRole } from "./oauth";
 import { withOwnerDb } from "./owner-db";
 import { embedProducts, loadPolicy, loadPolicySet } from "./policy-fixtures";
 
 type Passage = { document: string; title: string; line: number; text: string; similarity: number };
-type Product = { name: string; category: string; list_price: number; description: string; similarity: number };
+type Product = { name: string; category: string; list_price: number; description: string; similarity: number | null; matched_by: string };
 const passagesOf = (r: ToolReply) => (r.result?.structuredContent?.passages ?? []) as Passage[];
 const productsOf = (r: ToolReply) => (r.result?.structuredContent?.products ?? []) as Product[];
 
@@ -38,6 +38,20 @@ describe("decide: cite or abstain", () => {
   it("has a threshold for each model it embeds with, and refuses any other", () => {
     expect(Object.keys(THRESHOLDS).sort()).toEqual([EMBEDDING_MODEL, TEST_EMBEDDING_MODEL].sort());
     expect(() => thresholdsFor("some-other-model")).toThrow(/No search threshold/);
+  });
+});
+
+describe("mergeProducts: search by meaning and by words", () => {
+  const p = (name: string, similarity: number | null): ProductMatch => ({ name, similarity, category: "c", list_price: 1, description: "d" });
+  it("keeps a product found by words even when its meaning score is under the threshold", () => {
+    expect(mergeProducts([p("Soap", 0.4)], [p("Soap", 0.4)], 0.5, 3)).toEqual([{ ...p("Soap", 0.4), matched_by: "words" }]);
+  });
+  it("drops a product found only by meaning under the threshold, and abstains when nothing is left", () => {
+    expect(mergeProducts([p("Tea", 0.45)], [], 0.5, 3)).toEqual([]);
+  });
+  it("ranks products both searches agree on first, and applies the limit", () => {
+    const merged = mergeProducts([p("Oil", 0.7), p("Soap", 0.6)], [p("Soap", 0.6), p("Flour", null)], 0.5, 2);
+    expect(merged.map((m) => [m.name, m.matched_by])).toEqual([["Soap", "both"], ["Oil", "meaning"]]);
   });
 });
 
@@ -133,6 +147,13 @@ describe.skipIf(!env.DATABASE_URL)("search tools", () => {
       expect(reply.result?.structuredContent?.abstained).toBe(false);
       expect(productsOf(reply)[0]).toMatchObject({ name: "Dish Soap 750ml", category: expect.any(String) });
       expect(productsOf(reply)[0]!.list_price).toBeGreaterThan(0);
+    });
+
+    it("finds a product by the code on its label, by words, where meaning alone would abstain", async () => {
+      const reply = await callTool(harbor.token, "find_products", { looking_for: "Do we still sell the 750ml?" });
+      expect(reply.result?.structuredContent?.abstained).toBe(false);
+      expect(productsOf(reply)[0]).toMatchObject({ name: "Dish Soap 750ml" });
+      expect(["words", "both"]).toContain(productsOf(reply)[0]!.matched_by);
     });
 
     it("applies the limit", async () => {

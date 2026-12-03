@@ -8,6 +8,9 @@
     "strict": true,
     "noEmit": true,
     "isolatedModules": true,
+    // Lets a src file that Node scripts also run (src/retrieval.ts) name the
+    // .ts file it imports, as Node requires. Wrangler's bundler accepts both.
+    "allowImportingTsExtensions": true,
     "skipLibCheck": true
   },
   "include": ["src"]

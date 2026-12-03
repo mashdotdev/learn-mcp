@@ -25,11 +25,14 @@ import {
 } from "./questions";
 import {
   decide,
+  mergeProducts,
   policyModels,
+  PRODUCT_CANDIDATES,
   productsEmbedded,
   roundSimilarity,
   searchPolicies,
   searchProducts,
+  searchProductsByWords,
   thresholdsFor,
   TOP_K,
 } from "./retrieval";
@@ -941,7 +944,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Find products by description",
       description:
-        "Find products in the user's company's catalogue by what they are or what they are for, in the user's own words (e.g. 'something to clean greasy pans', 'a spice for rice'), by comparing the request with each product's description by meaning. Pass what the user wants as looking_for. Returns up to `limit` products with name, category, list price, description and similarity (0 to 1, higher is closer). Recommend only products returned here, naming each one exactly as returned, and base claims about a product on its returned description. If abstained is true, nothing in the catalogue is close enough: say so rather than suggesting a product. For sales figures about a product, use answer_business_question or list_orders instead.",
+        "Find products in the user's company's catalogue by what they are or what they are for, in the user's own words (e.g. 'something to clean greasy pans', 'a spice for rice'), or by a name or code on the label (e.g. 'the 750ml', 'the 12-pack'). It searches each product's description by meaning and its name and description by words, and merges the two. Pass what the user wants as looking_for. Returns up to `limit` products with name, category, list price, description, similarity by meaning (0 to 1, higher is closer; null if not measured) and matched_by (meaning, words or both). Recommend only products returned here, naming each one exactly as returned, and base claims about a product on its returned description. If abstained is true, nothing in the catalogue is close enough: say so rather than suggesting a product. For sales figures about a product, use answer_business_question or list_orders instead.",
       inputSchema: z.object({
         // Not "query": no tool input may look like it takes SQL
         // (test/stateless.test.ts).
@@ -967,7 +970,8 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
             category: z.string(),
             list_price: z.number(),
             description: z.string(),
-            similarity: z.number(),
+            similarity: z.number().nullable(),
+            matched_by: z.enum(["meaning", "words", "both"]),
           }),
         ),
         message: z.string().optional(),
@@ -978,24 +982,25 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       const q = await embedOne(looking_for);
       if (!q.ok) return q.error;
       const threshold = thresholdsFor(q.model).products;
-      const { rows, embedded } = await forTenant(ctx, async (db) => {
-        const rows = await searchProducts(db, ctx.orgId, q.vector, q.model, limit);
-        return { rows, embedded: rows.length > 0 ? rows.length : await productsEmbedded(db, ctx.orgId, q.model) };
+      // Both searches, in one read-only transaction for this company.
+      const { byMeaning, byWords, embedded } = await forTenant(ctx, async (db) => {
+        const byMeaning = await searchProducts(db, ctx.orgId, q.vector, q.model, PRODUCT_CANDIDATES);
+        const byWords = await searchProductsByWords(db, ctx.orgId, looking_for, q.vector, q.model, PRODUCT_CANDIDATES);
+        return { byMeaning, byWords, embedded: byMeaning.length > 0 ? byMeaning.length : await productsEmbedded(db, ctx.orgId, q.model) };
       }, { readOnly: true });
 
-      if (embedded === 0) {
-        const message = `None of this company's products has a description embedded with ${q.model}, so they can't be searched by meaning yet. Tell the user an admin can run npm run embed (and npm run db:seed for the demo catalogue). Use answer_business_question for sales figures meanwhile.`;
+      const hits = mergeProducts(byMeaning, byWords, threshold, limit);
+      if (hits.length === 0) {
+        const message =
+          embedded === 0
+            ? `None of this company's products has a description embedded with ${q.model}, and none matched the words, so nothing was found. Tell the user an admin can run npm run embed (and npm run db:seed for the demo catalogue). Use answer_business_question for sales figures meanwhile.`
+            : "No product in the company's catalogue is close enough to this request, by meaning or by words. Say so, and don't suggest a product that wasn't returned.";
         return { content: [{ type: "text", text: message }], structuredContent: { abstained: true, products: [], message } };
       }
-      const { abstained, hits } = decide(rows, threshold);
-      if (abstained) {
-        const message = "No product in the company's catalogue is close enough to this request. Say so, and don't suggest a product that wasn't returned.";
-        return { content: [{ type: "text", text: message }], structuredContent: { abstained: true, products: [], message } };
-      }
-      const products = hits.map((h) => ({ ...h, similarity: roundSimilarity(h.similarity) }));
+      const products = hits.map((h) => ({ ...h, similarity: h.similarity === null ? null : roundSimilarity(h.similarity) }));
       const text = [
         `${products.length} matching product(s). Recommend only these, by their exact names:`,
-        ...products.map((p) => `- ${p.name} (${p.category}, list price ${p.list_price.toFixed(2)}, similarity ${p.similarity}): ${p.description}`),
+        ...products.map((p) => `- ${p.name} (${p.category}, list price ${p.list_price.toFixed(2)}, matched by ${p.matched_by}${p.similarity === null ? "" : `, similarity ${p.similarity}`}): ${p.description}`),
       ].join("\n");
       return { content: [{ type: "text", text }], structuredContent: { abstained: false, products } };
     }),
