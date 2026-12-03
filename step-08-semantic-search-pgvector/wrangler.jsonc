@@ -82,6 +82,16 @@
       "id": "f4ed7d146e2f47399ee0e2c213f91975",
     },
   ],
+  "ai": {
+    // Workers AI, for embeddings (step 8): src/embed.ts calls bge-m3 through
+    // it, and nothing else in the Worker touches it. There is no local copy of
+    // the models, so `wrangler dev` calls the real service (you must be logged
+    // in) unless .dev.vars sets EMBEDDINGS=test. The tests turn remote
+    // bindings off and always use the test embedder (vitest.config.ts).
+    "binding": "AI",
+    // Says out loud that this binding always reaches the real service.
+    "remote": true,
+  },
   // The owners' connection strings (.dev.vars for the dev branches,
   // .dev.vars.prod for the deployed ones) are for migrations, db:seed and
   // test setup only. The Worker never reads them.

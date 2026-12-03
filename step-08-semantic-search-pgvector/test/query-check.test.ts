@@ -97,6 +97,16 @@ describe("query check", () => {
     }
   });
 
+  // Step 8: one way to embed. Every vector the server makes goes through
+  // src/embed.ts, which checks it has 1,024 numbers and records its model, so
+  // no tool can store or compare a vector from another model by mistake.
+  it("embeds only through src/embed.ts", () => {
+    for (const [file, code] of SOURCES) {
+      if (file === "embed.ts") continue;
+      expect(withoutComments(code), `${file} uses the AI binding`).not.toMatch(/\benv\.AI\b|\.AI\.run\b/);
+    }
+  });
+
   it("never reads the owner's connection string", () => {
     for (const [file, code] of SOURCES) {
       expect(withoutComments(code), file).not.toMatch(/DATABASE_URL/);

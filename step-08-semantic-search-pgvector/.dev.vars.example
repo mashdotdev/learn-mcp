@@ -5,6 +5,13 @@ BETTER_AUTH_URL=http://localhost:8787
 #   node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 # In production set it with: npx wrangler secret put BETTER_AUTH_SECRET
 BETTER_AUTH_SECRET=replace-with-a-long-random-value
+# Embeddings (step 8). Leave this out to embed with bge-m3 on Workers AI, which
+# `wrangler dev` calls for real (you must be logged in; it uses your daily free
+# allowance). Set it to `test` to use the deterministic test embedder instead,
+# with no Workers AI calls. Search only compares vectors from the same model,
+# so load the policies with the same embedder:
+# `npm run embed -- --embedder test ...`. Never set it in production.
+# EMBEDDINGS=test
 # The OWNER's Neon connection string, for migrations, db:seed, db:connector
 # and test setup only. The Worker never reads it. Your step-08-dev branch,
 # pooled endpoint (the host ends in -pooler), with sslmode=verify-full so the

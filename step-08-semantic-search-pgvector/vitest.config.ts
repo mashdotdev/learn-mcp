@@ -28,12 +28,18 @@ export default defineConfig({
   plugins: [
     cloudflareTest(async () => ({
       wrangler: { configPath: "./wrangler.jsonc" },
+      // No remote bindings: the AI binding is never connected to Workers AI,
+      // so the tests need no network, no Cloudflare login and no token, and
+      // CI runs on a fresh clone. Embedding uses the test embedder below.
+      remoteBindings: false,
       miniflare: {
         bindings: {
           // Test-only auth values, so the auth tests never depend on your
           // .dev.vars.
           BETTER_AUTH_URL: "http://localhost:8787",
           BETTER_AUTH_SECRET: "test-only-secret-not-used-anywhere-else-0123456789",
+          // Step 8: always the deterministic test embedder (src/embed.ts).
+          EMBEDDINGS: "test",
           // A real database can't be faked here, so this one is your dev
           // branch (see above), or empty to skip the Neon tests.
           DATABASE_URL,
@@ -48,6 +54,17 @@ export default defineConfig({
             readdirSync("src")
               .filter((f) => f.endsWith(".ts"))
               .map((f) => [f, readFileSync(`src/${f}`, "utf8")]),
+          ),
+          // The sample policies, "<set>/<file>.md" -> text, for the splitter
+          // tests (and later the retrieval tests).
+          POLICY_FILES: Object.fromEntries(
+            readdirSync("policies", { withFileTypes: true })
+              .filter((d) => d.isDirectory())
+              .flatMap((d) =>
+                readdirSync(`policies/${d.name}`)
+                  .filter((f) => f.endsWith(".md"))
+                  .map((f) => [`${d.name}/${f}`, readFileSync(`policies/${d.name}/${f}`, "utf8")]),
+              ),
           ),
           // Read in Node, applied to D1 by test/apply-migrations.ts.
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
