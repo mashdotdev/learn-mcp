@@ -6,7 +6,7 @@ import { z } from "zod";
 import { type Auth, createAuth, ORG_CLAIM } from "./auth";
 import { COMPARISONS, compareDesigns, comparisonHelp } from "./compare";
 import { forTenant } from "./db";
-import { getMembership, listCompanyMembers } from "./members";
+import { listCompanyMembers } from "./members";
 import { renderPage } from "./pages";
 import { createOrder, decodeCursor, listOrders } from "./orders";
 import {
@@ -19,6 +19,7 @@ import {
   salesSummary,
 } from "./questions";
 import { describeSchema, TABLES } from "./schema-info";
+import { resolveTenant, type TenantContext, tenantAuthExtra, tenantFrom } from "./tenant";
 
 // Read-only tools only read, and only from the caller's own company.
 const READ_ONLY = {
@@ -56,37 +57,47 @@ function toolError(text: string) {
   return { isError: true, content: [{ type: "text" as const, text }] };
 }
 
-// Wraps a tool handler so an unexpected failure (a database that can't be
-// reached, a query that breaks) becomes a safe, recoverable error instead of a thrown one. The
-// SDK would otherwise send the raw exception message to the model, which it
-// can't act on and which may expose internal details.
+// Wraps every tool handler. It does two jobs:
 //
-// What reaches the Worker's logs is deliberately thin (book lesson 19.10):
-// the tool, the company, and the error's name, Postgres code and constraint.
-// Never the message, the detail, the SQL or any row: Postgres messages can
-// quote values ("Key (org_id, email)=(..., ...) already exists"), and logs are
-// read by people and systems that must not see one company's data. The code
-// and constraint are enough to find the failing query.
-function safely<Args extends unknown[], Result>(
+// 1. Writes one log line per tool call (book lesson 18.12, rule 6): the
+//    company, the person, the request, the tool, the outcome and how long it
+//    took. Never the inputs, the results, SQL or a token: logs are read by
+//    people and systems that must not see one company's data.
+//    Outcomes: "ok", "refused" (the tool answered with a recoverable error,
+//    such as a 403 or a bad date range) and "failed" (it threw).
+//
+// 2. Turns an unexpected failure (a database that can't be reached, a query
+//    that breaks) into a safe, recoverable error instead of a thrown one. The
+//    SDK would otherwise send the raw exception message to the model, which
+//    it can't act on and which may expose internal details. For a failure,
+//    the log line adds only the error's name, Postgres code and constraint,
+//    never its message or detail, which can quote row values ("Key (org_id,
+//    email)=(..., ...) already exists", lesson 19.10).
+function safely<Args extends unknown[], Result extends object>(
   tool: string,
-  orgId: string,
+  ctx: TenantContext,
   handler: (...args: Args) => Promise<Result>,
 ): (...args: Args) => Promise<Result | ReturnType<typeof toolError>> {
   return async (...args) => {
+    const started = Date.now();
+    const line = (outcome: "ok" | "refused" | "failed", extra: Record<string, unknown> = {}) =>
+      JSON.stringify({
+        event: "tool_call",
+        orgId: ctx.orgId,
+        userId: ctx.userId,
+        requestId: ctx.requestId,
+        tool,
+        outcome,
+        durationMs: Date.now() - started,
+        ...extra,
+      });
     try {
-      return await handler(...args);
+      const result = await handler(...args);
+      console.log(line("isError" in result && result.isError === true ? "refused" : "ok"));
+      return result;
     } catch (err) {
       const e = err as { name?: string; code?: string; constraint?: string };
-      console.error(
-        JSON.stringify({
-          event: "tool_failed",
-          tool,
-          orgId,
-          error: e.name ?? "Error",
-          code: e.code ?? null,
-          constraint: e.constraint ?? null,
-        }),
-      );
+      console.error(line("failed", { error: e.name ?? "Error", code: e.code ?? null, constraint: e.constraint ?? null }));
       return toolError(
         `${tool} failed because of a temporary server problem, not a problem with your input. Try once more, and if it fails again, tell the user the Stockroom data service is unavailable.`,
       );
@@ -94,30 +105,14 @@ function safely<Args extends unknown[], Result>(
   };
 }
 
-// Who is making this request, as checked by the /mcp gate at the bottom of
-// this file: the user and company come from the verified access token, and
-// the role from the membership table, looked up on this very request. Tools
-// read it from here, never from their arguments.
-export interface Caller {
-  userId: string;
-  orgId: string;
-  role: string;
-}
-
-// Reads the caller the /mcp gate attached to this request. Every request to
-// /mcp passes the gate, so a missing caller is a bug: fail closed.
-function callerFrom(authInfo: AuthInfo | undefined): Caller {
-  const caller = authInfo?.extra?.caller as Caller | undefined;
-  if (!caller) throw new Error("No verified caller on this request.");
-  return caller;
-}
-
 // Builds a fresh MCP server for one request. The handler below calls this on
 // every request, so nothing about one caller is kept for the next.
 function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
-  // The signed-in user, their chosen company and current role. Tool handlers
-  // below close over it.
-  const caller = callerFrom(authInfo);
+  // The request's tenant context (src/tenant.ts): the company and user from
+  // the verified token, the role read from the membership table on this very
+  // request, and the company's tier. Every handler below closes over it and
+  // takes the company from here, never from its arguments.
+  const ctx = tenantFrom(authInfo);
   const server = new McpServer({ name: "learn-mcp-step-07", version: "0.7.0" });
 
   server.registerTool(
@@ -143,15 +138,15 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safely("list_company_members", caller.orgId, async () => {
+    safely("list_company_members", ctx, async () => {
       // The role was read from the membership table on this request, so a
       // demoted admin loses this tool on their very next call.
-      if (caller.role !== "admin") {
+      if (ctx.role !== "admin") {
         return toolError(
-          `Forbidden (403): only company admins can list members, and your role is '${caller.role}'. Tell the user to ask an admin of their company.`,
+          `Forbidden (403): only company admins can list members, and your role is '${ctx.role}'. Tell the user to ask an admin of their company.`,
         );
       }
-      const members = await listCompanyMembers(env.AUTH_DB, caller.orgId);
+      const members = await listCompanyMembers(env.AUTH_DB, ctx.orgId);
       const lines = members.map((m) => `- ${m.name} <${m.email}> (${m.role})`);
       return {
         content: [
@@ -169,7 +164,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
   // None of them accepts SQL. The model chooses from fixed options (a table, a
   // named question, a named comparison) and may pass dates and a limit, which
   // reach the database only as query parameters. The company is always
-  // caller.orgId from the verified token.
+  // ctx.orgId from the verified token.
 
   server.registerTool(
     "describe_schema",
@@ -207,8 +202,8 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       }),
       annotations: READ_ONLY,
     },
-    safely("describe_schema", caller.orgId, async ({ table }) => {
-      const tables = await forTenant(caller, (db) => describeSchema(db, caller.orgId, table), { readOnly: true });
+    safely("describe_schema", ctx, async ({ table }) => {
+      const tables = await forTenant(ctx, (db) => describeSchema(db, ctx.orgId, table), { readOnly: true });
       const text = tables
         .map((t) => {
           const fks = t.foreignKeys
@@ -273,13 +268,13 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       }),
       annotations: READ_ONLY,
     },
-    safely("answer_business_question", caller.orgId, async ({ question, from, to, limit }) => {
+    safely("answer_business_question", ctx, async ({ question, from, to, limit }) => {
       if (from && to && from > to) {
         return toolError(`from (${from}) is after to (${to}). Swap them, or omit one.`);
       }
-      const { rows, hasOrders } = await forTenant(caller, async (db) => {
-        const rows = await answerQuestion(db, question, { orgId: caller.orgId, from, to, limit });
-        return { rows, hasOrders: rows.length > 0 || (await companyHasOrders(db, caller.orgId)) };
+      const { rows, hasOrders } = await forTenant(ctx, async (db) => {
+        const rows = await answerQuestion(db, question, { orgId: ctx.orgId, from, to, limit });
+        return { rows, hasOrders: rows.length > 0 || (await companyHasOrders(db, ctx.orgId)) };
       }, { readOnly: true });
       const title = questionTitle(question);
       const period = from || to ? ` (${from ?? "start"} to ${to ?? "end"})` : "";
@@ -342,7 +337,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           .describe("Orders per page, 1 to 50. Defaults to 20."),
         cursor: z
           .string()
-          .max(200, { error: "cursor is too long. Pass next_cursor exactly as returned." })
+          .max(300, { error: "cursor is too long. Pass next_cursor exactly as returned." })
           .optional()
           .describe("next_cursor from the previous page, unchanged. Omit for the first page."),
       }),
@@ -362,19 +357,25 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       }),
       annotations: READ_ONLY,
     },
-    safely("list_orders", caller.orgId, async ({ from, to, customer, product, limit, cursor }) => {
+    safely("list_orders", ctx, async ({ from, to, customer, product, limit, cursor }) => {
       if (from && to && from > to) {
         return toolError(`from (${from}) is after to (${to}). Swap them, or omit one.`);
       }
-      const after = cursor === undefined ? undefined : decodeCursor(cursor);
-      if (cursor !== undefined && !after) {
-        return toolError(
-          "cursor isn't a valid next_cursor. Pass next_cursor exactly as the previous page returned it, or omit cursor to start from the newest order.",
-        );
+      let after: { d: string; id: number } | undefined;
+      if (cursor !== undefined) {
+        const decoded = decodeCursor(ctx, cursor);
+        if (!decoded.ok) {
+          return toolError(
+            decoded.reason === "not_yours"
+              ? "This cursor was made for a different connection, so it can't be used here. Omit cursor to start again from the newest order."
+              : "cursor isn't a valid next_cursor. Pass next_cursor exactly as the previous page returned it, or omit cursor to start from the newest order.",
+          );
+        }
+        after = decoded.position;
       }
-      const { orders, nextCursor, hasOrders } = await forTenant(caller, async (db) => {
-        const page = await listOrders(db, caller.orgId, { from, to, customer, product }, limit, after);
-        return { ...page, hasOrders: page.orders.length > 0 || (await companyHasOrders(db, caller.orgId)) };
+      const { orders, nextCursor, hasOrders } = await forTenant(ctx, async (db) => {
+        const page = await listOrders(db, ctx, { from, to, customer, product }, limit, after);
+        return { ...page, hasOrders: page.orders.length > 0 || (await companyHasOrders(db, ctx.orgId)) };
       }, { readOnly: true });
       const lines = orders.map(
         (o) =>
@@ -430,13 +431,13 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       }),
       annotations: READ_ONLY,
     },
-    safely("get_sales_summary", caller.orgId, async ({ group_by, from, to, limit }) => {
+    safely("get_sales_summary", ctx, async ({ group_by, from, to, limit }) => {
       if (from && to && from > to) {
         return toolError(`from (${from}) is after to (${to}). Swap them, or omit one.`);
       }
-      const { summary, hasOrders } = await forTenant(caller, async (db) => {
-        const summary = await salesSummary(db, group_by, { orgId: caller.orgId, from, to, limit });
-        return { summary, hasOrders: summary.totals !== null || (await companyHasOrders(db, caller.orgId)) };
+      const { summary, hasOrders } = await forTenant(ctx, async (db) => {
+        const summary = await salesSummary(db, group_by, { orgId: ctx.orgId, from, to, limit });
+        return { summary, hasOrders: summary.totals !== null || (await companyHasOrders(db, ctx.orgId)) };
       }, { readOnly: true });
       const period = from || to ? ` (${from ?? "start"} to ${to ?? "end"})` : "";
       const t = summary.totals;
@@ -523,7 +524,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safely("create_order", caller.orgId, async ({ customer_email, order_date, items }) => {
+    safely("create_order", ctx, async ({ customer_email, order_date, items }) => {
       const today = new Date().toISOString().slice(0, 10);
       const orderDate = order_date ?? today;
       if (orderDate > today) {
@@ -535,8 +536,8 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       let result;
       try {
         // One transaction for the lookups, the order and all its lines.
-        result = await forTenant(caller, (db) =>
-          createOrder(db, caller.orgId, { customerEmail: customer_email.toLowerCase(), orderDate, items }),
+        result = await forTenant(ctx, (db) =>
+          createOrder(db, ctx.orgId, { customerEmail: customer_email.toLowerCase(), orderDate, items }),
         );
       } catch (err) {
         // A rule in the database refused the write (a check, a unique key or
@@ -594,10 +595,10 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       }),
       annotations: READ_ONLY,
     },
-    safely("compare_designs", caller.orgId, async ({ comparison }) => {
-      const { result, hasOrders } = await forTenant(caller, async (db) => ({
-        result: await compareDesigns(db, caller.orgId, comparison),
-        hasOrders: await companyHasOrders(db, caller.orgId),
+    safely("compare_designs", ctx, async ({ comparison }) => {
+      const { result, hasOrders } = await forTenant(ctx, async (db) => ({
+        result: await compareDesigns(db, ctx.orgId, comparison),
+        hasOrders: await companyHasOrders(db, ctx.orgId),
       }), { readOnly: true });
       const text = [
         `${result.title}: flat spreadsheet vs your company's normalized tables.`,
@@ -649,23 +650,29 @@ const getMcpGate = () =>
   (mcpGate ??= requireMcpAuth(
     getAuth(),
     async (request, claims) => {
-      const userId = claims.sub;
-      const orgId = claims[ORG_CLAIM];
-      if (typeof userId !== "string" || typeof orgId !== "string") {
+      // Resolve the tenant context once for this request (src/tenant.ts):
+      // the user and company from the verified token, membership and the
+      // current role from D1, so removing or demoting someone takes effect
+      // on their next call. The only place a company is chosen.
+      const resolved = await resolveTenant(env.AUTH_DB, { userId: claims.sub, orgId: claims[ORG_CLAIM] });
+      if (!resolved.ok) {
+        // The token itself was valid, so the refusal is logged (never the
+        // token): a removed member who keeps calling is worth seeing.
+        console.log(
+          JSON.stringify({
+            event: "mcp_refused",
+            reason: resolved.reason,
+            orgId: typeof claims[ORG_CLAIM] === "string" ? claims[ORG_CLAIM] : null,
+            userId: typeof claims.sub === "string" ? claims.sub : null,
+          }),
+        );
         return forbidden(
-          "This connection has no company. Disconnect the Stockroom connector and connect again.",
+          resolved.reason === "no_company"
+            ? "This connection has no company. Disconnect the Stockroom connector and connect again."
+            : "You are no longer a member of the company this connection was made for. Disconnect the Stockroom connector and connect again with a company you belong to.",
         );
       }
-      // Re-check membership and read the role on every request, so removing
-      // or demoting someone takes effect on their next call, not when their
-      // token expires.
-      const membership = await getMembership(env.AUTH_DB, userId, orgId);
-      if (!membership) {
-        return forbidden(
-          "You are no longer a member of the company this connection was made for. Disconnect the Stockroom connector and connect again with a company you belong to.",
-        );
-      }
-      const caller: Caller = { userId, orgId, role: membership.role };
+      const ctx = resolved.ctx;
       // Hand the verified identity to the MCP server. It reaches
       // createServer as ctx.authInfo; nothing from the request body can set it.
       return handler.fetch(request, {
@@ -675,7 +682,7 @@ const getMcpGate = () =>
           scopes: typeof claims.scope === "string" ? claims.scope.split(" ") : [],
           expiresAt: claims.exp,
           resource: new URL(MCP_RESOURCE),
-          extra: { caller },
+          extra: tenantAuthExtra(ctx),
         },
       });
     },

@@ -24,14 +24,14 @@
 // direct connection string for the step-07-dev branch (see wrangler.jsonc).
 import { env } from "cloudflare:workers";
 import { Client } from "pg";
+import type { TenantContext as FullTenantContext } from "./tenant";
 
 export type Db = Client;
 
 // Who the queries run for. Only the company matters to the database; it comes
-// from the verified token (the Caller in index.ts), never from tool input.
-export interface TenantContext {
-  orgId: string;
-}
+// from the request's tenant context (src/tenant.ts), resolved from the
+// verified token, never from tool input. Tools pass their whole context.
+export type TenantContext = Pick<FullTenantContext, "orgId">;
 
 // THE ONLY WAY TOOLS REACH THE DATABASE (book lessons 19.8 and 19.9).
 //
@@ -60,7 +60,7 @@ export async function forTenant<T>(
   options: { readOnly?: boolean } = {},
 ): Promise<T> {
   if (!ctx.orgId) throw new Error("forTenant needs the caller's company.");
-  return withDb(async (db) => {
+  return withDb(ctx.orgId, async (db) => {
     await db.query(options.readOnly ? "BEGIN READ ONLY" : "BEGIN");
     try {
       await db.query(
@@ -82,7 +82,8 @@ export async function forTenant<T>(
 // Opens one connection, runs `fn`, always closes it. Not exported: a query
 // run here directly would have no company set, so row-level security would
 // show it nothing. Everything goes through forTenant above.
-async function withDb<T>(fn: (db: Db) => Promise<T>): Promise<T> {
+// orgId is used only to label a connection error in the logs.
+async function withDb<T>(orgId: string, fn: (db: Db) => Promise<T>): Promise<T> {
   const client = new Client({
     // Hyperdrive's address for this request, with credentials it manages.
     connectionString: env.HYPERDRIVE.connectionString,
@@ -98,7 +99,11 @@ async function withDb<T>(fn: (db: Db) => Promise<T>): Promise<T> {
   // values (lesson 19.10). A failing query still rejects in `fn`.
   let closing = false;
   client.on("error", (err) => {
-    if (!closing) console.error(JSON.stringify({ event: "neon_connection_error", code: (err as { code?: string }).code ?? null }));
+    if (!closing) {
+      console.error(
+        JSON.stringify({ event: "neon_connection_error", orgId, code: (err as { code?: string }).code ?? null }),
+      );
+    }
   });
   await client.connect();
   try {

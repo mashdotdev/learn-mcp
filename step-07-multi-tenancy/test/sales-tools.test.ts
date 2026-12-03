@@ -214,11 +214,14 @@ describe.skipIf(!env.DATABASE_URL)("sales tools", () => {
       expect(orders.result?.structuredContent?.orders).toEqual([]);
       expect(orders.result?.content[0]?.text).toContain("no sales data yet");
 
-      // Alice's cursor moves Bob's position only; it can't open her orders.
+      // Alice's cursor was made for her: Bob's call with it is refused, with
+      // a recoverable error that names nothing of hers (book 18.12, rule 4).
       const alicePage = await callTool(alice.token, "list_orders", { limit: 1 });
       const cursor = alicePage.result?.structuredContent?.next_cursor as string;
       const withHerCursor = await callTool(bob.token, "list_orders", { cursor });
-      expect(withHerCursor.result?.structuredContent?.orders).toEqual([]);
+      expect(withHerCursor.result?.isError).toBe(true);
+      expect(withHerCursor.result?.structuredContent).toBeUndefined();
+      expect(withHerCursor.result?.content[0]?.text).toContain("different connection");
 
       const summary = await callTool(bob.token, "get_sales_summary", { group_by: "customer" });
       expect(summary.result?.structuredContent?.totals).toBeNull();

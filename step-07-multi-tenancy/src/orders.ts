@@ -15,6 +15,12 @@
 // A cursor is input like any other: it is decoded and checked, and it only
 // ever moves the start position. The company still comes from the verified
 // token ($1), so a forged cursor can't reach another company's orders.
+//
+// It also records whose list it is: the company and the person (book lesson
+// 18.12, rule 4). A cursor handed to anyone else, even a colleague in the same
+// company, is refused, and they start again from page one. Nothing would leak
+// without this (the query is scoped by $1 and row-level security), but a page
+// handle that works for someone else is a handle nobody can reason about.
 import { z } from "zod";
 import type { Db } from "./db";
 
@@ -43,19 +49,42 @@ const Position = z.object({
 });
 type Position = z.infer<typeof Position>;
 
-function encodeCursor(position: Position): string {
-  return Buffer.from(JSON.stringify(position)).toString("base64url");
+// What a cursor holds: version 2 (step 6's had no owner), the company and
+// person it was made for, and the position.
+const Cursor = Position.extend({
+  v: z.literal(2),
+  o: z.string().min(1),
+  u: z.string().min(1),
+});
+
+// Whose list a cursor belongs to, from the request's tenant context.
+export interface CursorOwner {
+  orgId: string;
+  userId: string;
 }
 
-// Returns undefined for a cursor that isn't one of ours, so the tool can
+export function encodeCursor(owner: CursorOwner, position: Position): string {
+  const cursor: z.infer<typeof Cursor> = { v: 2, o: owner.orgId, u: owner.userId, ...position };
+  return Buffer.from(JSON.stringify(cursor)).toString("base64url");
+}
+
+// "invalid" for a cursor that isn't one of ours (or an old step 6 one), and
+// "not_yours" for one made for another company or person, so the tool can
 // answer with a recoverable error instead of guessing.
-export function decodeCursor(cursor: string): Position | undefined {
+export function decodeCursor(
+  owner: CursorOwner,
+  cursor: string,
+): { ok: true; position: Position } | { ok: false; reason: "invalid" | "not_yours" } {
+  let parsed;
   try {
-    const parsed = Position.safeParse(JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")));
-    return parsed.success ? parsed.data : undefined;
+    parsed = Cursor.safeParse(JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")));
   } catch {
-    return undefined;
+    return { ok: false, reason: "invalid" };
   }
+  if (!parsed.success) return { ok: false, reason: "invalid" };
+  const { o, u, d, id } = parsed.data;
+  if (o !== owner.orgId || u !== owner.userId) return { ok: false, reason: "not_yours" };
+  return { ok: true, position: { d, id } };
 }
 
 // Text from the model becomes an ILIKE "contains" pattern. %, _ and \ would
@@ -98,14 +127,14 @@ const PAGE_SQL = `
 
 export async function listOrders(
   db: Db,
-  orgId: string,
+  owner: CursorOwner,
   filters: OrderFilters,
   limit: number,
   after: Position | undefined,
 ): Promise<{ orders: OrderRow[]; nextCursor: string | null }> {
   // Ask for one extra row: if it comes back, there is another page.
   const { rows } = await db.query<OrderRow & { order_id: number }>(PAGE_SQL, [
-    orgId,
+    owner.orgId,
     filters.from ?? null,
     filters.to ?? null,
     containsPattern(filters.customer),
@@ -120,7 +149,7 @@ export async function listOrders(
   return {
     // order_id is the database's own key: it goes into the cursor, not to the model.
     orders: page.map(({ order_id: _id, ...order }) => order),
-    nextCursor: hasMore && last ? encodeCursor({ d: last.order_date, id: last.order_id }) : null,
+    nextCursor: hasMore && last ? encodeCursor(owner, { d: last.order_date, id: last.order_id }) : null,
   };
 }
 
