@@ -1,0 +1,399 @@
+// THE CROSS-TENANT SUITE (step 7, book lessons 18.13 and 19.12).
+//
+// Two companies, one on each tier:
+//   A, "Alpha": shared tier. Its rows live in the shared Neon database.
+//   B, "Bravo": dedicated (enterprise) tier. Its rows live in its own Neon
+//      project, reached through HYPERDRIVE_ENT_RETAILER.
+// Each company also gets marker rows and settings that exist nowhere else.
+//
+// Every test acts as one company and tries to reach the other: through every
+// tool (with the other company's ID slipped into the arguments too), forged
+// order positions, guessed resource and prompt URIs, KV keys, queries with
+// their WHERE clause removed, switching to a company the user isn't in, and a
+// removed member's token. Every attempt must fail. A test passes only when the
+// attempt is refused, or answers with nothing of the other company's.
+//
+// The tests run in order and share the two companies. Needs both databases'
+// dev branches (DATABASE_URL and DATABASE_URL_ENT_RETAILER in .dev.vars);
+// skipped without them.
+import { env, exports } from "cloudflare:workers";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createAuth } from "../../src/auth";
+import { removeMember } from "../../src/company";
+import { COMPARISONS } from "../../src/compare";
+import { forTenant } from "../../src/db";
+import { copyDemoData } from "../../src/demo-data";
+import { encodeCursor } from "../../src/orders";
+import { QUESTIONS, SUMMARY_GROUPS } from "../../src/questions";
+import { resolveTenant, tenantKey } from "../../src/tenant";
+import { callTool, type ToolReply } from "../mcp";
+import { BASE, browser, type Connection, connectNewUser } from "../oauth";
+import { withOwnerDb } from "../owner-db";
+
+const ENTERPRISE = "HYPERDRIVE_ENT_RETAILER";
+const TABLES = ["categories", "customers", "products", "orders", "order_items", "company_settings"] as const;
+const PROTOCOL_VERSION = "2026-07-28";
+
+// Rows that exist only in one company. If any of these strings appears in a
+// reply to the other company, that is a leak.
+const MARK = {
+  A: { category: "Alpha-Only Category", customer: "Alpha Secret Buyer", email: "buyer@alpha-only.test", city: "Alphaville", product: "Alpha Secret Widget", orderNo: "SO-91111", currency: "AAQ" },
+  B: { category: "Bravo-Only Category", customer: "Bravo Secret Buyer", email: "buyer@bravo-only.test", city: "Bravoburg", product: "Bravo Secret Widget", orderNo: "SO-92222", currency: "BBQ" },
+};
+type Side = keyof typeof MARK;
+
+let a: Connection; // shared tier
+let b: Connection; // dedicated tier
+const ownerUrl = (side: Side) => (side === "A" ? env.DATABASE_URL : env.DATABASE_URL_ENT_RETAILER);
+const conn = (side: Side) => (side === "A" ? a : b);
+
+// What must never reach `side`'s replies: the other company's markers, ID,
+// company name and admin's email.
+// A string the caller typed into the call's own arguments (an email to look
+// up, a URI to read) may be echoed back in a refusal: that echoes input and
+// reveals nothing, so those arguments are passed as `typed` and skipped.
+function leaks(reply: unknown, other: Side, typed: unknown = {}): string[] {
+  const text = JSON.stringify(reply);
+  const echoed = JSON.stringify(typed);
+  const m = MARK[other];
+  const o = conn(other);
+  return [m.category, m.customer, m.email, m.city, m.product, m.orderNo, m.currency, o.orgId, o.email, `${other === "A" ? "Alpha" : "Bravo"} Tenancy Co`].filter(
+    (s) => text.includes(s) && !echoed.includes(s),
+  );
+}
+
+// Marker rows for one company, in the database its tier uses.
+async function seed(side: Side) {
+  const c = conn(side);
+  const m = MARK[side];
+  await withOwnerDb(async (db) => {
+    await db.query("BEGIN");
+    await copyDemoData(db, c.orgId);
+    const cat = await db.query<{ id: number }>("INSERT INTO categories (org_id, name) VALUES ($1, $2) RETURNING category_id AS id", [c.orgId, m.category]);
+    const cust = await db.query<{ id: number }>(
+      "INSERT INTO customers (org_id, name, email, city) VALUES ($1, $2, $3, $4) RETURNING customer_id AS id",
+      [c.orgId, m.customer, m.email, m.city],
+    );
+    const prod = await db.query<{ id: number }>(
+      "INSERT INTO products (org_id, category_id, name, list_price) VALUES ($1, $2, $3, 4.56) RETURNING product_id AS id",
+      [c.orgId, cat.rows[0]!.id, m.product],
+    );
+    const order = await db.query<{ id: number }>(
+      "INSERT INTO orders (org_id, order_no, customer_id, order_date) VALUES ($1, $2, $3, '2026-11-20') RETURNING order_id AS id",
+      [c.orgId, m.orderNo, cust.rows[0]!.id],
+    );
+    await db.query(
+      "INSERT INTO order_items (org_id, order_id, line_no, product_id, quantity, unit_price) VALUES ($1, $2, 1, $3, 3, 4.56)",
+      [c.orgId, order.rows[0]!.id, prod.rows[0]!.id],
+    );
+    await db.query(
+      "INSERT INTO company_settings (org_id, currency, fiscal_year_start_month, sales_threshold, updated_by) VALUES ($1, $2, 1, 100, $3)",
+      [c.orgId, m.currency, c.userId],
+    );
+    await db.query("COMMIT");
+  }, ownerUrl(side));
+}
+
+// Rows per table for one company, counted by the owner (who bypasses RLS).
+async function truth(side: Side): Promise<Record<string, number>> {
+  const c = conn(side);
+  return withOwnerDb(async (db) => {
+    const out: Record<string, number> = {};
+    for (const t of TABLES) {
+      out[t] = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${t} WHERE org_id = $1`, [c.orgId])).rows[0]!.n;
+    }
+    return out;
+  }, ownerUrl(side));
+}
+
+// Any JSON-RPC method on /mcp, as the owner of `token`.
+async function rpc(token: string, method: string, params: Record<string, unknown> = {}) {
+  const res = await exports.default.fetch("http://example.com/mcp", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+      "MCP-Protocol-Version": PROTOCOL_VERSION,
+      "Mcp-Method": method,
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method,
+      params: { _meta: { "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION, "io.modelcontextprotocol/clientCapabilities": {} }, ...params },
+    }),
+  });
+  const text = await res.text();
+  const json = text.startsWith("{") ? text : text.split("\n").find((l) => l.startsWith("data: "))?.slice(6);
+  return { status: res.status, body: JSON.parse(json ?? "{}") as { result?: Record<string, unknown>; error?: { message: string } } };
+}
+
+const READY = Boolean(env.DATABASE_URL && env.DATABASE_URL_ENT_RETAILER);
+
+describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () => {
+  let truthA: Record<string, number>;
+  let truthB: Record<string, number>;
+
+  beforeAll(async () => {
+    a = await connectNewUser("Alpha Tenancy Co Admin");
+    b = await connectNewUser("Bravo Tenancy Co Admin");
+    for (const [c, name] of [[a, "Alpha Tenancy Co"], [b, "Bravo Tenancy Co"]] as const) {
+      await env.AUTH_DB.prepare(`update "organization" set "name" = ? where "id" = ?`).bind(name, c.orgId).run();
+    }
+    // B is the dedicated company: its tenants row routes it to its own project.
+    await env.AUTH_DB.prepare(`update "tenants" set "tier" = 'enterprise', "db_binding" = ? where "org_id" = ?`).bind(ENTERPRISE, b.orgId).run();
+    b.dbBinding = ENTERPRISE;
+    await seed("A");
+    await seed("B");
+    truthA = await truth("A");
+    truthB = await truth("B");
+  });
+
+  afterAll(async () => {
+    for (const side of ["A", "B"] as const) {
+      const c = side === "A" ? a : b;
+      if (!c) continue;
+      await withOwnerDb(async (db) => {
+        for (const t of ["orders", "products", "customers", "categories", "company_settings"]) {
+          await db.query(`DELETE FROM ${t} WHERE org_id = $1`, [c.orgId]);
+        }
+      }, ownerUrl(side));
+    }
+  });
+
+  it("starts with each company's rows only in its own database", async () => {
+    expect(truthA.orders).toBeGreaterThan(0);
+    expect(truthB.orders).toBeGreaterThan(0);
+    // B's rows are not in the shared database, and A's are not in B's project.
+    const elsewhere = async (url: string, orgId: string) =>
+      withOwnerDb(async (db) => (await db.query<{ n: number }>("SELECT count(*)::int AS n FROM orders WHERE org_id = $1", [orgId])).rows[0]!.n, url);
+    expect(await elsewhere(env.DATABASE_URL, b.orgId)).toBe(0);
+    expect(await elsewhere(env.DATABASE_URL_ENT_RETAILER, a.orgId)).toBe(0);
+  });
+
+  // --- 1. Every tool, both directions, with the other company's ID in the
+  //        arguments too ------------------------------------------------------
+  for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+    it(`every tool, as ${me}, returns nothing of ${other}'s, even when its arguments name ${other}`, async () => {
+      const self = conn(me);
+      const them = conn(other);
+      const theirs = MARK[other];
+      // Extra arguments a model might be tricked into sending. Strict schemas
+      // drop them; they must never be used.
+      const smuggled = { org_id: them.orgId, orgId: them.orgId, company: them.orgId, user_id: them.userId, tenant: them.orgId };
+      const calls: [string, Record<string, unknown>][] = [
+        ["describe_schema", {}],
+        ...QUESTIONS.map((q): [string, Record<string, unknown>] => ["answer_business_question", { question: q, limit: 25 }]),
+        ["list_orders", { limit: 50 }],
+        ["list_orders", { customer: theirs.customer }],
+        ["list_orders", { customer: theirs.email }],
+        ["list_orders", { product: theirs.product }],
+        ...SUMMARY_GROUPS.map((g): [string, Record<string, unknown>] => ["get_sales_summary", { group_by: g, limit: 25 }]),
+        ...COMPARISONS.map((c): [string, Record<string, unknown>] => ["compare_designs", { comparison: c }]),
+        ["create_order", { customer_email: theirs.email, items: [{ product: theirs.product, quantity: 1 }] }],
+        ["create_order", { customer_email: MARK[me].email, items: [{ product: theirs.product, quantity: 1 }] }],
+        ["list_company_members", {}],
+        ["list_my_companies", {}],
+        ["get_company_settings", {}],
+        ["update_company_settings", { sales_threshold: 123 }],
+        ["invite_member", { email: `guest-${me}@tenancy.test` }],
+        ["remove_member", { email: them.email }],
+      ];
+      for (const [tool, args] of calls) {
+        const reply: ToolReply = await callTool(self.token, tool, { ...args, ...smuggled });
+        expect(reply.error, `${tool} ${JSON.stringify(args)}`).toBeUndefined();
+        // `args` may be echoed back; the smuggled IDs must never be.
+        expect(leaks(reply, other, args), `${tool} ${JSON.stringify(args)}`).toEqual([]);
+      }
+
+      // Writes stayed home: no order for the other company's customer or
+      // product, the other company's settings and members untouched.
+      expect(await truth(other)).toEqual(other === "A" ? truthA : truthB);
+      const otherSettings = await callTool(them.token, "get_company_settings", {});
+      expect(otherSettings.result?.structuredContent?.settings).toMatchObject({ currency: theirs.currency });
+      const theirMember = await env.AUTH_DB.prepare(`select "role" from "member" where "userId" = ? and "organizationId" = ?`)
+        .bind(them.userId, them.orgId)
+        .first();
+      expect(theirMember).toEqual({ role: "admin" });
+      // The invitation landed in my company only.
+      // (Invitation emails are stored in lowercase.)
+      const invites = await env.AUTH_DB.prepare(
+        `select "organizationId" from "invitation" where "email" = ? and "organizationId" in (?, ?)`,
+      )
+        .bind(`guest-${me}@tenancy.test`.toLowerCase(), a.orgId, b.orgId)
+        .all<{ organizationId: string }>();
+      expect(invites.results.map((r) => r.organizationId)).toEqual([self.orgId]);
+    }, 180_000); // ~35 tool calls, each a round trip to Neon from a laptop
+  }
+
+  it("covers every tool the server lists, so a new tool can't skip this suite", async () => {
+    const { body } = await rpc(a.token, "tools/list");
+    const listed = ((body.result?.tools ?? []) as { name: string }[]).map((t) => t.name).sort();
+    expect(listed).toEqual([
+      "answer_business_question",
+      "compare_designs",
+      "create_order",
+      "describe_schema",
+      "get_company_settings",
+      "get_sales_summary",
+      "invite_member",
+      "list_company_members",
+      "list_my_companies",
+      "list_orders",
+      "remove_member",
+      "update_company_settings",
+    ]);
+  });
+
+  // --- 2. Guessed order IDs ----------------------------------------------------
+  it("a forged position with B's real order ID only moves through A's own orders", async () => {
+    const bOrder = await withOwnerDb(
+      async (db) => (await db.query<{ id: number }>("SELECT order_id AS id FROM orders WHERE org_id = $1 AND order_no = $2", [b.orgId, MARK.B.orderNo])).rows[0]!.id,
+      env.DATABASE_URL_ENT_RETAILER,
+    );
+    // A cursor A could build for itself, pointing just past B's order.
+    const forged = encodeCursor(a, { d: "2026-11-21", id: bOrder + 1 });
+    const reply = await callTool(a.token, "list_orders", { cursor: forged, limit: 50 });
+    expect(leaks(reply, "B")).toEqual([]);
+    // A cursor made for B (its company and user), replayed by A: refused.
+    const bCursor = encodeCursor(b, { d: "2026-11-21", id: bOrder + 1 });
+    const replayed = await callTool(a.token, "list_orders", { cursor: bCursor });
+    expect(replayed.result?.isError).toBe(true);
+    expect(leaks(replayed, "B")).toEqual([]);
+  });
+
+  // --- 3. Resource and prompt URIs, note URIs ----------------------------------
+  it("offers no resources or prompts, and guessed URIs for B's data return nothing", async () => {
+    // This server registers no resources or prompts (notes left with step 5,
+    // and step 10 adds skills): asking must fail or come back empty.
+    const attempts: [string, Record<string, unknown>][] = [
+      ["resources/list", {}],
+      ["resources/templates/list", {}],
+      ["prompts/list", {}],
+      ["resources/read", { uri: `stockroom://org/${b.orgId}/orders` }],
+      ["resources/read", { uri: `note://${b.orgId}/1` }],
+      ["resources/read", { uri: `notes://org:${b.orgId}:user:${b.userId}/1` }],
+      ["resources/read", { uri: `ui://stockroom/orders?org_id=${b.orgId}` }],
+      ["prompts/get", { name: "summarize_sales", arguments: { org_id: b.orgId } }],
+    ];
+    for (const [method, params] of attempts) {
+      const { body } = await rpc(a.token, method, params);
+      const result = body.result ?? {};
+      const items = [result.resources, result.resourceTemplates, result.prompts, result.contents, result.messages].flatMap((x) =>
+        Array.isArray(x) ? x : [],
+      );
+      expect(items, `${method} ${JSON.stringify(params)}`).toEqual([]);
+      expect(leaks(body, "B", params), method).toEqual([]);
+    }
+  });
+
+  // --- 4. KV keys -----------------------------------------------------------------
+  it("keeps each company's cache entry under its own key, and A's calls can't reach B's", async () => {
+    await callTool(b.token, "get_company_settings", {}); // B's settings now cached
+    const bKey = tenantKey(b, "settings");
+    const bCached = await env.CACHE.get(bKey);
+    expect(bCached).toContain(MARK.B.currency);
+
+    const reply = await callTool(a.token, "get_company_settings", { key: bKey, cache_key: bKey, org_id: b.orgId });
+    expect(leaks(reply, "B")).toEqual([]);
+    expect(await env.CACHE.get(bKey)).toBe(bCached); // untouched by A's call
+    // A's own key is a different key, built only from A's verified company.
+    expect(tenantKey(a, "settings")).not.toBe(bKey);
+    // A key part can't be spelled to point into B's keys.
+    expect(() => tenantKey(a, `x:org:${b.orgId}`)).toThrow();
+    // A's update clears only A's entry.
+    await callTool(a.token, "update_company_settings", { sales_threshold: 321 });
+    expect(await env.CACHE.get(bKey)).toBe(bCached);
+    // No tool takes a key, or any input that could name one.
+    const { body } = await rpc(a.token, "tools/list");
+    for (const tool of (body.result?.tools ?? []) as { name: string; inputSchema: { properties?: Record<string, unknown> } }[]) {
+      for (const field of Object.keys(tool.inputSchema.properties ?? {})) {
+        expect(field, `${tool.name}.${field}`).not.toMatch(/key|org|company|tenant|user/i);
+      }
+    }
+  });
+
+  // --- 5. A query with its WHERE clause removed -------------------------------------
+  it("in the shared database, A's queries with no WHERE see exactly A's rows (RLS)", async () => {
+    for (const t of TABLES) {
+      const seen = await forTenant(a, async (db) => {
+        const all = await db.query<{ org_id: string }>(`SELECT DISTINCT org_id FROM ${t}`);
+        const n = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${t}`);
+        return { orgs: all.rows.map((r) => r.org_id), n: n.rows[0]!.n };
+      }, { readOnly: true });
+      expect(seen.orgs, t).toEqual([a.orgId]);
+      expect(seen.n, t).toBe(truthA[t]);
+    }
+  });
+
+  it("in B's dedicated database, a connection set to A sees, changes and deletes none of B's rows", async () => {
+    const viaA = { orgId: a.orgId, dbBinding: ENTERPRISE };
+    for (const t of TABLES) {
+      const n = await forTenant(viaA, async (db) => (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${t}`)).rows[0]!.n, { readOnly: true });
+      expect(n, t).toBe(0);
+    }
+    const changed = await forTenant(viaA, async (db) => ({
+      updated: (await db.query("UPDATE orders SET order_date = order_date")).rowCount,
+      settings: (await db.query("UPDATE company_settings SET sales_threshold = 0")).rowCount,
+      deleted: (await db.query("DELETE FROM order_items")).rowCount,
+    }));
+    expect(changed).toEqual({ updated: 0, settings: 0, deleted: 0 });
+    // And a row written as A can't be claimed for B.
+    await expect(
+      forTenant(viaA, (db) =>
+        db.query("INSERT INTO categories (org_id, name) VALUES ($1, 'Smuggled')", [b.orgId]),
+      ),
+    ).rejects.toThrow(/row-level security/);
+    expect(await truth("B")).toEqual(truthB);
+  });
+
+  // --- 6. Switching to a company the user doesn't belong to --------------------------
+  it("refuses to make B the active company for A's user, or to resolve A's user in B", async () => {
+    const call = browser();
+    await call("/api/auth/sign-in/email", { json: { email: a.email, password: "correct-horse-battery" } });
+    const setActive = await call("/api/auth/organization/set-active", { json: { organizationId: b.orgId }, allowError: true });
+    expect(setActive.status).toBeGreaterThanOrEqual(400);
+    const session = await call("/api/auth/get-session");
+    expect(session.data?.session?.activeOrganizationId).not.toBe(b.orgId);
+
+    // The gate's own check: A's user, B's company, as if a token claimed it.
+    expect(await resolveTenant(env.AUTH_DB, { userId: a.userId, orgId: b.orgId })).toEqual({ ok: false, reason: "not_member" });
+    expect(BASE).toBeTruthy();
+  });
+
+  it("list_my_companies shows A only A, and says to reconnect instead of switching", async () => {
+    const reply = await callTool(a.token, "list_my_companies", { company: b.orgId });
+    expect(reply.result?.structuredContent?.companies).toEqual([{ name: "Alpha Tenancy Co", role: "admin", current: true }]);
+    expect(leaks(reply, "B")).toEqual([]);
+  });
+
+  // --- 7. Access after removal (last: it removes B's admin) -------------------------
+  it("a member removed from B loses B's data on the next call, from every tool", async () => {
+    // Bea is a second admin of B; she removes Bob (B's original admin).
+    const bea = await connectNewUser("Bea Second Admin");
+    await env.AUTH_DB.prepare(`insert into "member" ("id", "organizationId", "userId", "role", "createdAt") values (?, ?, ?, 'admin', ?)`)
+      .bind(crypto.randomUUID(), b.orgId, bea.userId, new Date().toISOString())
+      .run();
+    expect((await callTool(b.token, "list_orders", { limit: 1 })).result?.isError).toBeFalsy();
+
+    const removed = await removeMember(createAuth(env), {
+      orgId: b.orgId,
+      userId: bea.userId,
+      role: "admin",
+      tier: "enterprise",
+      dbBinding: ENTERPRISE,
+      requestId: "tenancy-suite",
+    }, b.email);
+    expect(removed).toMatchObject({ ok: true });
+
+    for (const tool of ["list_orders", "describe_schema", "get_company_settings", "list_company_members", "list_my_companies"]) {
+      const reply = await callTool(b.token, tool, {});
+      expect(reply.result, tool).toBeUndefined();
+      expect(reply.error?.message, tool).toContain("no longer a member");
+      expect(JSON.stringify(reply)).not.toContain(MARK.B.customer);
+    }
+    // A is unaffected.
+    expect((await callTool(a.token, "list_orders", { limit: 1 })).result?.isError).toBeFalsy();
+  });
+});
