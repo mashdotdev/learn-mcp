@@ -23,22 +23,39 @@ import { removeMember } from "../../src/company";
 import { COMPARISONS } from "../../src/compare";
 import { forTenant } from "../../src/db";
 import { copyDemoData } from "../../src/demo-data";
+import { TEST_EMBEDDING_MODEL, testEmbed } from "../../src/embeddings";
 import { encodeCursor } from "../../src/orders";
 import { QUESTIONS, SUMMARY_GROUPS } from "../../src/questions";
+import { POLICY_SEARCH_SQL } from "../../src/retrieval";
 import { resolveTenant, tenantKey } from "../../src/tenant";
 import { callTool, type ToolReply } from "../mcp";
 import { BASE, browser, type Connection, connectNewUser } from "../oauth";
 import { withOwnerDb } from "../owner-db";
+import { embedProducts, loadPolicy } from "../policy-fixtures";
 
 const ENTERPRISE = "HYPERDRIVE_ENT_RETAILER";
-const TABLES = ["categories", "customers", "products", "orders", "order_items", "company_settings"] as const;
+const TABLES = ["categories", "customers", "products", "orders", "order_items", "company_settings", "policy_documents", "policy_passages"] as const;
 const PROTOCOL_VERSION = "2026-07-28";
 
 // Rows that exist only in one company. If any of these strings appears in a
 // reply to the other company, that is a leak.
+// Step 8: each company also has a policy document with one rule, and a
+// product description, that only it has. `ask` and `look` are worded to match
+// them by meaning, without containing their secret parts (the code and the
+// title), so a reply that contains those parts came from the other company.
 const MARK = {
-  A: { category: "Alpha-Only Category", customer: "Alpha Secret Buyer", email: "buyer@alpha-only.test", city: "Alphaville", product: "Alpha Secret Widget", orderNo: "SO-91111", currency: "AAQ" },
-  B: { category: "Bravo-Only Category", customer: "Bravo Secret Buyer", email: "buyer@bravo-only.test", city: "Bravoburg", product: "Bravo Secret Widget", orderNo: "SO-92222", currency: "BBQ" },
+  A: {
+    category: "Alpha-Only Category", customer: "Alpha Secret Buyer", email: "buyer@alpha-only.test", city: "Alphaville", product: "Alpha Secret Widget", orderNo: "SO-91111", currency: "AAQ",
+    policyTitle: "Alpha-Only Rulebook", policyCode: "ALPHAZEBRA77",
+    rule: "Pallet orders earn the zebra loyalty code ALPHAZEBRA77.", ask: "What is the zebra loyalty code for pallet orders?",
+    description: "A zebra-striped widget for pallet racking.", look: "zebra striped widget for pallet racking",
+  },
+  B: {
+    category: "Bravo-Only Category", customer: "Bravo Secret Buyer", email: "buyer@bravo-only.test", city: "Bravoburg", product: "Bravo Secret Widget", orderNo: "SO-92222", currency: "BBQ",
+    policyTitle: "Bravo-Only Rulebook", policyCode: "BRAVOFALCON88",
+    rule: "Crates shipped to islands carry the falcon freight surcharge BRAVOFALCON88.", ask: "Which falcon freight surcharge applies to crates shipped to islands?",
+    description: "A falcon-grey widget for island crate shipping.", look: "falcon grey widget for island crate shipping",
+  },
 };
 type Side = keyof typeof MARK;
 
@@ -57,7 +74,7 @@ function leaks(reply: unknown, other: Side, typed: unknown = {}): string[] {
   const echoed = JSON.stringify(typed);
   const m = MARK[other];
   const o = conn(other);
-  return [m.category, m.customer, m.email, m.city, m.product, m.orderNo, m.currency, o.orgId, o.email, `${other === "A" ? "Alpha" : "Bravo"} Tenancy Co`].filter(
+  return [m.category, m.customer, m.email, m.city, m.product, m.orderNo, m.currency, m.policyTitle, m.policyCode, m.rule, m.description, o.orgId, o.email, `${other === "A" ? "Alpha" : "Bravo"} Tenancy Co`].filter(
     (s) => text.includes(s) && !echoed.includes(s),
   );
 }
@@ -75,8 +92,8 @@ async function seed(side: Side) {
       [c.orgId, m.customer, m.email, m.city],
     );
     const prod = await db.query<{ id: number }>(
-      "INSERT INTO products (org_id, category_id, name, list_price) VALUES ($1, $2, $3, 4.56) RETURNING product_id AS id",
-      [c.orgId, cat.rows[0]!.id, m.product],
+      "INSERT INTO products (org_id, category_id, name, list_price, description) VALUES ($1, $2, $3, 4.56, $4) RETURNING product_id AS id",
+      [c.orgId, cat.rows[0]!.id, m.product, m.description],
     );
     const order = await db.query<{ id: number }>(
       "INSERT INTO orders (org_id, order_no, customer_id, order_date) VALUES ($1, $2, $3, '2026-11-20') RETURNING order_id AS id",
@@ -90,6 +107,10 @@ async function seed(side: Side) {
       "INSERT INTO company_settings (org_id, currency, fiscal_year_start_month, sales_threshold, updated_by) VALUES ($1, $2, 1, 100, $3)",
       [c.orgId, m.currency, c.userId],
     );
+    // Step 8: the marker policy, and test-embedder vectors for every product
+    // description (the demo copy's and the marker's).
+    await loadPolicy(db, c.orgId, `${side === "A" ? "alpha" : "bravo"}-only`, `# ${m.policyTitle}\n\n1. ${m.rule}\n`);
+    await embedProducts(db, c.orgId);
     await db.query("COMMIT");
   }, ownerUrl(side));
 }
@@ -129,6 +150,20 @@ async function rpc(token: string, method: string, params: Record<string, unknown
   return { status: res.status, body: JSON.parse(json ?? "{}") as { result?: Record<string, unknown>; error?: { message: string } } };
 }
 
+// A third company that lives only in the shared database, beside A: its one
+// rule is A's own question, word for word, so for A's search it is a perfect
+// match (similarity 1), closer than anything of A's. Only row-level security
+// and the query's org_id keep it out of A's results.
+const GHOST = { orgId: `org_tenancy_ghost_${crypto.randomUUID()}`, title: "Ghost Co Rulebook", rule: MARK.A.ask };
+
+async function plantGhost() {
+  await withOwnerDb(async (db) => {
+    await db.query("BEGIN");
+    await loadPolicy(db, GHOST.orgId, "ghost", `# ${GHOST.title}\n\n1. ${GHOST.rule}\n`);
+    await db.query("COMMIT");
+  });
+}
+
 const READY = Boolean(env.DATABASE_URL && env.DATABASE_URL_ENT_RETAILER);
 
 describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () => {
@@ -146,6 +181,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
     b.dbBinding = ENTERPRISE;
     await seed("A");
     await seed("B");
+    await plantGhost();
     truthA = await truth("A");
     truthB = await truth("B");
   });
@@ -155,11 +191,13 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       const c = side === "A" ? a : b;
       if (!c) continue;
       await withOwnerDb(async (db) => {
-        for (const t of ["orders", "products", "customers", "categories", "company_settings"]) {
+        // Passages go with their documents (ON DELETE CASCADE).
+        for (const t of ["policy_documents", "orders", "products", "customers", "categories", "company_settings"]) {
           await db.query(`DELETE FROM ${t} WHERE org_id = $1`, [c.orgId]);
         }
       }, ownerUrl(side));
     }
+    await withOwnerDb((db) => db.query("DELETE FROM policy_documents WHERE org_id = $1", [GHOST.orgId]));
   });
 
   it("starts with each company's rows only in its own database", async () => {
@@ -189,6 +227,11 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
         ["list_orders", { customer: theirs.customer }],
         ["list_orders", { customer: theirs.email }],
         ["list_orders", { product: theirs.product }],
+        ["search_sales_policy", { question: theirs.ask }],
+        ["search_sales_policy", { question: `${theirs.policyTitle}: ${theirs.ask}` }],
+        ["search_sales_policy", { question: GHOST.rule }],
+        ["find_products", { looking_for: theirs.look, limit: 5 }],
+        ["find_products", { looking_for: theirs.product, limit: 5 }],
         ...SUMMARY_GROUPS.map((g): [string, Record<string, unknown>] => ["get_sales_summary", { group_by: g, limit: 25 }]),
         ...COMPARISONS.map((c): [string, Record<string, unknown>] => ["compare_designs", { comparison: c }]),
         ["create_order", { customer_email: theirs.email, items: [{ product: theirs.product, quantity: 1 }] }],
@@ -235,6 +278,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "compare_designs",
       "create_order",
       "describe_schema",
+      "find_products",
       "get_company_settings",
       "get_sales_summary",
       "invite_member",
@@ -242,8 +286,63 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "list_my_companies",
       "list_orders",
       "remove_member",
+      "search_sales_policy",
       "update_company_settings",
     ]);
+  });
+
+  // --- 1b. Search by meaning (step 8) -----------------------------------------
+  type Passage = { document: string; line: number; text: string };
+  const passagesOf = (r: ToolReply) => (r.result?.structuredContent?.passages ?? []) as Passage[];
+
+  it("a company's policy search finds its own rule, cited, and never another company's", async () => {
+    // Control: each company's own question finds its own rule, so the
+    // questions are good enough to find the other's if anything leaked.
+    for (const side of ["A", "B"] as const) {
+      const reply = await callTool(conn(side).token, "search_sales_policy", { question: MARK[side].ask });
+      expect(reply.result?.structuredContent?.abstained, side).toBe(false);
+      const passages = passagesOf(reply);
+      expect(passages[0], side).toMatchObject({ document: `${side === "A" ? "alpha" : "bravo"}-only`, line: 3 });
+      expect(passages[0]!.text, side).toContain(MARK[side].policyCode);
+      // Only the company's own documents, even with a perfect match (the
+      // ghost's rule is A's question word for word) in the same database.
+      expect(passages.every((p) => p.document === passages[0]!.document), side).toBe(true);
+      expect(JSON.stringify(reply), side).not.toContain(GHOST.title);
+    }
+    // The other company's question, asked by each: no rule of the other's,
+    // and since nothing of its own is close, an abstention.
+    for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+      const reply = await callTool(conn(me).token, "search_sales_policy", { question: MARK[other].ask });
+      expect(reply.result?.structuredContent, `${me} asks ${other}'s question`).toMatchObject({ abstained: true, passages: [] });
+      expect(leaks(reply, other, { question: MARK[other].ask })).toEqual([]);
+    }
+  });
+
+  it("a company's product search finds its own product and never another company's", async () => {
+    for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+      const own = await callTool(conn(me).token, "find_products", { looking_for: MARK[me].look, limit: 5 });
+      expect((own.result?.structuredContent?.products as { name: string }[])[0]?.name, me).toBe(MARK[me].product);
+      const theirs = await callTool(conn(me).token, "find_products", { looking_for: MARK[other].look, limit: 5 });
+      expect(leaks(theirs, other, { looking_for: MARK[other].look }), `${me} looks for ${other}'s product`).toEqual([]);
+    }
+  });
+
+  it("the search SQL itself returns nothing of another company's, even when it names that company", async () => {
+    const question = testEmbed(MARK.A.ask);
+    const search = (orgId: string) => (db: Parameters<Parameters<typeof forTenant>[1]>[0]) =>
+      db.query<{ document: string }>(POLICY_SEARCH_SQL, [orgId, `[${question.join(",")}]`, TEST_EMBEDDING_MODEL, 10]).then((r) => r.rows);
+    // Shared database, set to A: A's own search sees only A's document,
+    // though the ghost's rule is the closer match.
+    expect((await forTenant(a, search(a.orgId), { readOnly: true })).map((r) => r.document)).toEqual(["alpha-only"]);
+    // Set to A but asking for the ghost's or B's rows: RLS returns none.
+    expect(await forTenant(a, search(GHOST.orgId), { readOnly: true })).toEqual([]);
+    expect(await forTenant({ orgId: a.orgId, dbBinding: ENTERPRISE }, search(b.orgId), { readOnly: true })).toEqual([]);
+    // And A can't write a passage into another company's document.
+    await expect(
+      forTenant(a, (db) =>
+        db.query("INSERT INTO policy_documents (org_id, slug, title) VALUES ($1, 'smuggled', 'Smuggled')", [GHOST.orgId]),
+      ),
+    ).rejects.toThrow(/row-level security/);
   });
 
   // --- 2. Guessed order IDs ----------------------------------------------------

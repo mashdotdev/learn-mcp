@@ -113,7 +113,8 @@ describe("tool metadata", () => {
   // so a wrong hint is a real bug, not a cosmetic one. The KV notes tools are
   // gone in step 5, replaced by read-only tools over the sales data on Neon;
   // step 6 adds list_orders and get_sales_summary (read-only) and
-  // create_order, the first tool that writes.
+  // create_order, the first tool that writes. Step 8 adds
+  // search_sales_policy and find_products, both read-only.
   it("lists only the expected tools, with the right hints", async () => {
     const tools = new Map((await listTools()).map((t) => [t.name, t]));
     expect([...tools.keys()].sort()).toEqual([
@@ -121,6 +122,7 @@ describe("tool metadata", () => {
       "compare_designs",
       "create_order",
       "describe_schema",
+      "find_products",
       "get_company_settings",
       "get_sales_summary",
       "invite_member",
@@ -128,6 +130,7 @@ describe("tool metadata", () => {
       "list_my_companies",
       "list_orders",
       "remove_member",
+      "search_sales_policy",
       "update_company_settings",
     ]);
     const WRITES = ["create_order", "update_company_settings", "invite_member", "remove_member"];

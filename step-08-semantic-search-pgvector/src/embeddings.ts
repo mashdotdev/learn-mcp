@@ -129,6 +129,9 @@ const SYNONYMS: Record<string, string> = {
   max: "limit", maximum: "limit", most: "limit", cap: "limit", limit: "limit",
   bulk: "volume", volume: "volume", large: "volume", big: "volume",
   stack: "combine", combined: "combine", combine: "combine",
+  // A few product words, for find_products' tests.
+  greasy: "grease", grease: "grease", oily: "grease",
+  clean: "wash", cleaning: "wash", wash: "wash", washing: "wash", scrub: "wash",
 };
 
 const STOPWORDS = new Set(
