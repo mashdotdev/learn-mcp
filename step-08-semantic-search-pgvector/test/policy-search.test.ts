@@ -1,10 +1,12 @@
-// search_sales_policy and find_products (step 8, prompt 5), called through
+// search_sales_policy, find_products and add_policy_document (step 8,
+// prompts 5 and 6), called through
 // /mcp the way Claude and ChatGPT call them, against your step-08-dev branch.
 // Embeddings come from the test embedder (vitest.config.ts sets
 // EMBEDDINGS=test), so no call reaches Workers AI.
 //
-// Three companies: Harbor has the Harbor policies and an embedded catalogue;
-// Empty has nothing loaded; Stale has policies embedded by another model.
+// Four companies: Harbor has the Harbor policies and an embedded catalogue;
+// Empty has nothing loaded; Stale has policies embedded by another model;
+// Writer starts empty and adds documents with add_policy_document.
 // Everything is deleted at the end. The cross-tenant suite
 // (test/tenancy/cross-tenant.test.ts) checks that no company's search ever
 // returns another company's passage.
@@ -12,9 +14,10 @@ import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { copyDemoData } from "../src/demo-data";
 import { EMBEDDING_MODEL, TEST_EMBEDDING_MODEL } from "../src/embeddings";
+import { LIMITS } from "../src/passages";
 import { decide, THRESHOLDS, thresholdsFor } from "../src/retrieval";
 import { callTool, type ToolReply } from "./mcp";
-import { connectNewUser } from "./oauth";
+import { type Connection, connectNewUser, setRole } from "./oauth";
 import { withOwnerDb } from "./owner-db";
 import { embedProducts, loadPolicy, loadPolicySet } from "./policy-fixtures";
 
@@ -42,11 +45,13 @@ describe.skipIf(!env.DATABASE_URL)("search tools", () => {
   let harbor: { token: string; orgId: string };
   let empty: { token: string; orgId: string };
   let stale: { token: string; orgId: string };
+  let writer: Connection;
 
   beforeAll(async () => {
     harbor = await connectNewUser("Harbor Policy Admin");
     empty = await connectNewUser("Empty Policy Admin");
     stale = await connectNewUser("Stale Policy Admin");
+    writer = await connectNewUser("Writer Policy Admin");
     await withOwnerDb(async (db) => {
       await db.query("BEGIN");
       await copyDemoData(db, harbor.orgId);
@@ -60,7 +65,7 @@ describe.skipIf(!env.DATABASE_URL)("search tools", () => {
   });
 
   afterAll(async () => {
-    const orgs = [harbor?.orgId, empty?.orgId, stale?.orgId].filter(Boolean);
+    const orgs = [harbor?.orgId, empty?.orgId, stale?.orgId, writer?.orgId].filter(Boolean);
     await withOwnerDb(async (db) => {
       // Passages go with their documents (ON DELETE CASCADE).
       for (const table of ["policy_documents", "orders", "products", "customers", "categories"]) {
@@ -144,6 +149,76 @@ describe.skipIf(!env.DATABASE_URL)("search tools", () => {
       const reply = await callTool(empty.token, "find_products", { looking_for: "something to clean greasy pans" });
       expect(reply.result?.structuredContent).toMatchObject({ abstained: true, products: [] });
       expect(reply.result?.structuredContent?.message).toMatch(/npm run embed/);
+    });
+  });
+
+  describe("add_policy_document", () => {
+    const v1 = ["# Pallet policy", "", "1. Pallet orders ship on Tuesdays only.", "2. A pallet deposit of $25 is refunded when the pallet comes back."].join("\n");
+    const v2 = ["# Pallet policy", "", "Updated for 2027.", "", "1. Pallet orders ship on Mondays and Thursdays."].join("\n");
+    const passagesIn = (orgId: string) =>
+      withOwnerDb(async (db) =>
+        (await db.query<{ line: number; content: string; version: number; loaded_by: string }>(
+          `SELECT p.line, p.content, d.version, d.loaded_by FROM policy_passages p
+           JOIN policy_documents d ON d.org_id = p.org_id AND d.document_id = p.document_id
+           WHERE p.org_id = $1 AND d.slug = 'pallets' ORDER BY p.line`,
+          [orgId],
+        )).rows,
+      );
+
+    it("adds a document as one passage per rule, searchable and cited by line", async () => {
+      const reply = await callTool(writer.token, "add_policy_document", { document: "pallets", title: "Pallet policy", text: v1 });
+      expect(reply.result?.isError).toBeFalsy();
+      expect(reply.result?.structuredContent).toEqual({ document: "pallets", title: "Pallet policy", version: 1, passages: 2, replaced: 0 });
+      const rows = await passagesIn(writer.orgId);
+      expect(rows.map((r) => r.line)).toEqual([3, 4]);
+      expect(rows[0]).toMatchObject({ content: "Pallet orders ship on Tuesdays only.", loaded_by: writer.userId });
+
+      const search = await callTool(writer.token, "search_sales_policy", { question: "Which day do pallet orders ship?" });
+      expect(passagesOf(search)[0]).toMatchObject({ document: "pallets", title: "Pallet policy", line: 3 });
+    });
+
+    it("replaces the previous version whole: old rules are gone, only the new ones remain", async () => {
+      const reply = await callTool(writer.token, "add_policy_document", { document: "pallets", title: "Pallet policy", text: v2 });
+      expect(reply.result?.structuredContent).toEqual({ document: "pallets", title: "Pallet policy", version: 2, passages: 1, replaced: 2 });
+      expect(reply.result?.content[0]?.text).toMatch(/version 2/);
+      expect(await passagesIn(writer.orgId)).toEqual([
+        { line: 5, content: "Pallet orders ship on Mondays and Thursdays.", version: 2, loaded_by: writer.userId },
+      ]);
+      // The removed deposit rule can no longer be cited.
+      const search = await callTool(writer.token, "search_sales_policy", { question: "Is the pallet deposit refunded?" });
+      expect(JSON.stringify(search)).not.toContain("deposit of $25");
+    });
+
+    it("refuses a member with a 403-style error and changes nothing", async () => {
+      await setRole(writer, "member");
+      try {
+        const reply = await callTool(writer.token, "add_policy_document", { document: "pallets", title: "Pallet policy", text: v1 });
+        expect(reply.result?.isError).toBe(true);
+        expect(reply.result?.content[0]?.text).toMatch(/Forbidden \(403\)/);
+      } finally {
+        await setRole(writer, "admin");
+      }
+      expect((await passagesIn(writer.orgId)).map((r) => r.version)).toEqual([2]);
+    });
+
+    it("refuses a document that is too large, has too many rules, or has none, with a clear error", async () => {
+      const tooLong = `# Big\n\n1. Rule.\n${"x".repeat(LIMITS.maxChars)}`;
+      const tooMany = Array.from({ length: LIMITS.maxRules + 1 }, (_, i) => `${i + 1}. Rule ${i + 1}.`).join("\n");
+      const longRule = `1. ${"y".repeat(LIMITS.maxRuleChars + 1)}`;
+      const cases: [string, RegExp][] = [
+        [tooLong, /at most 8000 characters\. Split the policy/],
+        [tooMany, /61 rules; the limit is 60/],
+        [longRule, /1001 characters/],
+        ["# Prose only\n\nWe are flexible about discounts.", /rule/i],
+      ];
+      for (const [text, message] of cases) {
+        const reply = await callTool(writer.token, "add_policy_document", { document: "pallets", title: "Pallet policy", text });
+        const said = reply.result?.content[0]?.text ?? reply.error?.message ?? "";
+        expect(reply.result?.isError ?? Boolean(reply.error), said).toBe(true);
+        expect(said).toMatch(message);
+      }
+      // Nothing changed: still version 2's one rule.
+      expect((await passagesIn(writer.orgId)).map((r) => r.version)).toEqual([2]);
     });
   });
 

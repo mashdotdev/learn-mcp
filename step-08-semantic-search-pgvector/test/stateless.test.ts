@@ -114,10 +114,12 @@ describe("tool metadata", () => {
   // gone in step 5, replaced by read-only tools over the sales data on Neon;
   // step 6 adds list_orders and get_sales_summary (read-only) and
   // create_order, the first tool that writes. Step 8 adds
-  // search_sales_policy and find_products, both read-only.
+  // search_sales_policy and find_products, both read-only, and
+  // add_policy_document, an admin-only write.
   it("lists only the expected tools, with the right hints", async () => {
     const tools = new Map((await listTools()).map((t) => [t.name, t]));
     expect([...tools.keys()].sort()).toEqual([
+      "add_policy_document",
       "answer_business_question",
       "compare_designs",
       "create_order",
@@ -133,7 +135,7 @@ describe("tool metadata", () => {
       "search_sales_policy",
       "update_company_settings",
     ]);
-    const WRITES = ["create_order", "update_company_settings", "invite_member", "remove_member"];
+    const WRITES = ["create_order", "update_company_settings", "invite_member", "remove_member", "add_policy_document"];
     for (const [name, tool] of tools) {
       if (WRITES.includes(name)) continue;
       expect(tool.annotations, name).toMatchObject({
@@ -160,6 +162,14 @@ describe("tool metadata", () => {
       readOnlyHint: false,
       destructiveHint: false,
       idempotentHint: true,
+    });
+    // Replaces a document's previous rules; the same text twice gives the
+    // same rules.
+    expect(tools.get("add_policy_document")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
     });
     // Takes someone's access away.
     expect(tools.get("remove_member")?.annotations).toMatchObject({

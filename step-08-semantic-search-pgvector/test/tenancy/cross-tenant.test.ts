@@ -231,6 +231,13 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
         ["search_sales_policy", { question: `${theirs.policyTitle}: ${theirs.ask}` }],
         ["search_sales_policy", { question: GHOST.rule }],
         ["find_products", { looking_for: theirs.look, limit: 5 }],
+        // Re-adds my own marker document, unchanged: with the other company's
+        // ID smuggled in, it must still land in my company only (and my row
+        // counts stay the same, as the later tests expect).
+        ["add_policy_document", { document: `${me === "A" ? "alpha" : "bravo"}-only`, title: MARK[me].policyTitle, text: `# ${MARK[me].policyTitle}
+
+1. ${MARK[me].rule}
+` }],
         ["find_products", { looking_for: theirs.product, limit: 5 }],
         ...SUMMARY_GROUPS.map((g): [string, Record<string, unknown>] => ["get_sales_summary", { group_by: g, limit: 25 }]),
         ...COMPARISONS.map((c): [string, Record<string, unknown>] => ["compare_designs", { comparison: c }]),
@@ -274,6 +281,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
     const { body } = await rpc(a.token, "tools/list");
     const listed = ((body.result?.tools ?? []) as { name: string }[]).map((t) => t.name).sort();
     expect(listed).toEqual([
+      "add_policy_document",
       "answer_business_question",
       "compare_designs",
       "create_order",

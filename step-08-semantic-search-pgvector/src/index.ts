@@ -9,6 +9,8 @@ import { COMPARISONS, compareDesigns, comparisonHelp } from "./compare";
 import { forTenant } from "./db";
 import { embed } from "./embed";
 import { EmbeddingError } from "./embeddings";
+import { LIMITS, PassageError, splitIntoPassages } from "./passages";
+import { replacePolicyDocument } from "./policy-documents";
 import { listCompanyMembers } from "./members";
 import { renderPage } from "./pages";
 import { createOrder, decodeCursor, listOrders } from "./orders";
@@ -996,6 +998,82 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         ...products.map((p) => `- ${p.name} (${p.category}, list price ${p.list_price.toFixed(2)}, similarity ${p.similarity}): ${p.description}`),
       ].join("\n");
       return { content: [{ type: "text", text }], structuredContent: { abstained: false, products } };
+    }),
+  );
+
+  server.registerTool(
+    "add_policy_document",
+    {
+      title: "Add or replace a sales policy document",
+      description: `Add a sales policy document to the user's company, or replace the company's current version of it, so search_sales_policy can find and cite its rules. Company admins only; members get a permission error. The text must have one numbered rule per line ("1. ...", "2) ..."); each rule becomes one searchable passage, cited by its line number, and lines that aren't numbered rules (headings, notes) are kept out of search. Sending a document name the company already has REPLACES that whole document: its previous rules are deleted, and only the rules in this text remain. Limits: ${LIMITS.maxChars} characters, ${LIMITS.maxRules} rules, ${LIMITS.maxRuleChars} characters per rule. Show the user the document name and confirm before calling, especially when replacing.`,
+      inputSchema: z.object({
+        document: z
+          .string()
+          .regex(/^[a-z0-9-]{1,60}$/, {
+            error: "document must be a short name of lowercase letters, digits and hyphens (at most 60), such as discounts or credit-terms.",
+          })
+          .describe("The document's short name, e.g. discounts. The same name replaces the existing document."),
+        title: z
+          .string()
+          .trim()
+          .min(1, { error: "title can't be empty." })
+          .max(120, { error: "title can be at most 120 characters." })
+          .describe("The title people see in citations, e.g. 'Discount policy'."),
+        text: z
+          .string()
+          .min(1, { error: "text can't be empty: send the document's numbered rules." })
+          .max(LIMITS.maxChars, {
+            error: `text can be at most ${LIMITS.maxChars} characters. Split the policy into several smaller documents (for example discounts, returns, credit-terms) and add each one.`,
+          })
+          .describe("The document: one numbered rule per line."),
+      }),
+      outputSchema: z.object({
+        document: z.string(),
+        title: z.string(),
+        version: z.number(),
+        passages: z.number(),
+        replaced: z.number(),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        // Replacing deletes the previous version's rules.
+        destructiveHint: true,
+        // The same document twice leaves the same rules (only the version
+        // number moves on).
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    safely("add_policy_document", ctx, async ({ document, title, text }) => {
+      if (ctx.role !== "admin") return forbiddenForMembers("add or replace policy documents");
+      let passages;
+      try {
+        passages = splitIntoPassages(text);
+      } catch (err) {
+        if (err instanceof PassageError) return toolError(`${err.message} Nothing was changed.`);
+        throw err;
+      }
+      // Embed every rule before the transaction opens, so no transaction
+      // waits on Workers AI, and a failed embedding changes nothing.
+      let embedded;
+      try {
+        embedded = await embed(passages.map((p) => p.content));
+      } catch (err) {
+        if (err instanceof EmbeddingError) return toolError(`${err.message} Nothing was changed.`);
+        throw err;
+      }
+      const { model, vectors } = embedded;
+      const result = await forTenant(ctx, (db) =>
+        replacePolicyDocument(db, ctx.orgId, ctx.userId, { slug: document, title }, passages.map((p, i) => ({ ...p, embedding: vectors[i]! })), model),
+      );
+      const what =
+        result.version === 1
+          ? `Added "${result.title}" (${result.document})`
+          : `Replaced "${result.title}" (${result.document}) with version ${result.version}; its ${result.replaced} previous rule(s) were removed`;
+      return {
+        content: [{ type: "text", text: `${what}. ${result.passages} rule(s) are now searchable with search_sales_policy.` }],
+        structuredContent: result,
+      };
     }),
   );
 
