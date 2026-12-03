@@ -1,0 +1,244 @@
+// list_orders: the company's orders, newest first, one page at a time.
+//
+// Why pages: a company can have thousands of orders, and a tool result goes
+// straight into the model's context. A page of at most 50 short rows keeps
+// each reply small; the model asks for the next page only if it needs it.
+//
+// Why a cursor and not OFFSET: "skip 1,000 rows" makes Postgres read and throw
+// away 1,000 rows on every page, and if an order is added between two calls,
+// OFFSET shifts and a row is shown twice or skipped. Keyset pagination
+// remembers where the last page ended (its date and order_id) and asks for
+// rows strictly after that point, which the (org_id, order_date) index finds
+// directly. The cursor is that position, base64url-encoded so the model
+// treats it as an opaque token and passes it back unchanged.
+//
+// A cursor is input like any other: it is decoded and checked, and it only
+// ever moves the start position. The company still comes from the verified
+// token ($1), so a forged cursor can't reach another company's orders.
+import { z } from "zod";
+import type { Db } from "./db";
+
+export interface OrderFilters {
+  from?: string;
+  to?: string;
+  customer?: string;
+  product?: string;
+}
+
+export interface OrderRow {
+  order_no: string;
+  order_date: string;
+  customer: string;
+  city: string;
+  lines: number;
+  units: number;
+  total: number;
+}
+
+// Where a page ended: the last order's date and its database id (the
+// tie-breaker, because many orders share a date).
+const Position = z.object({
+  d: z.iso.date(),
+  id: z.number().int().positive(),
+});
+type Position = z.infer<typeof Position>;
+
+function encodeCursor(position: Position): string {
+  return Buffer.from(JSON.stringify(position)).toString("base64url");
+}
+
+// Returns undefined for a cursor that isn't one of ours, so the tool can
+// answer with a recoverable error instead of guessing.
+export function decodeCursor(cursor: string): Position | undefined {
+  try {
+    const parsed = Position.safeParse(JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Text from the model becomes an ILIKE "contains" pattern. %, _ and \ would
+// be wildcards or escapes in a pattern, so they are escaped to match literally.
+function containsPattern(text: string | undefined): string | null {
+  if (!text) return null;
+  return `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+}
+
+// One page of orders. $1 is always the caller's company. Every filter is a
+// parameter that is either NULL (no filter) or a value; the SQL never changes.
+const PAGE_SQL = `
+  WITH page AS (
+    SELECT o.order_id, o.order_no, o.order_date, c.name AS customer, c.city
+    FROM orders o
+    JOIN customers c ON c.org_id = o.org_id AND c.customer_id = o.customer_id
+    WHERE o.org_id = $1
+      AND ($2::date IS NULL OR o.order_date >= $2::date)
+      AND ($3::date IS NULL OR o.order_date <= $3::date)
+      AND ($4::text IS NULL OR c.name ILIKE $4 ESCAPE '\\' OR c.email ILIKE $4 ESCAPE '\\')
+      AND ($5::text IS NULL OR EXISTS (
+            SELECT 1 FROM order_items i
+            JOIN products p ON p.org_id = i.org_id AND p.product_id = i.product_id
+            WHERE i.org_id = o.org_id AND i.order_id = o.order_id
+              AND p.name ILIKE $5 ESCAPE '\\'))
+      -- The cursor: only orders after the last one shown, newest first.
+      AND ($6::date IS NULL OR (o.order_date, o.order_id) < ($6::date, $7::int))
+    ORDER BY o.order_date DESC, o.order_id DESC
+    LIMIT $8
+  )
+  SELECT page.order_id, page.order_no, page.order_date::text AS order_date,
+         page.customer, page.city,
+         count(i.line_no)::int AS lines,
+         coalesce(sum(i.quantity), 0)::int AS units,
+         coalesce(round(sum(i.quantity * i.unit_price), 2), 0)::float8 AS total
+  FROM page
+  LEFT JOIN order_items i ON i.org_id = $1 AND i.order_id = page.order_id
+  GROUP BY page.order_id, page.order_no, page.order_date, page.customer, page.city
+  ORDER BY page.order_date DESC, page.order_id DESC`;
+
+export async function listOrders(
+  db: Db,
+  orgId: string,
+  filters: OrderFilters,
+  limit: number,
+  after: Position | undefined,
+): Promise<{ orders: OrderRow[]; nextCursor: string | null }> {
+  // Ask for one extra row: if it comes back, there is another page.
+  const { rows } = await db.query<OrderRow & { order_id: number }>(PAGE_SQL, [
+    orgId,
+    filters.from ?? null,
+    filters.to ?? null,
+    containsPattern(filters.customer),
+    containsPattern(filters.product),
+    after?.d ?? null,
+    after?.id ?? null,
+    limit + 1,
+  ]);
+  const hasMore = rows.length > limit;
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  return {
+    // order_id is the database's own key: it goes into the cursor, not to the model.
+    orders: page.map(({ order_id: _id, ...order }) => order),
+    nextCursor: hasMore && last ? encodeCursor({ d: last.order_date, id: last.order_id }) : null,
+  };
+}
+
+// --- create_order: one new order and its lines, all or nothing --------------
+//
+// The model names the customer by email and the products by name, never by
+// database id: those are what the user knows. Both are looked up inside the
+// caller's company only ($1), so a customer or product of another company is
+// simply "not found", with the same message as one that doesn't exist.
+//
+// The price on each line is copied from products.list_price at this moment,
+// as designed in step 5: it is a fact about this sale, and later catalog
+// price changes must never rewrite it. The model can't set a price.
+
+export interface NewOrderInput {
+  customerEmail: string;
+  orderDate: string;
+  items: { product: string; quantity: number }[];
+}
+
+export interface CreatedOrder {
+  order_no: string;
+  order_date: string;
+  customer: string;
+  city: string;
+  lines: { line_no: number; product: string; quantity: number; unit_price: number; amount: number }[];
+  total: number;
+}
+
+// Either the order, or a reason the model can act on. Validation failures are
+// answers, not exceptions, so nothing is written and the transaction ends
+// cleanly.
+export type CreateOrderResult = { ok: true; order: CreatedOrder } | { ok: false; reason: string };
+
+// Must run inside one transaction for the caller's company (forTenant in db.ts).
+export async function createOrder(db: Db, orgId: string, input: NewOrderInput): Promise<CreateOrderResult> {
+  const customer = await db.query<{ customer_id: number; name: string; city: string }>(
+    "SELECT customer_id, name, city FROM customers WHERE org_id = $1 AND email = $2",
+    [orgId, input.customerEmail],
+  );
+  const buyer = customer.rows[0];
+  if (!buyer) {
+    return {
+      ok: false,
+      reason: `No customer with the email ${input.customerEmail} in your company. Check the address with the user (list_orders with the customer's name shows their orders and name). This tool only records orders for existing customers.`,
+    };
+  }
+
+  // Names are matched without regard to case, so "olive oil" isn't refused
+  // for "Olive Oil"; the stored spelling is used from here on.
+  const wanted = input.items.map((i) => i.product.toLowerCase());
+  const found = await db.query<{ product_id: number; name: string }>(
+    "SELECT product_id, name FROM products WHERE org_id = $1 AND lower(name) = ANY($2::text[])",
+    [orgId, wanted],
+  );
+  const byName = new Map(found.rows.map((p) => [p.name.toLowerCase(), p]));
+  const missing = input.items.filter((i) => !byName.has(i.product.toLowerCase())).map((i) => i.product);
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      reason: `No product named ${missing.map((m) => `'${m}'`).join(", ")} in your company. Use exact product names: answer_business_question with question slow_moving_products lists every product. Nothing was saved.`,
+    };
+  }
+
+  // The next order number, SO-<n>, per company. Two orders created at the same
+  // moment would compute the same number, so take a lock for this company's
+  // numbering first; it is held until this transaction ends (a
+  // transaction-level lock, which Hyperdrive supports).
+  await db.query("SELECT pg_advisory_xact_lock(hashtext('order_no:' || $1::text))", [orgId]);
+  const next = await db.query<{ n: number }>(
+    `SELECT coalesce(max(substring(order_no FROM '^SO-([0-9]+)$')::int), 10000) + 1 AS n
+     FROM orders WHERE org_id = $1`,
+    [orgId],
+  );
+  const orderNo = `SO-${next.rows[0]!.n}`;
+
+  const order = await db.query<{ order_id: number }>(
+    `INSERT INTO orders (org_id, order_no, customer_id, order_date)
+     VALUES ($1, $2, $3, $4) RETURNING order_id`,
+    [orgId, orderNo, buyer.customer_id, input.orderDate],
+  );
+  const orderId = order.rows[0]!.order_id;
+
+  // All lines in one statement, numbered in the order the user gave them,
+  // each with the product's current list price copied into unit_price.
+  const productIds = input.items.map((i) => byName.get(i.product.toLowerCase())!.product_id);
+  const quantities = input.items.map((i) => i.quantity);
+  const lines = await db.query<{ line_no: number; product: string; quantity: number; unit_price: number; amount: number }>(
+    `WITH added AS (
+       INSERT INTO order_items (org_id, order_id, line_no, product_id, quantity, unit_price)
+       SELECT $1, $2, x.line_no, p.product_id, x.quantity, p.list_price
+       FROM unnest($3::int[], $4::int[]) WITH ORDINALITY AS x(product_id, quantity, line_no)
+       JOIN products p ON p.org_id = $1 AND p.product_id = x.product_id
+       RETURNING line_no, product_id, quantity, unit_price
+     )
+     SELECT a.line_no::int AS line_no, p.name AS product, a.quantity,
+            a.unit_price::float8 AS unit_price,
+            round(a.quantity * a.unit_price, 2)::float8 AS amount
+     FROM added a JOIN products p ON p.org_id = $1 AND p.product_id = a.product_id
+     ORDER BY a.line_no`,
+    [orgId, orderId, productIds, quantities],
+  );
+  if (lines.rows.length !== input.items.length) {
+    // Can't happen unless a product vanished mid-transaction. Throwing rolls
+    // the whole order back, so no half-written order is left behind.
+    throw new Error("Not every order line was inserted.");
+  }
+
+  const total = Math.round(lines.rows.reduce((sum, l) => sum + l.amount * 100, 0)) / 100;
+  return {
+    ok: true,
+    order: {
+      order_no: orderNo,
+      order_date: input.orderDate,
+      customer: buyer.name,
+      city: buyer.city,
+      lines: lines.rows,
+      total,
+    },
+  };
+}
