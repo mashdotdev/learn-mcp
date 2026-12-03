@@ -25,8 +25,12 @@ export const COPY_STEPS: { table: string; sql: string }[] = [
   },
   {
     table: "products",
-    sql: `INSERT INTO products (org_id, category_id, name, list_price)
-          SELECT $2::text, mine.category_id, p.name, p.list_price
+    // Step 8: the description and its embedding come too. Same text, same
+    // model, so the copied vector is exactly what embedding it again would give.
+    sql: `INSERT INTO products (org_id, category_id, name, list_price,
+                                description, description_embedding, description_embedding_model)
+          SELECT $2::text, mine.category_id, p.name, p.list_price,
+                 p.description, p.description_embedding, p.description_embedding_model
           FROM products p
           JOIN categories demo ON demo.org_id = p.org_id AND demo.category_id = p.category_id
           JOIN categories mine ON mine.org_id = $2::text AND mine.name = demo.name

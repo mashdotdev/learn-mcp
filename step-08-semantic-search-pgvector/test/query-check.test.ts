@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
 const SOURCES = Object.entries(env.SOURCE_FILES);
 // SQL keywords are written in capitals in this project, which is how SQL is
 // told apart from prose such as a tool description saying "from customers".
-const BUSINESS_TABLE_USE = /\b(?:FROM|JOIN|INTO|UPDATE)\s+(?:categories|customers|products|orders|order_items|company_settings)\b/;
+const BUSINESS_TABLE_USE = /\b(?:FROM|JOIN|INTO|UPDATE)\s+(?:categories|customers|products|orders|order_items|company_settings|policy_documents|policy_passages)\b/;
 // The company as a query parameter: `org_id = $1`, `p.org_id = $2::text`...
 const COMPANY_PARAMETER = /\borg_id\s*=\s*\$\d/;
 // INSERT ... VALUES names org_id as a column instead.

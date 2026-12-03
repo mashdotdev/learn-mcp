@@ -22,7 +22,16 @@ import { TENANT_DATABASES } from "./tenant-databases.ts";
 
 const D1_DATABASE = "learn-mcp-step-08-auth";
 const ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
-const BUSINESS_TABLES = ["categories", "customers", "products", "orders", "order_items", "company_settings"];
+const BUSINESS_TABLES = [
+  "categories",
+  "customers",
+  "products",
+  "orders",
+  "order_items",
+  "company_settings",
+  "policy_documents",
+  "policy_passages",
+];
 const WRANGLER = join(import.meta.dirname, "..", "node_modules", "wrangler", "bin", "wrangler.js");
 
 const arg = (name: string) => {
