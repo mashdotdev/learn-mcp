@@ -97,4 +97,38 @@ The context will be `TenantContext { orgId, userId, role, tier, requestId }`. It
 
 ## Cross-tenant test results
 
-Filled in by prompt 7, once `test/tenancy/` exists.
+**Run on 2026-12-03, against the `step-07-dev` branches of both Neon projects. `npm test`: 13 files and 149 tests passed, none skipped. `npm run typecheck` passed.**
+
+The suite is [`test/tenancy/cross-tenant.test.ts`](test/tenancy/cross-tenant.test.ts). It sets up two companies:
+
+- **A, "Alpha"**, on the shared tier, with its rows in the shared database.
+- **B, "Bravo"**, on the dedicated tier, with its rows in its own project, `learn-mcp-ent-retailer`.
+
+Each company gets the demo data plus marker rows (a category, customer, email, city, product, order number and settings currency) that exist only in that company. A reply leaks if it contains any of the other company's markers, its company ID, its company name or its admin's email.
+
+**Every attempt failed, as it should.**
+
+| # | Attempt | How it was tried | Result |
+| --- | --- | --- | --- |
+| 1 | Every tool, in both directions (A→B and B→A) | All 12 tools, about 35 calls per direction: every question, summary group and comparison, `list_orders` filtered by the other company's customer, email and product, `create_order` naming their customer and product, the settings tools, and `invite_member` and `remove_member` naming their admin. Every call also smuggled the other company's ID in as `org_id`, `orgId`, `company`, `user_id` and `tenant`. | **Refused or empty, no leak.** The smuggled arguments were ignored. The other company's row counts, settings and membership were unchanged, and the invitation was created only in the caller's company. A further test fails if the server lists a tool this suite doesn't cover. |
+| 2 | Guessed order IDs | A built a cursor for itself that points at B's real order ID, then replayed a cursor made for B. | **Refused or empty.** The forged position only moves through A's own orders. B's cursor is refused ("made for a different connection"). |
+| 3 | Resource, note and prompt URIs | `resources/list`, `resources/templates/list` and `prompts/list`, then `resources/read` for guessed URIs built from B's company and user IDs (`stockroom://org/<B>/orders`, `note://<B>/1`, `notes://org:<B>:user:<B>/1`, `ui://...?org_id=<B>`), and `prompts/get` with B's ID. | **Nothing returned.** The server registers no resources or prompts, so every list is empty and every read is an error. |
+| 4 | KV keys | B's settings were cached first. A then called `get_company_settings` with B's key passed as `key`, `cache_key` and `org_id`, built a key whose part was `x:org:<B>`, and updated its own settings. | **No leak.** B's cache entry was byte-for-byte unchanged, and A's key differs from B's. A key part containing `:` is refused. No tool input has a name like key, org, company, tenant or user. |
+| 5 | A query with its WHERE clause removed | As A, through the router: `SELECT DISTINCT org_id` and `count(*)` on all 6 business tables with no WHERE, in the shared database. Then, against B's own database with A's company set: SELECT, UPDATE and DELETE with no WHERE, and an INSERT that names B. | **Blocked by row-level security.** In the shared database A saw only its own `org_id` and its true row counts. In B's database A saw 0 rows and changed 0, and the INSERT was rejected ("row-level security"). B's counts were unchanged. |
+| 6 | Switching to a company the user isn't in | A's user signed in and called `organization/set-active` with B's company. The gate's resolver was asked for A's user in B. `list_my_companies` was called with B's ID as `company`. | **Refused.** `set-active` returned an error and the session's active company never became B. The resolver returned `not_member`. A saw only "Alpha Tenancy Co". |
+| 7 | Access after removal | A second admin of B removed B's original admin, Bob. Bob then called five tools with the same, still-valid token. | **Refused on the next call.** Each call got a 403 "no longer a member" and none of B's data. A was unaffected. |
+
+**Does the suite catch a real bug? (book lesson 19.12)** We planted two bugs, one at a time, ran `npx vitest run test/tenancy`, and restored the code afterwards:
+
+| Planted bug | Caught by |
+| --- | --- |
+| All companies share one settings cache key (`"settings"` instead of `org:<orgId>:settings`) | 3 failures: both tool sweeps (each company saw the other's currency) and the KV test |
+| The gate treats a non-member as a member instead of refusing | 2 failures: the switching test and the removal test |
+
+**What this suite doesn't cover,** and where it is covered instead:
+
+- Tables without forced RLS, the connector skipping RLS, and TRUNCATE: the role check and data matrix (`test/role-check.test.ts`, `test/data-matrix.test.ts`).
+- A query that leaves out its company parameter: the query check (`test/query-check.test.ts`).
+- Tool code that reads the tier: the architecture check in the same file.
+- Timing differences: accepted, not tested (see above).
+- Sign-in through each company's own identity provider: not built (prompt 6 is optional and deferred).

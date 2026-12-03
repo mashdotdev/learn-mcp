@@ -2,7 +2,7 @@ import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
 import { defineConfig } from "vitest/config";
-import { localConnectionVar, TENANT_DATABASES } from "./scripts/tenant-databases";
+import { localConnectionVar, TENANT_DATABASES } from "./scripts/tenant-databases.ts";
 
 // The Neon tests use your step-07-dev branches: each tenant database's owner
 // string from the environment, else from .dev.vars. Without the shared one
