@@ -43,6 +43,35 @@ We also ruled out **a separate deployment per company** (book 18.9, model 3). It
   This is written down as a procedure for now. We will build it only when a company needs it.
 - **Accepted limit: timing.** Response times could hint at another company's data volume. We accept that at Stockroom's size, as book lesson 19.10 does. It is not tested.
 
+## Company settings, members and switching (prompt 5)
+
+- **Switching companies.** No tool changes the company a token speaks for. `list_my_companies` lists the user's companies and marks this connection's. To work in another one, the user disconnects the connector and connects again, choosing that company.
+- **Settings.** Each company's currency, fiscal-year start month and large-sale threshold are stored in the `company_settings` table in Neon (migration 0007).
+  - The table has forced row-level security and is migrated into every tenant database, so an enterprise company's settings live in its own project.
+  - There is no shared default. A company that hasn't set its settings gets told so.
+  - Only admins can change them. The first change must set all three.
+- **Settings cache.** Settings are cached in Workers KV under `tenantKey(ctx, "settings")` = `org:<orgId>:settings` for 5 minutes, and that key is deleted after each update commits. KV is eventually consistent, so for up to about a minute after an update, a read in another Cloudflare location may still see the old settings. We accept that for settings; anything that must never be stale doesn't go in KV.
+- **Members.**
+  - `invite_member` and `remove_member` are admin-only. They write through Better Auth's database adapter, because the plugin's endpoints need a signed-in browser session and the connector holds an OAuth token instead.
+  - The company always comes from the tenant context, and each tool checks the caller's admin role itself.
+  - Removing someone deletes their membership, plus their refresh tokens, access-token records and consent for that company. The gate then refuses their next call.
+  - Admins can't remove themselves, so a company always keeps an admin.
+  - "No such member" reads the same whether the address is unknown or belongs to someone in another company.
+
+### Invitations: the limit we accept
+
+**The server sends no email.** So:
+
+- `invite_member` returns a link (`/accept-invitation?id=...`), and the admin sends it to the invitee themselves.
+- The invitee opens the link in a browser and signs in, or creates an account, on that page. Accepting goes through Better Auth's own organization endpoint, so all of its checks apply.
+- **An invitation is accepted only by a signed-in user whose email matches it and is verified.** The plugin enforces both (`requireEmailVerificationOnInvitation`).
+
+**Why the email must be verified.** Without it, anyone could sign up with someone else's address and take the invitation meant for them. Holding the link isn't proof either, because links get forwarded.
+
+**What this costs.** The server can't verify an address itself, so **a person who runs the server verifies it by hand**, with `npm run auth:verify-email -- <email> [--remote]`. They do that only after checking, outside Stockroom, that the invitee really owns the address (for example, the invitee replied from it). Until that happens, invitees can't join.
+
+**What would remove the limit.** Either sending verification emails, or the company's staff signing in through its own identity provider (SSO, prompt 6). In both cases the provider proves ownership of the address.
+
 ## Where the server touches company data, and how each place gets the tenant context
 
 The context will be `TenantContext { orgId, userId, role, tier, requestId }`. It is resolved once per request by the tenant module and comes only from the verified token. No tool takes a company or user ID as input.
@@ -60,7 +89,8 @@ The context will be `TenantContext { orgId, userId, role, tier, requestId }`. It
 | `compare_designs` | The "flat" sample tables have no `org_id`. They are fixed demo data, the same for every company, not company data. The normalized side is filtered by company. | The flat side is recorded as shared reference data. The normalized side goes through the router. |
 | Resources | None registered. | None yet. A future resource reads the context, and its URI never contains a company ID. |
 | Prompts | None registered. | None. Step 10's skills replace them. |
-| Workers KV | No binding yet. | Company settings are cached under `tenantKey(ctx, "settings")`, which gives `org:<orgId>:settings` (prompt 5). |
+| Workers KV | No binding yet. | Done (prompt 5): the `CACHE` binding holds company settings under `tenantKey(ctx, "settings")`, which gives `org:<orgId>:settings`. |
+| Company tools (prompt 5) | Didn't exist. | `list_my_companies`, `get_company_settings`, `update_company_settings`, `invite_member` and `remove_member` all take the company from the context only. The admin tools check `ctx.role`. |
 | Logs | `tool_failed` logs the tool, `orgId`, and the error's name, code and constraint. `neon_connection_error` has no company. Successful calls and gate refusals write no line. | One line per tool call with `orgId`, `userId`, `requestId`, tool, outcome and duration. Never inputs, results, SQL or connection strings (18.12 rule 6, 19.10). |
 | Rate limits | Better Auth limits its `/api/auth` endpoints per IP address only. | Per-company limits with a per-person limit inside them, in step 11 (Durable Objects). |
 | Background work and Durable Objects | None yet. | Prompt 3 adds `TenantEnvelope { orgId, userId, requestId }` and `tenantObjectName(ctx)`. Every handler re-checks the envelope before touching data. |

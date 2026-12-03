@@ -4,6 +4,7 @@ import { type AuthInfo, McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { type Auth, createAuth, ORG_CLAIM } from "./auth";
+import { inviteMember, listMyCompanies, removeMember } from "./company";
 import { COMPARISONS, compareDesigns, comparisonHelp } from "./compare";
 import { forTenant } from "./db";
 import { listCompanyMembers } from "./members";
@@ -19,6 +20,7 @@ import {
   salesSummary,
 } from "./questions";
 import { describeSchema, TABLES } from "./schema-info";
+import { getSettings, type Settings, updateSettings } from "./settings";
 import { resolveTenant, type TenantContext, tenantAuthExtra, tenantFrom } from "./tenant";
 
 // Read-only tools only read, and only from the caller's own company.
@@ -156,6 +158,231 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           },
         ],
         structuredContent: { members },
+      };
+    }),
+  );
+
+  // --- The company: who I am in, its settings, its people (step 7) ----------
+  // A token speaks for one company for its whole life. No tool changes it, and
+  // none accepts a company or user ID: everything below uses ctx. Admin-only
+  // tools check ctx.role, read from the membership table on this request, and
+  // answer members with a 403-style error the model can explain.
+
+  const forbiddenForMembers = (what: string) =>
+    toolError(
+      `Forbidden (403): only company admins can ${what}, and your role is '${ctx.role}'. Tell the user to ask an admin of their company.`,
+    );
+
+  server.registerTool(
+    "list_my_companies",
+    {
+      title: "List my companies",
+      description:
+        "List every Stockroom company the user belongs to, with their role in each, and mark the one this connection works with. Use when the user asks which companies they can access, which company they are in, or wants to work with another company. This connection always works with one company: to work with another, the user must disconnect the Stockroom connector in their AI app and connect again, choosing that company when asked. No tool can switch companies.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        companies: z.array(z.object({ name: z.string(), role: z.string(), current: z.boolean() })),
+      }),
+      annotations: READ_ONLY,
+    },
+    safely("list_my_companies", ctx, async () => {
+      const companies = await listMyCompanies(env.AUTH_DB, ctx);
+      const lines = companies.map((c) => `- ${c.name} (${c.role})${c.current ? " <- this connection" : ""}`);
+      const more =
+        companies.length > 1
+          ? "\n\nTo work with another of these companies, disconnect the Stockroom connector and connect again, choosing that company. This connection can't switch."
+          : "";
+      return {
+        content: [{ type: "text", text: `${companies.length} company(ies):\n${lines.join("\n")}${more}` }],
+        structuredContent: { companies },
+      };
+    }),
+  );
+
+  const settingsShape = z.object({
+    currency: z.string(),
+    fiscal_year_start_month: z.number(),
+    sales_threshold: z.number(),
+    updated_at: z.string(),
+  });
+  const describeSettings = (s: Settings) =>
+    `currency ${s.currency}, fiscal year starts in month ${s.fiscal_year_start_month}, large-sale threshold ${s.sales_threshold.toFixed(2)} ${s.currency} (last changed ${s.updated_at})`;
+
+  server.registerTool(
+    "get_company_settings",
+    {
+      title: "Get company settings",
+      description:
+        "Get the user's company's settings: its currency (ISO code such as USD), the month its fiscal year starts (1-12) and its large-sale threshold. Use before presenting money amounts, fiscal quarters or 'large order' judgements, or when the user asks about the company's settings. If they haven't been set, it says so: don't assume defaults.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({ settings: settingsShape.nullable() }),
+      annotations: READ_ONLY,
+    },
+    safely("get_company_settings", ctx, async () => {
+      const { settings } = await getSettings(ctx);
+      const text = settings
+        ? `Company settings: ${describeSettings(settings)}.`
+        : "This company hasn't set its settings yet (currency, fiscal year start, large-sale threshold). A company admin can set them with update_company_settings. Don't assume defaults.";
+      return { content: [{ type: "text", text }], structuredContent: { settings } };
+    }),
+  );
+
+  server.registerTool(
+    "update_company_settings",
+    {
+      title: "Update company settings",
+      description:
+        "Change the user's company's settings. Company admins only; members get a permission error. Pass only the settings to change; the first time, all three are required. Confirm the new values with the user before calling. The change applies to everyone in the company.",
+      inputSchema: z.object({
+        currency: z
+          .string()
+          .regex(/^[A-Za-z]{3}$/, { error: "currency must be a three-letter ISO 4217 code such as USD, EUR or PKR." })
+          .transform((c) => c.toUpperCase())
+          .optional()
+          .describe("ISO 4217 currency code, e.g. USD."),
+        fiscal_year_start_month: z
+          .number({ error: "fiscal_year_start_month must be a month number from 1 to 12." })
+          .int({ error: "fiscal_year_start_month must be a whole number from 1 to 12." })
+          .min(1, { error: "fiscal_year_start_month must be 1 (January) to 12 (December)." })
+          .max(12, { error: "fiscal_year_start_month must be 1 (January) to 12 (December)." })
+          .optional()
+          .describe("The month the fiscal year starts: 1 = January ... 12 = December."),
+        sales_threshold: z
+          .number({ error: "sales_threshold must be a number from 0 to 9999999999.99." })
+          .min(0, { error: "sales_threshold can't be negative." })
+          .max(9_999_999_999.99, { error: "sales_threshold can be at most 9999999999.99." })
+          .optional()
+          .describe("Orders at or above this amount, in the company's currency, count as large sales."),
+      }),
+      outputSchema: z.object({ settings: settingsShape }),
+      annotations: {
+        readOnlyHint: false,
+        // It overwrites the previous values.
+        destructiveHint: true,
+        // The same values twice leave the same settings.
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    safely("update_company_settings", ctx, async (change) => {
+      if (ctx.role !== "admin") return forbiddenForMembers("change company settings");
+      if (change.currency === undefined && change.fiscal_year_start_month === undefined && change.sales_threshold === undefined) {
+        return toolError("Nothing to change: pass at least one of currency, fiscal_year_start_month and sales_threshold.");
+      }
+      const result = await updateSettings(ctx, change);
+      if (!result.ok) {
+        return toolError(
+          `This company has no settings yet, so the first update must set all three. Missing: ${result.missing.join(", ")}. Ask the user for them.`,
+        );
+      }
+      return {
+        content: [{ type: "text", text: `Company settings saved: ${describeSettings(result.settings)}.` }],
+        structuredContent: { settings: result.settings },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "invite_member",
+    {
+      title: "Invite someone to the company",
+      description:
+        "Invite a person, by email address, to join the user's company as a member or admin. Company admins only; members get a permission error. Stockroom sends no email: the result has an invitation link that the admin must send to that person themselves. They open it, sign in (or create an account) with that same email address, and accept. Their email address must be verified before they can accept. Inviting the same address again returns the open invitation instead of creating another. Confirm the address and role with the user before calling.",
+      inputSchema: z.object({
+        email: z
+          .email({ error: "email must be an email address like sam@example.com." })
+          .max(254, { error: "email can be at most 254 characters." })
+          .describe("The email address of the person to invite."),
+        role: z
+          .enum(["member", "admin"], { error: "role must be 'member' or 'admin'." })
+          .default("member")
+          .describe("Their role once they join: member (default) or admin."),
+      }),
+      outputSchema: z.object({
+        email: z.string(),
+        role: z.string(),
+        accept_url: z.string(),
+        expires_at: z.string(),
+        already_invited: z.boolean(),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        // Inviting the same address again returns the open invitation.
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    safely("invite_member", ctx, async ({ email, role }) => {
+      if (ctx.role !== "admin") return forbiddenForMembers("invite people");
+      const result = await inviteMember(getAuth(), ctx, email, role);
+      if (!result.ok) {
+        return toolError(
+          result.reason === "already_member"
+            ? `${email} is already a member of this company. Nothing to do.`
+            : "This company already has 50 open invitations. Wait for some to be accepted or to expire (after 48 hours) before inviting more.",
+        );
+      }
+      const acceptUrl = `${env.BETTER_AUTH_URL}/accept-invitation?id=${encodeURIComponent(result.invitationId)}`;
+      const text = [
+        result.reused
+          ? `${result.email} already had an open invitation (as ${result.role}); here it is again.`
+          : `Invited ${result.email} as ${result.role}.`,
+        `Stockroom sends no email. Give the user this link to send to them: ${acceptUrl}`,
+        `They must sign in with ${result.email}, and their email address must be verified, to accept. It expires ${result.expiresAt}.`,
+      ].join("\n");
+      return {
+        content: [{ type: "text", text }],
+        structuredContent: {
+          email: result.email,
+          role: result.role,
+          accept_url: acceptUrl,
+          expires_at: result.expiresAt,
+          already_invited: result.reused,
+        },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "remove_member",
+    {
+      title: "Remove someone from the company",
+      description:
+        "Remove a person, by email address, from the user's company. Company admins only; members get a permission error. They lose access to this company's data on their next request, from any app they had connected. Their account and their other companies are not affected. Admins can't remove themselves. Always confirm the exact email address with the user before calling: this can't be undone except by inviting them again.",
+      inputSchema: z.object({
+        email: z
+          .email({ error: "email must be an email address like sam@example.com." })
+          .max(254, { error: "email can be at most 254 characters." })
+          .describe("The email address of the member to remove."),
+      }),
+      outputSchema: z.object({ email: z.string(), role: z.string() }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        // Removing someone already removed changes nothing more.
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    safely("remove_member", ctx, async ({ email }) => {
+      if (ctx.role !== "admin") return forbiddenForMembers("remove people");
+      const result = await removeMember(getAuth(), ctx, email);
+      if (!result.ok) {
+        return toolError(
+          result.reason === "self"
+            ? "You can't remove yourself from the company. Another admin can remove you."
+            : `No member of this company has the email ${email}. Check the address with list_company_members.`,
+        );
+      }
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Removed ${result.email} (${result.role}) from the company. They lose access to its data on their next request.`,
+          },
+        ],
+        structuredContent: { email: result.email, role: result.role },
       };
     }),
   );

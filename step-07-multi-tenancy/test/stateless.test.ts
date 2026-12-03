@@ -121,12 +121,18 @@ describe("tool metadata", () => {
       "compare_designs",
       "create_order",
       "describe_schema",
+      "get_company_settings",
       "get_sales_summary",
+      "invite_member",
       "list_company_members",
+      "list_my_companies",
       "list_orders",
+      "remove_member",
+      "update_company_settings",
     ]);
+    const WRITES = ["create_order", "update_company_settings", "invite_member", "remove_member"];
     for (const [name, tool] of tools) {
-      if (name === "create_order") continue;
+      if (WRITES.includes(name)) continue;
       expect(tool.annotations, name).toMatchObject({
         readOnlyHint: true,
         destructiveHint: false,
@@ -139,6 +145,24 @@ describe("tool metadata", () => {
       destructiveHint: false,
       idempotentHint: false,
       openWorldHint: false,
+    });
+    // Overwrites the previous settings; the same values twice change nothing more.
+    expect(tools.get("update_company_settings")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+    });
+    // Adds an invitation, or returns the open one again.
+    expect(tools.get("invite_member")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+    });
+    // Takes someone's access away.
+    expect(tools.get("remove_member")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
     });
   });
 

@@ -2,6 +2,8 @@
 //   /sign-in         sign in, or create an account
 //   /choose-company  pick a company (only for people in more than one)
 //   /consent         allow or deny the AI app
+// and one more, outside the connection flow:
+//   /accept-invitation  join a company an admin invited you to (step 7)
 //
 // Better Auth redirects to each page with a signed copy of the OAuth request
 // in the query string. The page sends that back unchanged as oauth_query, and
@@ -104,6 +106,88 @@ const PAGES: Record<string, { title: string; body: string; script: string }> = {
         });
       document.getElementById("allow").onclick = () => run(() => post("/oauth2/consent", { accept: true }));
       document.getElementById("deny").onclick = () => run(() => post("/oauth2/consent", { accept: false }));`,
+  },
+  // Step 7: where an invitee accepts an invitation an admin made with the
+  // invite_member tool (the admin sends them this link; the server sends no
+  // email). The person signs in here, in their browser, and accepting goes
+  // through Better Auth's own organization endpoints with all their checks:
+  // the signed-in email must be the invited one, and it must be verified
+  // (requireEmailVerificationOnInvitation in src/auth.ts). See TENANCY.md.
+  "/accept-invitation": {
+    title: "Join a company on Stockroom",
+    body: `
+      <h1>Join a company on Stockroom</h1>
+      <div id="signin" hidden>
+        <p class="muted">Sign in with the email address the invitation was sent to.</p>
+        <form id="form">
+          <label id="name-row" hidden>Name <input name="name" autocomplete="name" maxlength="100"></label>
+          <label>Email <input name="email" type="email" autocomplete="email" required></label>
+          <label>Password <input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+          <button id="submit">Sign in</button>
+        </form>
+        <p><a href="#" id="toggle">New here? Create an account</a></p>
+      </div>
+      <div id="invite" hidden>
+        <p id="summary"></p>
+        <button id="accept">Accept and join</button>
+        <button id="reject" class="secondary">Decline</button>
+      </div>
+      <p id="done" hidden></p>`,
+    script: `
+      const invitationId = new URLSearchParams(location.search).get("id") || "";
+      const show = (id) => { for (const s of ["signin", "invite", "done"]) document.getElementById(s).hidden = s !== id; };
+      const finish = (text) => { document.getElementById("done").textContent = text; show("done"); };
+      const errorBox = document.getElementById("error");
+      async function load() {
+        errorBox.textContent = "";
+        if (!invitationId) return finish("This link has no invitation in it. Ask the admin who invited you for the full link.");
+        const session = await fetch("/api/auth/get-session").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+        if (!session || !session.user) return show("signin");
+        const res = await fetch("/api/auth/organization/get-invitation?id=" + encodeURIComponent(invitationId));
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          // Wrong account, unverified email, expired or unknown invitation:
+          // Better Auth's message says which.
+          errorBox.textContent = (data.message || "This invitation can't be opened.") +
+            " You are signed in as " + session.user.email + ".";
+          return show("signin");
+        }
+        document.getElementById("summary").textContent =
+          data.inviterEmail + " invited you (" + session.user.email + ") to join " + data.organizationName + " as " + data.role + ".";
+        show("invite");
+      }
+      let signUp = false;
+      const form = document.getElementById("form");
+      document.getElementById("toggle").onclick = (e) => {
+        e.preventDefault();
+        signUp = !signUp;
+        document.getElementById("name-row").hidden = !signUp;
+        form.name.required = signUp;
+        document.getElementById("submit").textContent = signUp ? "Create account" : "Sign in";
+        e.target.textContent = signUp ? "Already have an account? Sign in" : "New here? Create an account";
+      };
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const body = { email: form.email.value, password: form.password.value };
+        if (signUp) body.name = form.name.value;
+        try {
+          await post(signUp ? "/sign-up/email" : "/sign-in/email", body, false);
+          await load();
+        } catch (err) { errorBox.textContent = err.message; }
+      };
+      document.getElementById("accept").onclick = async () => {
+        try {
+          await post("/organization/accept-invitation", { invitationId }, false);
+          finish("You've joined the company. To use it from Claude or ChatGPT, disconnect the Stockroom connector, connect again, and choose this company when asked.");
+        } catch (err) { errorBox.textContent = err.message; }
+      };
+      document.getElementById("reject").onclick = async () => {
+        try {
+          await post("/organization/reject-invitation", { invitationId }, false);
+          finish("Invitation declined.");
+        } catch (err) { errorBox.textContent = err.message; }
+      };
+      load();`,
   },
 };
 

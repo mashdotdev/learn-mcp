@@ -13,7 +13,8 @@
     "db:migrate:all": "node --env-file-if-exists=.dev.vars scripts/migrate-all.ts",
     "db:migrate:all:prod": "node --env-file=.dev.vars.prod scripts/migrate-all.ts",
     "db:seed": "node --env-file-if-exists=.dev.vars scripts/seed-my-company.ts",
-    "db:connector": "node --env-file-if-exists=.dev.vars scripts/connector-password.ts"
+    "db:connector": "node --env-file-if-exists=.dev.vars scripts/connector-password.ts",
+    "auth:verify-email": "node scripts/verify-email.ts"
   },
   "dependencies": {
     "@better-auth/cimd": "1.7.29",

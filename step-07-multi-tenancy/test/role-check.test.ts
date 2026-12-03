@@ -14,7 +14,7 @@ import { describe, expect, it } from "vitest";
 import { withOwnerDb } from "./owner-db";
 
 const CONNECTOR = "stockroom_app";
-const BUSINESS_TABLES = ["categories", "customers", "products", "orders", "order_items"];
+const BUSINESS_TABLES = ["categories", "customers", "products", "orders", "order_items", "company_settings"];
 // The policy condition every business table must have, in both clauses.
 const COMPANY_RULE = /org_id = current_setting\('app\.tenant_id'::text, true\)/;
 

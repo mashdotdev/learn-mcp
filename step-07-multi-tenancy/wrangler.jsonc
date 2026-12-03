@@ -34,6 +34,18 @@
       "migrations_dir": "migrations",
     },
   ],
+  "kv_namespaces": [
+    {
+      // A cache for small, read-mostly per-company data (settings), never the
+      // source of truth: that is Neon. Every key starts with the company
+      // (tenantKey in src/tenant.ts: org:<orgId>:...), so two companies can
+      // never share an entry. Step 7's own namespace, created with
+      // `npx wrangler kv namespace create learn-mcp-step-07-cache`. Local runs
+      // and tests use a local copy.
+      "binding": "CACHE",
+      "id": "23d633666a614a03b786e734b9c519d3",
+    },
+  ],
   "hyperdrive": [
     {
       // The Worker's only way into Neon, the business database. Hyperdrive
