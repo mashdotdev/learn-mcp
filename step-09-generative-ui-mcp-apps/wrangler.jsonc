@@ -15,6 +15,10 @@
   "alias": {
     "zod/v4": "./node_modules/zod/index.js",
   },
+  // Step 9: the built widgets (widgets/dist/<name>.html) are imported as
+  // strings (src/widgets.ts) and served as ui:// resources, so they travel
+  // inside the Worker bundle. `npm run build:widgets` makes them first.
+  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
   "vars": {
     // The public base URL of this Worker. Better Auth uses it as the OAuth
     // issuer, and /mcp under it is the resource that tokens are bound to.

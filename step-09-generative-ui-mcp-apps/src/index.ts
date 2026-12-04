@@ -39,6 +39,7 @@ import {
 import { describeSchema, TABLES } from "./schema-info";
 import { getSettings, type Settings, updateSettings } from "./settings";
 import { resolveTenant, type TenantContext, tenantAuthExtra, tenantFrom } from "./tenant";
+import { registerWidgets } from "./widgets";
 
 // Read-only tools only read, and only from the caller's own company.
 const READ_ONLY = {
@@ -1081,6 +1082,9 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       };
     }),
   );
+
+  // --- Widgets (step 9): the ui:// resources tools point to ---------------
+  registerWidgets(server);
 
   return server;
 }
