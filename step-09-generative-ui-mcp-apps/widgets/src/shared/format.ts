@@ -10,6 +10,18 @@ export function formatDate(isoDate: string, locale?: string): string {
   return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(date);
 }
 
+// "2026-03" -> "Mar 2026", in UTC for the same reason as formatDate.
+export function formatMonth(isoMonth: string, locale?: string): string {
+  const date = new Date(`${isoMonth}-01T00:00:00Z`);
+  if (!/^\d{4}-\d{2}$/.test(isoMonth) || Number.isNaN(date.getTime())) return isoMonth;
+  return new Intl.DateTimeFormat(locale, { month: "short", year: "numeric", timeZone: "UTC" }).format(date);
+}
+
+// Today as YYYY-MM-DD in UTC, the day create_order uses when no date is given.
+export function todayUtc(now = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
 // 1234.5 -> "1,234.50". Money from the tools has no currency attached
 // (list_orders totals are in the company's currency), so the widget shows
 // the amount only.

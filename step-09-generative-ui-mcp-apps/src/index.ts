@@ -40,8 +40,17 @@ import {
 import { describeSchema, TABLES } from "./schema-info";
 import { getSettings, type Settings, updateSettings } from "./settings";
 import { resolveTenant, type TenantContext, tenantAuthExtra, tenantFrom } from "./tenant";
-import { listOrdersOutput } from "./tool-shapes";
-import { ORDERS_TABLE_URI, registerWidgets } from "./widgets";
+import { orderFormChoices } from "./order-form";
+import { ORDER_LIMITS } from "./order-limits";
+import {
+  createOrderOutput,
+  listOrdersOutput,
+  ORDER_FORM_LIMIT,
+  orderFormOutput,
+  resultRow,
+  salesSummaryOutput,
+} from "./tool-shapes";
+import { ORDER_FORM_URI, ORDERS_TABLE_URI, registerWidgets, SALES_CHART_URI } from "./widgets";
 
 // Read-only tools only read, and only from the caller's own company.
 const READ_ONLY = {
@@ -55,9 +64,6 @@ const READ_ONLY = {
 const NO_SALES_DATA =
   "This company has no sales data yet. Tell the user that whoever runs this Stockroom server can load the demo sales data into their company with `npm run db:seed`.";
 
-// A cell in a result row: what the queries return, made JSON-safe.
-const cell = z.union([z.string(), z.number(), z.null(), z.array(z.string())]);
-const resultRow = z.record(z.string(), cell);
 
 // "- key: value, key: value" lines: the short text summary next to the
 // structured rows.
@@ -641,7 +647,8 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     }),
   );
 
-  server.registerTool(
+  registerAppTool(
+    server,
     "get_sales_summary",
     {
       title: "Summarize sales",
@@ -661,15 +668,10 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           .default(12)
           .describe("At most this many groups (months, products or customers), 1 to 25. Defaults to 12."),
       }),
-      outputSchema: z.object({
-        group_by: z.enum(SUMMARY_GROUPS),
-        from: z.string().nullable(),
-        to: z.string().nullable(),
-        totals: resultRow.nullable(),
-        groups: z.array(resultRow),
-        truncated: z.boolean(),
-      }),
+      outputSchema: salesSummaryOutput,
       annotations: READ_ONLY,
+      // Shown as a bar chart in apps with widgets (step 9).
+      _meta: { ui: { resourceUri: SALES_CHART_URI } },
     },
     safely("get_sales_summary", ctx, async ({ group_by, from, to, limit }) => {
       if (from && to && from > to) {
@@ -703,7 +705,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Create an order",
       description:
-        "Record a new sales order for an existing customer of the user's company: the customer's email, the order date (defaults to today) and 1 to 20 lines of product name and quantity. Each line's price is the product's current list price, set by the server; prices can't be chosen. Returns the new order number, lines and total. Only call this when the user has clearly asked to record an order, and confirm the customer, products and quantities with them first: each call creates a new order, so calling twice records it twice. It can't create customers or products, or change or delete orders.",
+        `Record a new sales order for an existing customer of the user's company: the customer's email, the order date (defaults to today) and 1 to ${ORDER_LIMITS.maxLines} lines of product name and quantity. Each line's price is the product's current list price, set by the server; prices can't be chosen. Returns the new order number, lines and total. Only call this when the user has clearly asked to record an order, and confirm the customer, products and quantities with them first: each call creates a new order, so calling twice records it twice. It can't create customers or products, or change or delete orders.`,
       inputSchema: z.object({
         customer_email: z
           .email({ error: "customer_email must be an email address like orders@example.com." })
@@ -723,36 +725,21 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
                 .max(100, { error: "A product name can be at most 100 characters." })
                 .describe("The product's exact name (case doesn't matter)."),
               quantity: z
-                .number({ error: "quantity must be a number from 1 to 10000." })
-                .int({ error: "quantity must be a whole number from 1 to 10000." })
+                .number({ error: `quantity must be a number from 1 to ${ORDER_LIMITS.maxQuantity}.` })
+                .int({ error: `quantity must be a whole number from 1 to ${ORDER_LIMITS.maxQuantity}.` })
                 .min(1, { error: "quantity must be at least 1." })
-                .max(10_000, { error: "quantity can be at most 10000." })
-                .describe("How many units, 1 to 10000."),
+                .max(ORDER_LIMITS.maxQuantity, { error: `quantity can be at most ${ORDER_LIMITS.maxQuantity}.` })
+                .describe(`How many units, 1 to ${ORDER_LIMITS.maxQuantity}.`),
             }),
           )
           .min(1, { error: "items needs at least one line." })
-          .max(20, { error: "items can have at most 20 lines." })
+          .max(ORDER_LIMITS.maxLines, { error: `items can have at most ${ORDER_LIMITS.maxLines} lines.` })
           .refine((items) => new Set(items.map((i) => i.product.toLowerCase())).size === items.length, {
             error: "Each product may appear only once in items. Add the quantities together into one line.",
           })
           .describe("The order lines, each product at most once."),
       }),
-      outputSchema: z.object({
-        order_no: z.string(),
-        order_date: z.string(),
-        customer: z.string(),
-        city: z.string(),
-        lines: z.array(
-          z.object({
-            line_no: z.number(),
-            product: z.string(),
-            quantity: z.number(),
-            unit_price: z.number(),
-            amount: z.number(),
-          }),
-        ),
-        total: z.number(),
-      }),
+      outputSchema: createOrderOutput,
       annotations: {
         // It writes, so hosts should ask before running it.
         readOnlyHint: false,
@@ -810,6 +797,38 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         ],
         structuredContent: o,
       };
+    }),
+  );
+
+  // --- The order form (step 9) -------------------------------------------------
+  // Opens the OrderForm widget, filled with this company's customers and
+  // products to choose from. Read-only: the form itself records the order by
+  // calling create_order through the host when the user presses Submit, so
+  // that press is the user's own confirmation. In apps without widgets, the
+  // text lists the choices and the model gathers the order in conversation.
+  registerAppTool(
+    server,
+    "open_order_form",
+    {
+      title: "Open the order form",
+      description: `Open an order-entry form in the chat, where the user picks an existing customer and adds product lines with quantities, sees a running total at list prices, and submits the order themselves. Use when the user wants to enter, record or place an order and would rather fill it in than dictate it, or hasn't said all of the customer, products and quantities yet. It records nothing by itself: the order is created only when the user presses Submit in the form. If the user has already given the customer's email and every product and quantity, and confirmed them, call create_order directly instead. Returns up to ${ORDER_FORM_LIMIT} customers and products.`,
+      inputSchema: z.object({}),
+      outputSchema: orderFormOutput,
+      annotations: READ_ONLY,
+      _meta: { ui: { resourceUri: ORDER_FORM_URI } },
+    },
+    safely("open_order_form", ctx, async () => {
+      const choices = await forTenant(ctx, (db) => orderFormChoices(db, ctx.orgId, ORDER_FORM_LIMIT), { readOnly: true });
+      const { customers, products, truncated } = choices;
+      const text =
+        customers.length === 0 || products.length === 0
+          ? `This company has ${customers.length} customer(s) and ${products.length} product(s), so there is nothing to order yet. ${NO_SALES_DATA}`
+          : [
+              `The order form is open with ${customers.length}${truncated.customers ? "+" : ""} customer(s) and ${products.length}${truncated.products ? "+" : ""} product(s) to choose from. The user fills it in and presses Submit; the order is recorded only then. If the form isn't visible to the user, take the order in conversation instead and record it with create_order.`,
+              `Customers: ${customers.map((c) => `${c.name} <${c.email}>`).join("; ")}`,
+              `Products (list price): ${products.map((p) => `${p.name} (${p.list_price.toFixed(2)})`).join("; ")}`,
+            ].join("\n");
+      return { content: [{ type: "text", text }], structuredContent: choices };
     }),
   );
 

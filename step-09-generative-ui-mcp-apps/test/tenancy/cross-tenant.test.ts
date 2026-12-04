@@ -246,6 +246,8 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
         ["find_products", { looking_for: theirs.product, limit: 5 }],
         ...SUMMARY_GROUPS.map((g): [string, Record<string, unknown>] => ["get_sales_summary", { group_by: g, limit: 25 }]),
         ...COMPARISONS.map((c): [string, Record<string, unknown>] => ["compare_designs", { comparison: c }]),
+        // Step 9: the order form lists only my own customers and products.
+        ["open_order_form", {}],
         ["create_order", { customer_email: theirs.email, items: [{ product: theirs.product, quantity: 1 }] }],
         ["create_order", { customer_email: MARK[me].email, items: [{ product: theirs.product, quantity: 1 }] }],
         ["list_company_members", {}],
@@ -282,6 +284,19 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
     }, 180_000); // ~35 tool calls, each a round trip to Neon from a laptop
   }
 
+  // Step 9: the OrderForm's pick lists. Each company's form offers its own
+  // customer and product (so the empty-result check above isn't passing only
+  // because the form is always empty), and nothing of the other company's.
+  it("the order form offers each company its own customers and products only", async () => {
+    for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+      const reply = await callTool(conn(me).token, "open_order_form", {});
+      const form = reply.result?.structuredContent as { customers: { email: string }[]; products: { name: string }[] };
+      expect(form.customers.map((c) => c.email)).toContain(MARK[me].email);
+      expect(form.products.map((p) => p.name)).toContain(MARK[me].product);
+      expect(leaks(reply, other)).toEqual([]);
+    }
+  });
+
   it("covers every tool the server lists, so a new tool can't skip this suite", async () => {
     const { body } = await rpc(a.token, "tools/list");
     const listed = ((body.result?.tools ?? []) as { name: string }[]).map((t) => t.name).sort();
@@ -298,6 +313,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "list_company_members",
       "list_my_companies",
       "list_orders",
+      "open_order_form",
       "remove_member",
       "search_sales_policy",
       "update_company_settings",

@@ -228,8 +228,10 @@ export async function answerQuestion(db: Db, question: Question, input: Question
 // No new SQL: each grouping is one of the questions above, and the overall
 // totals are average_order_value's single row. One query per fact means one
 // place to fix it, and the two tools can never disagree.
-export const SUMMARY_GROUPS = ["month", "product", "customer"] as const;
-export type SummaryGroup = (typeof SUMMARY_GROUPS)[number];
+// The groupings live in src/tool-shapes.ts, beside the result shape the
+// SalesChart widget reads.
+import type { SummaryGroup } from "./tool-shapes";
+export { SUMMARY_GROUPS, type SummaryGroup } from "./tool-shapes";
 
 const SUMMARY_QUESTION: Record<SummaryGroup, Question> = {
   month: "monthly_revenue",

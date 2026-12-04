@@ -3,12 +3,18 @@
 // resource with resources/read and renders the HTML in a sandboxed iframe.
 import { exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import { formatAmount, formatDate, sortRows } from "../widgets/src/shared/format";
+import { formatAmount, formatDate, formatMonth, sortRows, todayUtc } from "../widgets/src/shared/format";
 import { connectNewUser } from "./oauth";
 
 const PROTOCOL_VERSION = "2026-07-28";
 const MCP_APP_MIME = "text/html;profile=mcp-app";
-const ORDERS_TABLE_URI = "ui://stockroom/orders-table.html";
+// Which widget each tool opens. Every other tool opens none.
+const LINKS: Record<string, string> = {
+  list_orders: "ui://stockroom/orders-table.html",
+  get_sales_summary: "ui://stockroom/sales-chart.html",
+  open_order_form: "ui://stockroom/order-form.html",
+};
+const WIDGET_URIS = [...new Set(Object.values(LINKS))];
 
 let token: string;
 beforeAll(async () => {
@@ -60,11 +66,16 @@ interface ListedTool {
 }
 
 describe("widget links", () => {
-  it("links list_orders to the orders table, in both the current and the older key", async () => {
+  it("links each widget tool to its widget, in both the current and the older key, and no other tool", async () => {
     const { tools } = await rpc<{ tools: ListedTool[] }>("tools/list");
-    const listOrders = tools.find((t) => t.name === "list_orders");
-    expect(listOrders?._meta?.ui?.resourceUri).toBe(ORDERS_TABLE_URI);
-    expect(listOrders?._meta?.["ui/resourceUri"]).toBe(ORDERS_TABLE_URI);
+    for (const tool of tools) {
+      const expected = LINKS[tool.name];
+      expect(tool._meta?.ui?.resourceUri, tool.name).toBe(expected);
+      expect(tool._meta?.["ui/resourceUri"], tool.name).toBe(expected);
+    }
+    // A write opens no widget by itself: the order form is opened by the
+    // read-only open_order_form, and only the user's Submit calls create_order.
+    expect(tools.find((t) => t.name === "create_order")?._meta?.ui).toBeUndefined();
   });
 
   it("links no tool to a widget the server doesn't serve", async () => {
@@ -78,18 +89,15 @@ describe("widget links", () => {
   });
 });
 
-describe("the orders table resource", () => {
-  it("is listed as an MCP App", async () => {
+describe("the widget resources", () => {
+  it("are listed as MCP Apps, and nothing else is", async () => {
     const { resources } = await rpc<{ resources: { uri: string; mimeType?: string }[] }>("resources/list");
-    expect(resources.find((r) => r.uri === ORDERS_TABLE_URI)?.mimeType).toBe(MCP_APP_MIME);
+    expect(resources.map((r) => r.uri).sort()).toEqual([...WIDGET_URIS].sort());
+    for (const r of resources) expect(r.mimeType, r.uri).toBe(MCP_APP_MIME);
   });
 
-  it("is one self-contained HTML page: nothing the sandbox would block", async () => {
-    const { contents } = await rpc<{ contents: { uri: string; mimeType: string; text: string }[] }>(
-      "resources/read",
-      { uri: ORDERS_TABLE_URI },
-      ORDERS_TABLE_URI,
-    );
+  it.each(WIDGET_URIS)("%s is one self-contained HTML page: nothing the sandbox would block", async (uri) => {
+    const { contents } = await rpc<{ contents: { uri: string; mimeType: string; text: string }[] }>("resources/read", { uri }, uri);
     expect(contents).toHaveLength(1);
     const [page] = contents;
     expect(page!.mimeType).toBe(MCP_APP_MIME);
@@ -104,6 +112,12 @@ describe("widget formatting", () => {
   it("formats a calendar date the same in every time zone", () => {
     expect(formatDate("2026-03-01", "en-GB")).toBe("1 Mar 2026");
     expect(formatDate("not a date")).toBe("not a date");
+  });
+
+  it("formats a month, and today in UTC", () => {
+    expect(formatMonth("2026-03", "en-GB")).toBe("Mar 2026");
+    expect(formatMonth("March")).toBe("March");
+    expect(todayUtc(new Date("2026-12-04T23:30:00-05:00"))).toBe("2026-12-05");
   });
 
   it("shows amounts with two decimals", () => {

@@ -13,7 +13,9 @@
 // call.
 import { RESOURCE_MIME_TYPE, registerAppResource } from "@modelcontextprotocol/ext-apps/server";
 import type { McpServer } from "@modelcontextprotocol/server";
+import orderFormHtml from "../widgets/dist/order-form.html";
 import ordersTableHtml from "../widgets/dist/orders-table.html";
+import salesChartHtml from "../widgets/dist/sales-chart.html";
 
 export interface Widget {
   // A short name for the resource list.
@@ -27,6 +29,8 @@ export interface Widget {
 
 // Tools link to a widget by its URI (_meta.ui.resourceUri in src/index.ts).
 export const ORDERS_TABLE_URI = "ui://stockroom/orders-table.html";
+export const SALES_CHART_URI = "ui://stockroom/sales-chart.html";
+export const ORDER_FORM_URI = "ui://stockroom/order-form.html";
 
 // Every widget the server serves. Add one entry per widget, built by
 // `npm run build:widgets`.
@@ -37,6 +41,20 @@ export const WIDGETS: Widget[] = [
     description:
       "An interactive table of the company's orders, shown with list_orders results: sortable columns and a button for the next page.",
     html: ordersTableHtml,
+  },
+  {
+    name: "Sales chart",
+    uri: SALES_CHART_URI,
+    description:
+      "A bar chart of revenue by month, product or customer, shown with get_sales_summary results, with the period's totals.",
+    html: salesChartHtml,
+  },
+  {
+    name: "Order form",
+    uri: ORDER_FORM_URI,
+    description:
+      "An order-entry form, opened by open_order_form: pick a customer, add product lines, submit. Submitting calls create_order.",
+    html: orderFormHtml,
   },
 ];
 

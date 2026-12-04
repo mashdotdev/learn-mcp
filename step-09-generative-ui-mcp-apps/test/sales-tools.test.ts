@@ -305,12 +305,15 @@ describe.skipIf(!env.DATABASE_URL)("sales tools", () => {
   });
 
   // Runs last: the tests above count the demo company's 167 orders.
+  // How many orders a company has, counted as the owner (no RLS), so a test
+  // can see exactly what a write did.
+  const ordersIn = (orgId: string) =>
+    withOwnerDb(async (db) => {
+      const { rows } = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM orders WHERE org_id = $1", [orgId]);
+      return rows[0]!.n;
+    });
+
   describe("create_order", () => {
-    const ordersIn = (orgId: string) =>
-      withOwnerDb(async (db) => {
-        const { rows } = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM orders WHERE org_id = $1", [orgId]);
-        return rows[0]!.n;
-      });
     type Created = {
       order_no: string;
       order_date: string;
@@ -435,6 +438,59 @@ describe.skipIf(!env.DATABASE_URL)("sales tools", () => {
         }),
       ).rejects.toThrow("something failed");
       expect(await ordersIn(alice.orgId)).toBe(before);
+    });
+  });
+
+  // Step 9: the OrderForm widget's whole flow, as the host relays it. The
+  // form opens with open_order_form; pressing Submit makes exactly the
+  // create_order call below (widgets/src/order-form.tsx), sent by the host
+  // to /mcp with the user's token, like any call from the model.
+  describe("open_order_form", () => {
+    it("offers the company's customers and products, sorted, at list prices", async () => {
+      const reply = await callTool(alice.token, "open_order_form", {});
+      expect(reply.result?.isError).toBeFalsy();
+      const form = reply.result?.structuredContent as {
+        customers: { name: string; email: string; city: string }[];
+        products: { name: string; list_price: number }[];
+        truncated: { customers: boolean; products: boolean };
+      };
+      expect(form.customers.length).toBeGreaterThan(0);
+      expect(form.products.length).toBeGreaterThan(0);
+      expect(form.truncated).toEqual({ customers: false, products: false });
+      expect(form.customers.map((c) => c.name)).toEqual([...form.customers.map((c) => c.name)].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)));
+      for (const p of form.products) expect(typeof p.list_price).toBe("number");
+      // The text says nothing is recorded yet, for the model and for apps
+      // without widgets.
+      expect(reply.result?.content[0]?.text).toContain("recorded only then");
+    });
+
+    it("records an order from the form's own choices, as the widget's Submit does", async () => {
+      const opened = await callTool(alice.token, "open_order_form", {});
+      const form = opened.result?.structuredContent as {
+        customers: { email: string }[];
+        products: { name: string; list_price: number }[];
+      };
+      const before = await ordersIn(alice.orgId);
+      const [first, second] = form.products;
+      const submitted = await callTool(alice.token, "create_order", {
+        customer_email: form.customers[0]!.email,
+        order_date: new Date().toISOString().slice(0, 10),
+        items: [
+          { product: first!.name, quantity: 2 },
+          { product: second!.name, quantity: 1 },
+        ],
+      });
+      expect(submitted.result?.isError).toBeFalsy();
+      const order = submitted.result?.structuredContent as { order_no: string; total: number };
+      // The form's estimate (list price x quantity) is what the server charged.
+      expect(order.total).toBeCloseTo(first!.list_price * 2 + second!.list_price, 2);
+      expect(await ordersIn(alice.orgId)).toBe(before + 1);
+    });
+
+    it("gives an empty company an honest empty form", async () => {
+      const reply = await callTool(bob.token, "open_order_form", {});
+      expect(reply.result?.structuredContent).toMatchObject({ customers: [], products: [] });
+      expect(reply.result?.content[0]?.text).toContain("nothing to order yet");
     });
   });
 });

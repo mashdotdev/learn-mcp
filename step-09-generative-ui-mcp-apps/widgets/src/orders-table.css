@@ -28,16 +28,6 @@ table {
   font-weight: var(--font-weight-normal, 400);
 }
 
-/* In the accessibility tree, off the screen. */
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-
 th,
 td {
   padding: 6px 10px;
