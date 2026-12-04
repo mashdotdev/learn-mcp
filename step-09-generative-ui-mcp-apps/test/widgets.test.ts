@@ -62,6 +62,7 @@ async function rpc<T>(method: string, params: Record<string, unknown> = {}, name
 
 interface ListedTool {
   name: string;
+  description?: string;
   _meta?: { ui?: { resourceUri?: string }; "ui/resourceUri"?: string };
 }
 
@@ -86,6 +87,37 @@ describe("widget links", () => {
       const uri = tool._meta?.ui?.resourceUri;
       if (uri) expect(served, `${tool.name} -> ${uri}`).toContain(uri);
     }
+  });
+});
+
+// The model picks a widget by picking a tool, and it picks a tool from the
+// descriptions. These check the routing words are there, so a later edit
+// can't quietly send 'chart our sales' to a tool without a chart.
+describe("widget routing in the descriptions", () => {
+  const descriptions = async () => {
+    const { tools } = await rpc<{ tools: ListedTool[] }>("tools/list");
+    return new Map(tools.map((t) => [t.name, t.description ?? ""]));
+  };
+
+  it("says what each widget tool shows and how to reply when it does", async () => {
+    const d = await descriptions();
+    expect(d.get("list_orders")).toMatch(/table/);
+    expect(d.get("get_sales_summary")).toMatch(/bar chart/);
+    expect(d.get("open_order_form")).toMatch(/form/);
+    for (const name of ["list_orders", "get_sales_summary"]) expect(d.get(name), name).toMatch(/instead of repeating/);
+  });
+
+  it("points each overlapping tool at the one that owns the request", async () => {
+    const d = await descriptions();
+    // Orders vs totals vs a new order.
+    expect(d.get("list_orders")).toMatch(/get_sales_summary/);
+    expect(d.get("list_orders")).toMatch(/open_order_form/);
+    expect(d.get("get_sales_summary")).toMatch(/list_orders/);
+    // The fixed questions overlap the chart for three groupings.
+    expect(d.get("answer_business_question")).toMatch(/use get_sales_summary instead/);
+    // Entering an order: the form unless every detail is already confirmed.
+    expect(d.get("create_order")).toMatch(/use open_order_form instead/);
+    expect(d.get("open_order_form")).toMatch(/don't call create_order for the same order/);
   });
 });
 

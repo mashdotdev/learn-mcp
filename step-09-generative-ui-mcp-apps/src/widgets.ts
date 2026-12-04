@@ -33,27 +33,28 @@ export const SALES_CHART_URI = "ui://stockroom/sales-chart.html";
 export const ORDER_FORM_URI = "ui://stockroom/order-form.html";
 
 // Every widget the server serves. Add one entry per widget, built by
-// `npm run build:widgets`.
+// `npm run build:widgets`. The descriptions say when each one appears,
+// matching the tool descriptions in src/index.ts that choose it.
 export const WIDGETS: Widget[] = [
   {
     name: "Orders table",
     uri: ORDERS_TABLE_URI,
     description:
-      "An interactive table of the company's orders, shown with list_orders results: sortable columns and a button for the next page.",
+      "The orders table, shown when list_orders answers a request to see or find orders: one row per order (number, date, customer, city, lines, units, total), sortable columns and a Load more button for the next page.",
     html: ordersTableHtml,
   },
   {
     name: "Sales chart",
     uri: SALES_CHART_URI,
     description:
-      "A bar chart of revenue by month, product or customer, shown with get_sales_summary results, with the period's totals.",
+      "The sales chart, shown when get_sales_summary answers a question about totals, trends or rankings: the period's totals, then revenue bars by month, product or customer.",
     html: salesChartHtml,
   },
   {
     name: "Order form",
     uri: ORDER_FORM_URI,
     description:
-      "An order-entry form, opened by open_order_form: pick a customer, add product lines, submit. Submitting calls create_order.",
+      "The order form, shown when open_order_form is called to enter a new order: pick a customer, add product lines and quantities, see a running total, and record it with one button, which calls create_order.",
     html: orderFormHtml,
   },
 ];
