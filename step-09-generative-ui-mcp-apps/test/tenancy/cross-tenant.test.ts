@@ -136,6 +136,11 @@ async function rpc(token: string, method: string, params: Record<string, unknown
       Accept: "application/json, text/event-stream",
       "MCP-Protocol-Version": PROTOCOL_VERSION,
       "Mcp-Method": method,
+      // What a real client sends for resources/read and prompts/get, so a
+      // guessed URI reaches the server's lookup instead of being turned away
+      // at the transport for a missing header.
+      ...(typeof params.uri === "string" ? { "Mcp-Name": params.uri } : {}),
+      ...(typeof params.name === "string" ? { "Mcp-Name": params.name } : {}),
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({
@@ -371,11 +376,33 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
   });
 
   // --- 3. Resource and prompt URIs, note URIs ----------------------------------
-  it("offers no resources or prompts, and guessed URIs for B's data return nothing", async () => {
-    // This server registers no resources or prompts (notes left with step 5,
-    // and step 10 adds skills): asking must fail or come back empty.
+  it("offers only the same company-free widgets to everyone, and guessed URIs for B's data return nothing", async () => {
+    // Step 9's widgets are the only resources: static ui:// pages with no
+    // data in them (data reaches a widget only through tool calls). So both
+    // companies must get the very same list and the very same HTML, and none
+    // of it may mention B.
+    const widgetsFor = async (token: string) => {
+      const { body } = await rpc(token, "resources/list", {});
+      const resources = (body.result?.resources ?? []) as { uri: string }[];
+      const pages = await Promise.all(
+        resources.map(async (r) => JSON.stringify((await rpc(token, "resources/read", { uri: r.uri })).body.result)),
+      );
+      return { uris: resources.map((r) => r.uri).sort(), pages, body };
+    };
+    const forA = await widgetsFor(a.token);
+    const forB = await widgetsFor(b.token);
+    expect(forA.uris.length).toBeGreaterThan(0);
+    for (const uri of forA.uris) expect(uri).toMatch(/^ui:\/\/stockroom\/[a-z-]+\.html$/);
+    expect(forA.uris).toEqual(forB.uris);
+    // Real pages, not two identical errors.
+    for (const page of forA.pages) expect(page).toContain("text/html;profile=mcp-app");
+    expect(forA.pages).toEqual(forB.pages);
+    expect(leaks(forA.body, "B")).toEqual([]);
+    expect(leaks(forA.pages, "B")).toEqual([]);
+
+    // No templates or prompts (step 10 adds skills), and URIs that try to
+    // name B's data must fail or come back empty.
     const attempts: [string, Record<string, unknown>][] = [
-      ["resources/list", {}],
       ["resources/templates/list", {}],
       ["prompts/list", {}],
       ["resources/read", { uri: `stockroom://org/${b.orgId}/orders` }],

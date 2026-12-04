@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { requireMcpAuth } from "@better-auth/mcp";
+import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { type AuthInfo, McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
@@ -39,7 +40,8 @@ import {
 import { describeSchema, TABLES } from "./schema-info";
 import { getSettings, type Settings, updateSettings } from "./settings";
 import { resolveTenant, type TenantContext, tenantAuthExtra, tenantFrom } from "./tenant";
-import { registerWidgets } from "./widgets";
+import { listOrdersOutput } from "./tool-shapes";
+import { ORDERS_TABLE_URI, registerWidgets } from "./widgets";
 
 // Read-only tools only read, and only from the caller's own company.
 const READ_ONLY = {
@@ -550,12 +552,15 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     .optional()
     .describe("Only orders on or before this date, YYYY-MM-DD. Omit for no upper bound.");
 
-  server.registerTool(
+  // registerAppTool is registerTool plus the widget link: it also writes the
+  // older "ui/resourceUri" key that some hosts still read.
+  registerAppTool(
+    server,
     "list_orders",
     {
       title: "List orders",
       description:
-        "List the user's company's individual orders, newest first, one page at a time: order number, date, customer, city, number of lines, units and order total. Use when the user wants to see, find or browse specific orders, e.g. 'orders from Blue Bay Deli in March' or 'recent orders with olive oil'. Filter by date range, customer (part of the name or email) and product (part of the name). If next_cursor is not null there are more orders: call again with the same filters and cursor set to next_cursor, but only if the user needs more. For totals or rankings use get_sales_summary instead of paging through everything.",
+        "List the user's company's individual orders, newest first, one page at a time: order number, date, customer, city, number of lines, units and order total. Use when the user wants to see, find or browse specific orders, e.g. 'orders from Blue Bay Deli in March' or 'recent orders with olive oil'. Filter by date range, customer (part of the name or email) and product (part of the name). If next_cursor is not null there are more orders: call again with the same filters and cursor set to next_cursor, but only if the user needs more. For totals or rankings use get_sales_summary instead of paging through everything. In apps that show widgets, the orders also appear as an interactive table the user can sort and page through, so keep your own reply to a short summary rather than repeating every row.",
       inputSchema: z.object({
         from: fromDate,
         to: toDate,
@@ -586,21 +591,11 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           .optional()
           .describe("next_cursor from the previous page, unchanged. Omit for the first page."),
       }),
-      outputSchema: z.object({
-        orders: z.array(
-          z.object({
-            order_no: z.string(),
-            order_date: z.string(),
-            customer: z.string(),
-            city: z.string(),
-            lines: z.number(),
-            units: z.number(),
-            total: z.number(),
-          }),
-        ),
-        next_cursor: z.string().nullable(),
-      }),
+      outputSchema: listOrdersOutput,
       annotations: READ_ONLY,
+      // The widget the host shows with the result (step 9). Hosts without
+      // MCP Apps ignore it and use the text summary instead.
+      _meta: { ui: { resourceUri: ORDERS_TABLE_URI } },
     },
     safely("list_orders", ctx, async ({ from, to, customer, product, limit, cursor }) => {
       if (from && to && from > to) {

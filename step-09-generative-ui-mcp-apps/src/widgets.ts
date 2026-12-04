@@ -13,6 +13,7 @@
 // call.
 import { RESOURCE_MIME_TYPE, registerAppResource } from "@modelcontextprotocol/ext-apps/server";
 import type { McpServer } from "@modelcontextprotocol/server";
+import ordersTableHtml from "../widgets/dist/orders-table.html";
 
 export interface Widget {
   // A short name for the resource list.
@@ -24,9 +25,20 @@ export interface Widget {
   html: string;
 }
 
+// Tools link to a widget by its URI (_meta.ui.resourceUri in src/index.ts).
+export const ORDERS_TABLE_URI = "ui://stockroom/orders-table.html";
+
 // Every widget the server serves. Add one entry per widget, built by
 // `npm run build:widgets`.
-export const WIDGETS: Widget[] = [];
+export const WIDGETS: Widget[] = [
+  {
+    name: "Orders table",
+    uri: ORDERS_TABLE_URI,
+    description:
+      "An interactive table of the company's orders, shown with list_orders results: sortable columns and a button for the next page.",
+    html: ordersTableHtml,
+  },
+];
 
 export function registerWidgets(server: McpServer): void {
   for (const widget of WIDGETS) {
