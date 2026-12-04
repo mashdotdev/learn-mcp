@@ -85,6 +85,13 @@ function hyperdriveFor(dbBinding: string): Hyperdrive {
 //   in the transaction, a second guard behind the tool's annotations.
 // - statement_timeout stops one slow query from holding a pooled connection
 //   (and the user) for long; it too ends with the transaction.
+// - hnsw.iterative_scan (step 8, migration 0009): once a search uses the
+//   HNSW index, it finds the nearest vectors of EVERY company in the database
+//   first and filters to this company after, so a small company beside a big
+//   one could get fewer passages than asked for, or none (a false
+//   abstention). Measured on the dev branch: 2 of 3 without it. strict_order
+//   keeps walking the graph until enough of this company's rows are found,
+//   in exact distance order. It changes nothing when the index isn't used.
 export async function forTenant<T>(
   ctx: TenantContext,
   fn: (db: Db) => Promise<T>,
@@ -103,7 +110,7 @@ export async function forTenant<T>(
     await db.query(options.readOnly ? "BEGIN READ ONLY" : "BEGIN");
     try {
       await db.query(
-        "SELECT set_config('app.tenant_id', $1, true), set_config('statement_timeout', '5000', true)",
+        "SELECT set_config('app.tenant_id', $1, true), set_config('statement_timeout', '5000', true), set_config('hnsw.iterative_scan', 'strict_order', true)",
         [ctx.orgId],
       );
       const result = await fn(db);

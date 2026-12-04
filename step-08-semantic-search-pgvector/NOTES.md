@@ -1,6 +1,6 @@
 # Step 08 notes
 
-Live `/mcp` URL: _(after the deploy in prompt 8)_ https://learn-mcp-step-08.mashrtx7.workers.dev/mcp
+Live `/mcp` URL: <https://learn-mcp-step-08.mashrtx7.workers.dev/mcp> (deployed 2026-12-04, with migrations 0008 and 0009 applied to both production databases)
 
 The tenancy model carried over from step 7 is in [TENANCY.md](TENANCY.md). These notes cover search by meaning: the question set, the threshold I chose, and whether search by words was worth adding.
 
@@ -60,23 +60,64 @@ The descriptions never mention sizes, so meaning ranked "the 750ml" #9. Even its
 
 The policy search stays meaning-only for now. The question set shows one miss there (northline-1 above), and one question isn't enough evidence that hybrid would help.
 
+## The vector index: when it matters (EXPLAIN)
+
+I ran `EXPLAIN ANALYZE` on the tool's own search SQL on the step-08-dev branch, as the connector role with the company set, as `forTenant` does it.
+
+| Situation | Plan | Time |
+| --- | --- | --- |
+| 32 passages, no vector index | Sequential scan, then a top-3 sort | 0.40 ms |
+| 32 passages, HNSW index added (migration 0009) | The same: the planner ignores the index at this size | 0.41 ms |
+| A company with **10,000** passages, planner's choice | **HNSW index scan**, then an incremental sort for the tie-breakers | **4.1 ms** |
+| The same company, index switched off | Sequential scan over 10,000 vectors, then sort | 108 ms |
+| A 32-passage company beside the big one | Its own rows by the primary key (`org_id` first), then sort | 0.45 ms |
+
+**When it starts to matter:** it depends on how many passages one company has, not on the size of the table, because the primary key starts with `org_id`. A company with a few dozen or a few hundred rules is read directly in under a millisecond. Around ten thousand passages, the exact scan costs about 0.1 s and the index is about 26 times faster. Migration 0009 adds the index now so every tenant database has it before it's needed.
+
+**A tenancy catch the index brings:** an HNSW scan finds the nearest vectors across *all* companies in the database first, and filters to the caller's company after. With a question that landed among the big company's vectors, the small company got only **2 of its 3** passages. With `hnsw.iterative_scan = strict_order` it got all 3, in exact order. `forTenant` now sets that for every transaction, beside the company, and a test checks it. It was never a leak (RLS and `org_id = $1` still filter every row), but with the index in use, a short or empty list would have meant a missed rule or a false abstention.
+
+## Cost per 1,000 passages
+
+**Storage (Neon)**, measured on 10,032 rows:
+
+| Part | MB per 1,000 passages |
+| --- | --- |
+| Table rows (without the vectors) | 0.11 |
+| Vectors (4 KB each, stored out of line in TOAST) | 5.46 |
+| Primary key | 0.08 |
+| HNSW index (one 4 KB vector plus its graph links per 8 KB page) | 8.19 |
+| **Total** | **≈ 13.8 MB** |
+
+That's about 36,000 passages per 0.5 GB, the free plan's storage per project when I checked ([neon.com/pricing](https://neon.com/pricing)). The index is more than half of it. Storing the vectors at half precision (pgvector's `halfvec`) would roughly halve both the vectors and the index, if it ever matters.
+
+**Embedding (Workers AI, bge-m3):** about 1,075 neurons per million input tokens. Our rules average 84 characters, about 20 tokens, so 1,000 passages are about 20,000 tokens, or **about 22 neurons**. That's well inside the free 10,000 neurons a day, and about $0.0002 at $0.011 per 1,000 neurons after that. Each question is about 15 tokens (0.016 neurons), so the free allowance covers several hundred thousand searches a day. Re-embedding everything after a model change costs the same as loading it the first time.
+
 ## How I ran the real model
 
 There's no `.env.workers-ai` token yet, so the scripts used my Wrangler login instead (`npx wrangler login`, with the `ai` permission), through the Worker's own AI binding. If I create a Workers AI token later (Workers AI Read and Edit only) and put it in `.env.workers-ai`, the scripts use it first, because it is the narrower permission. bge-m3 returned vectors of shape `[n, 1024]`, as the check expects.
 
 ## What I tried in Claude and ChatGPT
 
-_(after the deploy in prompt 8)_
+U1 in Claude is the shared company, with the Harbor policies. U2 in ChatGPT is the enterprise company, with the Northline policies. Before deploying, I checked each prompt against bge-m3 and the real policies (the expected result is in brackets).
 
-| # | Test | Result |
-| --- | --- | --- |
-| 1 | A policy question each company's policies answer, with a citation | |
-| 2 | The same discount question as each company (15% vs 10%) | |
-| 3 | A question the policies don't cover (should abstain) | |
-| 4 | Find a product by what it's for, and by its code | |
+| # | Prompt | Expected | U1 (Claude) | U2 (ChatGPT) |
+| --- | --- | --- | --- | --- |
+| 1 | "A first-time buyer is asking for 15% off. Can I give it to them?" | Harbor: yes, a welcome discount within the 15% limit (Discount policy, line 5). Northline: no, first-time buyers pay list price (Discount rules, line 5) | | |
+| 2 | "What payment terms can we offer a customer, and how long do they get to pay?" | Harbor: net 30 after three paid orders (Credit terms, line 4). Northline: net 45 for trade accounts (Credit terms, line 3) | | |
+| 3 | "Can you remind me what the office wifi password is?" | Abstains for both (best scores 0.439 and 0.483) | | |
+| 4 | "I need something for cleaning greasy pots and pans. What do we sell?" | Dish Soap 750ml, matched by meaning | | |
+| 5 | "Do we still sell the 750ml?" | Dish Soap 750ml, matched by words | | |
+
+**A near miss I found while choosing prompts:** "Is there a rule about staff parking at the warehouse?" abstains for Harbor (0.463), but for Northline it cites an unrelated credit rule at **0.509**, just over the 0.50 threshold. It's the narrow margin from the sweep, seen live. If more off-topic questions land between 0.50 and 0.535, I'll raise the threshold to about 0.52, which the sweep says still finds 9/10.
+
+## Things I noticed
+
+- **ChatGPT said "We couldn't confirm the connection."** The live logs (`npx wrangler tail learn-mcp-step-08 --format json`) showed sign-in working, then ChatGPT's token request failing with a 500: Better Auth's "Failed to decrypt private key". Better Auth signs access tokens with a private key it keeps in D1's `jwks` table, encrypted with `BETTER_AUTH_SECRET`. The key had been created before I set the secret for the last time (I set it 6 times), so it could no longer be decrypted. Deleting that one `jwks` row fixed it: Better Auth made a new key with the current secret on the next token request, and the token request, `server/discover` and `tools/list` all returned 200. U1 reconnected Claude, because tokens signed with the old key stopped working. Lesson: set the secret once before anyone signs in, and if it's ever rotated, delete the `jwks` row and have everyone reconnect.
+- My first error ("closed the connection") was different: this machine's network was failing about half its TLS handshakes to Cloudflare (step 7's Worker too, while Google loaded fine), so pages in the sign-in flow sometimes didn't load. Retrying got through.
+- Before seeding, Mashal's company was moved to the enterprise tier with `npm run tenant:set-tier -- --org <id> --binding HYPERDRIVE_ENT_RETAILER --remote`. Then both companies were seeded and embedded (Harbor policies for Mashhood's company, Northline for Mashal's). The owner's row counts confirm each company's orders, 16 policy rules and 16 embedded products exist only in its own database.
 
 ## Reflection
 
-- **What I learned:** _(in your own words)_
-- **What was hard and how I got past it:** _(in your own words)_
-- **What I will learn next on my own:** _(in your own words)_
+- **What I learned:** *(in your own words)*
+- **What was hard and how I got past it:** *(in your own words)*
+- **What I will learn next on my own:** *(in your own words)*

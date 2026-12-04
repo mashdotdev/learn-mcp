@@ -22,6 +22,16 @@ describe.skipIf(!env.DATABASE_URL)("Neon connection", () => {
     expect(row?.company).toBe("db-test-company");
   });
 
+  // Step 8: an HNSW search filters to the company after finding the nearest
+  // vectors, so it must keep scanning until it has enough of the company's own
+  // rows (migration 0009). Set per transaction, like the company.
+  it("turns on pgvector's iterative index scan for the transaction only", async () => {
+    const inside = await forTenant(SOME_COMPANY, async (db) =>
+      (await db.query<{ v: string }>("SELECT current_setting('hnsw.iterative_scan', true) AS v")).rows[0]?.v,
+    );
+    expect(inside).toBe("strict_order");
+  });
+
   it("connects as the connector role, which can't skip row-level security or change the schema", async () => {
     const me = await forTenant(SOME_COMPANY, async (db) => {
       const { rows } = await db.query<{ who: string; bypass: boolean; superuser: boolean; create: boolean }>(
