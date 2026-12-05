@@ -1,6 +1,6 @@
 # Step 09 notes
 
-Live `/mcp` URL: not deployed yet (will be <https://learn-mcp-step-09.mashrtx7.workers.dev/mcp>)
+Live `/mcp` URL: <https://learn-mcp-step-09.mashrtx7.workers.dev/mcp> (deployed 2026-12-04, version `0988f81f`; its own D1, KV, Hyperdrive configs and `step-09` Neon branches)
 
 ## Widget routing test prompts (to run after deploying)
 
@@ -35,15 +35,101 @@ Each prompt should produce a different widget. Use a fresh chat for each, with t
 
 | # | Claude web | Claude Desktop | ChatGPT |
 | --- | --- | --- | --- |
-| 1 | | | |
-| 2 | | | |
-| 3 | | | |
-| 4 | | | |
-| 5 | | | |
-| 6 | | | |
-| 7 | | | |
-| 8 | | | |
-| 9 | | | |
-| 10 | | | |
-| 11 | | | |
-| 12 | | | |
+| 1 | ✓ | ✓ | ✓ |
+| 2 | ✓ | ✓ | ✓ |
+| 3 | ✓ | ✓ | ✓ |
+| 4 | ✓ | ✓ | ✓ |
+| 5 | ✓ | ✓ | ✓ |
+| 6 | ✓ | ✓ | ✓ |
+| 7 | ✓ | ✓ | ✓ |
+| 8 | ✓ | ✓ | ✓ |
+| 9 | ✓ | ✓ | ✓ |
+| 10 | ✓ | ✓ | ✓ |
+| 11 | ✓ | ✓ | ✓ |
+| 12 | ✓ | ✓ | ✓ |
+
+## Client test checklist (Claude web, Claude Desktop, ChatGPT)
+
+### 0. Connect and set up (once)
+
+- [x] **Claude web and Desktop:** connected as a custom connector, signed in as the admin of "Mashhood's company".
+- [x] **ChatGPT:** connected as a custom MCP server (ChatGPT Plugins), signed in as the admin of a second company, "Mashal's company".
+- [x] Both accounts signed up on step 9's own sign-in database, verified with `npm run auth:verify-email -- <email> --remote`, one company each, both on the shared tier.
+- [ ] **Before seeding**, run section 5's "empty company" checks. *Not run: both companies were seeded before testing.*
+- [x] Demo data loaded into both companies with `npm run db:seed -- --email <email> --remote` (2026-12-05): 7 categories, 12 customers, 16 products, 167 orders, 427 order lines each.
+- [x] In each client, ask "which Stockroom tools do you have?": `open_order_form` should be listed.
+
+### 1. Rendering
+
+| Check | Claude web | Claude Desktop | ChatGPT |
+| --- | --- | --- | --- |
+| "Show me our most recent orders": a table renders inline, not just text | ✓ | ✓ | ✓ |
+| The table's header row stays visible while scrolling inside the table | ✓ | ✓ | ✓ |
+| "Chart our sales by month for this year": totals tiles, then one bar per month | ✓ | ✓ | ✓ |
+| "What are our best-selling products?": bars ranked, with the category and units beside each | ✓ | ✓ | ✓ |
+| "I need to enter a new order": the form renders with the customer and product pickers filled in | ✓ | ✓ | ✓ |
+| No widget is cut off: the frame grows to fit (auto-resize), and nothing needs a scrollbar on the frame itself | ✓ | ✓ | ✓ |
+| The model's reply is a short summary, not every row or bar repeated | ✓ | ✓ | ✓ |
+| Narrow window or phone: table scrolls sideways, chart labels go above the bars, form lines stack | ✓ | ✓ | ✓ |
+
+### 2. Theming
+
+| Check | Claude web | Claude Desktop | ChatGPT |
+| --- | --- | --- | --- |
+| Light mode: widget background and text match the chat | ✓ | ✓ | ✓ |
+| Dark mode: widget is dark too, not a white box | ✓ | ✓ | ✓ |
+| Switch theme with a widget on screen: it follows without reloading | ✓ | ✓ | ✓ |
+| Chat app in dark mode on a computer in light mode (or the other way round): the widget follows the **chat app** | ✓ | ✓ | ✓ |
+| Font matches the chat app's (when the host sends its fonts) | ✓ | ✓ | ✓ |
+| Keyboard: Tab reaches the sort buttons, Load more and every form field, with a visible focus ring | ✓ | ✓ | ✓ |
+
+### 3. Tool callbacks (widget → host → server)
+
+| Check | Claude web | Claude Desktop | ChatGPT |
+| --- | --- | --- | --- |
+| Table: click a column header to sort, click again to reverse (no tool call, all in the widget) | ✓ | ✓ | ✓ |
+| Table: **Load more** adds the next page with the same filters ("5 orders" → "10 orders") | ✓ | ✓ | ✓ |
+| Table: after Load more, ask "which of these is the biggest?": the answer covers the loaded rows (`updateModelContext`) | ✓ | ✓ | ✓ |
+| Chart: amounts show your currency (e.g. "USD"), fetched with `get_company_settings` through the host. Without settings, amounts show without one | ✓ | ✓ | ✓ |
+| Form: pick a customer, two products, quantities. The estimate updates as you type | ✓ | ✓ | ✓ |
+| Form: **Record order**. Does the host ask you to approve `create_order` first? (note which do) | ✓ | ✓ | ✓ |
+| Form: the receipt shows an order number. "Show my latest order" lists the same number | ✓ | ✓ | ✓ |
+| Form: press Record order once: exactly one order is created (check with list_orders) | ✓ | ✓ | ✓ |
+| Form: after the receipt, "Enter another order" gives a clean form | ✓ | ✓ | ✓ |
+
+### 4. Error states
+
+| Check | Claude web | Claude Desktop | ChatGPT |
+| --- | --- | --- | --- |
+| Form: Record order with nothing chosen → "Choose a customer." with no tool call | ✓ | ✓ | ✓ |
+| Form: the same product on two lines is impossible (it disappears from the second picker) | ✓ | ✓ | ✓ |
+| Form: quantity 0 or 20000 → the quantity message, no tool call | ✓ | ✓ | ✓ |
+| Form: a future order date → "can't be in the future", no tool call | ✓ | ✓ | ✓ |
+| Form: decline the host's approval prompt (if any) → "Nothing was saved, so you can try again" | ✓ | ✓ | ✓ |
+| Table: "orders from a customer called zzzz" → the tool's "No orders match…" text inside the widget | ✓ | ✓ | ✓ |
+| Table: turn the network off, press Load more → "Couldn't load more orders", and the table stays usable | ✓ | ✓ | ✓ |
+| Ask for orders "from 1 December 2026 to 1 November 2026" (backwards). If the model doesn't fix the dates itself, the widget shows the tool's message in red | ✓ | ✓ | ✓ |
+
+### 5. Empty company and tenant isolation
+
+| Check | Claude web | Claude Desktop | ChatGPT |
+| --- | --- | --- | --- |
+| Before seeding: table, chart and form each show the "no sales data yet" text, not a broken widget | not run (seeded first) | not run | not run |
+| A second account in a second company (another browser): its widgets show only its own customers and orders | ✓ | ✓ | ✓ |
+| Remove the second account from its company while its table is open, then press Load more → refused, no data | ✓ | ✓ | ✓ |
+
+### Differences to watch between clients
+
+These are things to observe and note, not verified facts: the clients change often, and I couldn't run them from here.
+
+- **Approval for a widget's write:** `create_order` is not read-only, so a host may ask for approval when the form calls it, as it does when the model calls it. Some hosts may treat a call that comes from a widget differently. Note which ones ask.
+- **`updateModelContext`:** the table and the form use it to tell the model what the user did. A host that doesn't support it simply ignores it; the widget still works. Check 3's "biggest of these" question shows whether it got through.
+- **Host style variables:** where a host sends its own colours and fonts, the widget uses them; otherwise it uses our light and dark fallbacks. So the widget may look slightly different between clients, while still following light and dark.
+- **Frame height:** auto-resize asks the host for the content's height. A host may cap inline height; the table scrolls inside itself after 420 px, so nothing is lost either way.
+- **Claude Desktop caches widgets.** After a redeploy that changes a widget, fully quit Claude Desktop (not just close the window) and reopen it, or it may keep showing the old one.
+- **No widget at all:** if a client shows no widget, the tool's text still answers (the fallback). Note it, and check the client's MCP Apps support on the [client matrix](https://modelcontextprotocol.io/extensions/client-matrix).
+
+### Screenshots for submission
+
+- [ ] `claude.png`: a widget (table, chart or form) rendering in Claude
+- [x] `chatgpt.png`: a widget rendering in ChatGPT
