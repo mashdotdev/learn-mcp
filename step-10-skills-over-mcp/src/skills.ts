@@ -18,9 +18,10 @@
 //
 // What the SDK can't decide, and this file does:
 //   - WHICH skills each caller may see. The source below is built per request
-//     from the tenant context (src/tenant.ts), so step 10's per-company skill
-//     will be listed, got and read only for the caller's own company. No
-//     skill URI carries a company ID: the company comes from the token.
+//     from the tenant context (src/tenant.ts), so the per-company
+//     company-playbook skill (src/playbook.ts) is listed, got and read only
+//     for the caller's own company. No skill URI carries a company ID: the
+//     company comes from the token.
 //   - THE CACHE SCOPE. "private": a skill list that depends on the caller must
 //     never be kept by a shared cache and handed to another company. There is
 //     one cache hint per extension, so the shared skill is private too, which
@@ -37,6 +38,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { type Skill, type SkillSource, SkillsExtension, skillEntry } from "@modelcontextprotocol/server/ext/skills";
 import reviewSkillMd from "./skills/monthly-sales-review/SKILL.md";
 import reviewTemplateMd from "./skills/monthly-sales-review/references/review-template.md";
+import { getPlaybook, renderPlaybook } from "./playbook";
 import type { TenantContext } from "./tenant";
 
 // Every skill this server serves starts with skill://stockroom/.
@@ -67,6 +69,7 @@ const SHARED_SKILLS: StaticSkill[] = [
 ];
 
 export const MONTHLY_SALES_REVIEW_URI = `${SKILL_URI_ROOT}monthly-sales-review/SKILL.md`;
+export const COMPANY_PLAYBOOK_URI = `${SKILL_URI_ROOT}company-playbook/SKILL.md`;
 
 // A built skill: its entry (what skills/list and skills/get return) and its
 // files by full URI (what resources/read returns).
@@ -88,10 +91,15 @@ async function build(path: string, files: Record<string, string>): Promise<Built
 let shared: Promise<BuiltSkill[]> | undefined;
 const sharedSkills = () => (shared ??= Promise.all(SHARED_SKILLS.map((s) => build(s.path, s.files))));
 
-// The skills this caller may use. Step 10's company-playbook skill is added
-// here, built from the caller's own company's data.
-async function skillsFor(_ctx: TenantContext): Promise<BuiltSkill[]> {
-  return sharedSkills();
+// The skills this caller may use: the shared ones, plus the company-playbook
+// skill built from their own company's row in Neon, if an admin has set one.
+// The company is ctx.orgId, from the verified token, never from the URI: the
+// playbook's URI is the same for every company, and what it holds depends on
+// who asks. Built on every call, so a change reaches the next request.
+async function skillsFor(ctx: TenantContext): Promise<BuiltSkill[]> {
+  const [shared, playbook] = await Promise.all([sharedSkills(), getPlaybook(ctx)]);
+  if (!playbook) return shared;
+  return [...shared, await build(`${PREFIX}/company-playbook`, { "SKILL.md": renderPlaybook(playbook) })];
 }
 
 // The skill source for one request. Every method asks skillsFor(ctx), so

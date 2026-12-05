@@ -28,13 +28,14 @@ import { encodeCursor } from "../../src/orders";
 import { QUESTIONS, SUMMARY_GROUPS } from "../../src/questions";
 import { POLICY_SEARCH_SQL } from "../../src/retrieval";
 import { resolveTenant, tenantKey } from "../../src/tenant";
-import { callTool, type ToolReply } from "../mcp";
+import { COMPANY_PLAYBOOK_URI } from "../../src/skills";
+import { callMethod, callTool, type ToolReply } from "../mcp";
 import { BASE, browser, type Connection, connectNewUser } from "../oauth";
 import { withOwnerDb } from "../owner-db";
 import { embedProducts, loadPolicy } from "../policy-fixtures";
 
 const ENTERPRISE = "HYPERDRIVE_ENT_RETAILER";
-const TABLES = ["categories", "customers", "products", "orders", "order_items", "company_settings", "policy_documents", "policy_passages"] as const;
+const TABLES = ["categories", "customers", "products", "orders", "order_items", "company_settings", "company_playbook", "policy_documents", "policy_passages"] as const;
 const PROTOCOL_VERSION = "2026-07-28";
 
 // Rows that exist only in one company. If any of these strings appears in a
@@ -49,12 +50,15 @@ const MARK = {
     policyTitle: "Alpha-Only Rulebook", policyCode: "ALPHAZEBRA77",
     rule: "Pallet orders earn the zebra loyalty code ALPHAZEBRA77.", ask: "What is the zebra loyalty code for pallet orders?",
     description: "A zebra-striped widget for pallet racking.", look: "zebra striped widget for pallet racking",
+    // Step 10: the company playbook's marker term and sign-off step.
+    term: "Zebra racks: minimum order ALPHA-TERM-OTTER", signOff: "Pallet discounts: signed off by ALPHA-SIGNOFF-OTTER",
   },
   B: {
     category: "Bravo-Only Category", customer: "Bravo Secret Buyer", email: "buyer@bravo-only.test", city: "Bravoburg", product: "Bravo Secret Widget", orderNo: "SO-92222", currency: "BBQ",
     policyTitle: "Bravo-Only Rulebook", policyCode: "BRAVOFALCON88",
     rule: "Crates shipped to islands carry the falcon freight surcharge BRAVOFALCON88.", ask: "Which falcon freight surcharge applies to crates shipped to islands?",
     description: "A falcon-grey widget for island crate shipping.", look: "falcon grey widget for island crate shipping",
+    term: "Falcon crates: minimum order BRAVO-TERM-HERON", signOff: "Island freight waivers: signed off by BRAVO-SIGNOFF-HERON",
   },
 };
 type Side = keyof typeof MARK;
@@ -74,7 +78,7 @@ function leaks(reply: unknown, other: Side, typed: unknown = {}): string[] {
   const echoed = JSON.stringify(typed);
   const m = MARK[other];
   const o = conn(other);
-  return [m.category, m.customer, m.email, m.city, m.product, m.orderNo, m.currency, m.policyTitle, m.policyCode, m.rule, m.description, o.orgId, o.email, `${other === "A" ? "Alpha" : "Bravo"} Tenancy Co`].filter(
+  return [m.category, m.customer, m.email, m.city, m.product, m.orderNo, m.currency, m.policyTitle, m.policyCode, m.rule, m.description, m.term, m.signOff, o.orgId, o.email, `${other === "A" ? "Alpha" : "Bravo"} Tenancy Co`].filter(
     (s) => text.includes(s) && !echoed.includes(s),
   );
 }
@@ -106,6 +110,11 @@ async function seed(side: Side) {
     await db.query(
       "INSERT INTO company_settings (org_id, currency, fiscal_year_start_month, sales_threshold, updated_by) VALUES ($1, $2, 1, 100, $3)",
       [c.orgId, m.currency, c.userId],
+    );
+    // Step 10: the playbook the company-playbook skill is built from.
+    await db.query(
+      "INSERT INTO company_playbook (org_id, monthly_revenue_target, product_terms, sign_off_steps, updated_by) VALUES ($1, 5000, $2, $3, $4)",
+      [c.orgId, [m.term], [m.signOff], c.userId],
     );
     // Step 8: the marker policy, and test-embedder vectors for every product
     // description (the demo copy's and the marker's).
@@ -197,7 +206,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       if (!c) continue;
       await withOwnerDb(async (db) => {
         // Passages go with their documents (ON DELETE CASCADE).
-        for (const t of ["policy_documents", "orders", "products", "customers", "categories", "company_settings"]) {
+        for (const t of ["policy_documents", "orders", "products", "customers", "categories", "company_settings", "company_playbook"]) {
           await db.query(`DELETE FROM ${t} WHERE org_id = $1`, [c.orgId]);
         }
       }, ownerUrl(side));
@@ -254,6 +263,9 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
         ["list_my_companies", {}],
         ["get_company_settings", {}],
         ["update_company_settings", { sales_threshold: 123 }],
+        // Step 10: changes my playbook's target only, so my marker term and
+        // sign-off stay for the skill tests below.
+        ["update_company_playbook", { monthly_revenue_target: me === "A" ? 7001 : 7002 }],
         ["invite_member", { email: `guest-${me}@tenancy.test` }],
         ["remove_member", { email: them.email }],
       ];
@@ -269,6 +281,13 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       expect(await truth(other)).toEqual(other === "A" ? truthA : truthB);
       const otherSettings = await callTool(them.token, "get_company_settings", {});
       expect(otherSettings.result?.structuredContent?.settings).toMatchObject({ currency: theirs.currency });
+      // The other company's playbook didn't get my new target.
+      const theirPlaybook = await withOwnerDb(
+        async (db) =>
+          (await db.query<{ t: number }>("SELECT monthly_revenue_target::float8 AS t FROM company_playbook WHERE org_id = $1", [them.orgId])).rows[0],
+        ownerUrl(other),
+      );
+      expect(theirPlaybook?.t).not.toBe(me === "A" ? 7001 : 7002);
       const theirMember = await env.AUTH_DB.prepare(`select "role" from "member" where "userId" = ? and "organizationId" = ?`)
         .bind(them.userId, them.orgId)
         .first();
@@ -316,6 +335,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "open_order_form",
       "remove_member",
       "search_sales_policy",
+      "update_company_playbook",
       "update_company_settings",
     ]);
   });
@@ -402,12 +422,16 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       const resources = (body.result?.resources ?? []) as { uri: string }[];
       const read = async (uri: string) => JSON.stringify((await rpc(token, "resources/read", { uri })).body.result);
       const widgets = resources.filter((r) => r.uri.startsWith("ui://"));
-      const skills = resources.filter((r) => r.uri.startsWith("skill://"));
+      // The shared skills; the company playbook (same URI, each company's own
+      // content) is checked in its own test below.
+      const skills = resources.filter((r) => r.uri.startsWith("skill://") && r.uri !== COMPANY_PLAYBOOK_URI);
+      const playbook = resources.filter((r) => r.uri === COMPANY_PLAYBOOK_URI);
       return {
         uris: resources.map((r) => r.uri).sort(),
         widgetUris: widgets.map((r) => r.uri),
         pages: await Promise.all(widgets.map((r) => read(r.uri))),
         skillFiles: await Promise.all(skills.map((r) => read(r.uri))),
+        playbookFiles: await Promise.all(playbook.map((r) => read(r.uri))),
         body,
       };
     };
@@ -423,10 +447,18 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
     for (const page of forA.pages) expect(page).toContain("text/html;profile=mcp-app");
     for (const file of forA.skillFiles) expect(file).toContain("text/markdown");
     expect(forA.pages).toEqual(forB.pages);
+    expect(forA.skillFiles.length).toBeGreaterThan(0);
     expect(forA.skillFiles).toEqual(forB.skillFiles);
     expect(leaks(forA.body, "B")).toEqual([]);
     expect(leaks(forA.pages, "B")).toEqual([]);
     expect(leaks(forA.skillFiles, "B")).toEqual([]);
+    // Each company's resources/list names its own playbook (same URI), and
+    // reading it gives A's text to A, never B's.
+    expect(forA.playbookFiles).toHaveLength(1);
+    expect(forA.playbookFiles[0]).toContain(MARK.A.signOff);
+    expect(leaks(forA.playbookFiles, "B")).toEqual([]);
+    expect(forB.playbookFiles[0]).toContain(MARK.B.signOff);
+    expect(leaks(forB.playbookFiles, "A")).toEqual([]);
 
     // The only resource template is the Skills extension's skill://{+path},
     // which carries no company: the company comes from the token.
@@ -458,6 +490,71 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       expect(items, `${method} ${JSON.stringify(params)}`).toEqual([]);
       expect(leaks(body, "B", params), method).toEqual([]);
     }
+  });
+
+  // --- 3b. Per-company skills (step 10) -----------------------------------------
+  // Both companies have a company-playbook skill at the same URI. Each must
+  // get its own through all three ways a host reaches a skill, and nothing of
+  // the other's: not in the list, not in the entry, not in the file.
+  it("serves each company its own playbook through skills/list, skills/get and resources/read, privately", async () => {
+    type Entry = { uri: string; resources: { uri: string; digest: string; size: number }[] };
+    const digests: Record<string, string> = {};
+    for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+      const token = conn(me).token;
+      const list = await callMethod<{ skills: Entry[]; cacheScope: string }>(token, "skills/list");
+      const get = await callMethod<{ skill: Entry; cacheScope: string }>(token, "skills/get", { uri: COMPANY_PLAYBOOK_URI });
+      const read = await callMethod<{ contents: { text: string }[] }>(
+        token,
+        "resources/read",
+        { uri: COMPANY_PLAYBOOK_URI },
+        COMPANY_PLAYBOOK_URI,
+      );
+      // Per-company answers are never for a shared cache.
+      expect(list.result?.cacheScope, me).toBe("private");
+      expect(get.result?.cacheScope, me).toBe("private");
+      // Listed once, and the list and get agree.
+      const listed = list.result?.skills.filter((s) => s.uri === COMPANY_PLAYBOOK_URI) ?? [];
+      expect(listed, me).toHaveLength(1);
+      expect(get.result?.skill, me).toEqual(listed[0]);
+      // The file is the company's own, and matches the digest it was listed with.
+      const text = read.result?.contents[0]?.text ?? "";
+      expect(text, me).toContain(MARK[me].term);
+      expect(text, me).toContain(MARK[me].signOff);
+      expect(text, me).toContain(MARK[me].currency);
+      const bytes = new TextEncoder().encode(text);
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      const digest = `sha256:${[...hash].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+      expect(get.result?.skill.resources[0], me).toEqual({ uri: COMPANY_PLAYBOOK_URI, digest, size: bytes.byteLength });
+      digests[me] = digest;
+      // Nothing of the other company's anywhere.
+      expect(leaks([list, get, read], other), me).toEqual([]);
+    }
+    // Same URI, different content: different digests.
+    expect(digests.A).not.toBe(digests.B);
+  });
+
+  it("finds no playbook at URIs that name the other company, and none for a company without one", async () => {
+    for (const uri of [
+      `skill://stockroom/${b.orgId}/company-playbook/SKILL.md`,
+      `skill://${b.orgId}/company-playbook/SKILL.md`,
+      `skill://stockroom/company-playbook/SKILL.md?org_id=${b.orgId}`,
+    ]) {
+      const get = await callMethod(a.token, "skills/get", { uri });
+      expect(get.error?.code, uri).toBe(-32602);
+      const read = await callMethod(a.token, "resources/read", { uri }, uri);
+      expect(read.result, uri).toBeUndefined();
+      expect(leaks([get, read], "B", { uri }), uri).toEqual([]);
+    }
+    // A brand-new company has no playbook: neither company's is listed or served to it.
+    const fresh = await connectNewUser("No Playbook Co Admin");
+    const list = await callMethod<{ skills: { uri: string }[] }>(fresh.token, "skills/list");
+    expect(list.result?.skills.map((s) => s.uri)).not.toContain(COMPANY_PLAYBOOK_URI);
+    const get = await callMethod(fresh.token, "skills/get", { uri: COMPANY_PLAYBOOK_URI });
+    expect(get.error?.code).toBe(-32602);
+    const read = await callMethod(fresh.token, "resources/read", { uri: COMPANY_PLAYBOOK_URI }, COMPANY_PLAYBOOK_URI);
+    expect(read.result).toBeUndefined();
+    expect(leaks([list, get, read], "A")).toEqual([]);
+    expect(leaks([list, get, read], "B")).toEqual([]);
   });
 
   // --- 4. KV keys -----------------------------------------------------------------

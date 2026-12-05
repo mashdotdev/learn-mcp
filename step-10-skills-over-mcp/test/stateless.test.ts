@@ -134,9 +134,10 @@ describe("tool metadata", () => {
       "open_order_form",
       "remove_member",
       "search_sales_policy",
+      "update_company_playbook",
       "update_company_settings",
     ]);
-    const WRITES = ["create_order", "update_company_settings", "invite_member", "remove_member", "add_policy_document"];
+    const WRITES = ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document"];
     for (const [name, tool] of tools) {
       if (WRITES.includes(name)) continue;
       expect(tool.annotations, name).toMatchObject({
@@ -167,6 +168,14 @@ describe("tool metadata", () => {
     // Replaces a document's previous rules; the same text twice gives the
     // same rules.
     expect(tools.get("add_policy_document")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+    // Step 10: overwrites the company playbook; the same values twice change
+    // nothing more (and leave the skill's digest the same).
+    expect(tools.get("update_company_playbook")?.annotations).toMatchObject({
       readOnlyHint: false,
       destructiveHint: true,
       idempotentHint: true,

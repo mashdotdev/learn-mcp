@@ -40,6 +40,7 @@ import {
 import { describeSchema, TABLES } from "./schema-info";
 import { getSettings, type Settings, updateSettings } from "./settings";
 import { registerSkills } from "./skills";
+import { PLAYBOOK_LIMITS, Playbook, playbookChange, updatePlaybook } from "./playbook";
 import { resolveTenant, type TenantContext, tenantAuthExtra, tenantFrom } from "./tenant";
 import { orderFormChoices } from "./order-form";
 import { ORDER_LIMITS } from "./order-limits";
@@ -305,6 +306,53 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       return {
         content: [{ type: "text", text: `Company settings saved: ${describeSettings(result.settings)}.` }],
         structuredContent: { settings: result.settings },
+      };
+    }),
+  );
+
+  // Step 10: the data behind the company-playbook skill (src/playbook.ts).
+  // Admin text is stored as plain data and quoted into the skill, never
+  // turned into instructions; the limits keep it short and on one line.
+  server.registerTool(
+    "update_company_playbook",
+    {
+      title: "Update company playbook",
+      description: `Set the user's company's sales playbook: its monthly revenue target, its product terms and its sign-off steps. Company admins only; members get a permission error. Stockroom serves these to everyone in the company as the company-playbook skill. Pass only what changes; the first time, all three are required. Each term or step is one short line of plain text (no line breaks or backticks): at most ${PLAYBOOK_LIMITS.termsItems} terms of ${PLAYBOOK_LIMITS.termLength} characters and ${PLAYBOOK_LIMITS.stepsItems} steps of ${PLAYBOOK_LIMITS.stepLength} characters, and a list you pass replaces the current one. Confirm the new values with the user before calling. After a change, AI apps may ask each user to approve the updated skill again.`,
+      inputSchema: playbookChange,
+      outputSchema: z.object({ playbook: Playbook }),
+      annotations: {
+        readOnlyHint: false,
+        // It overwrites the previous playbook.
+        destructiveHint: true,
+        // The same values twice leave the same playbook (and the same skill).
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    safely("update_company_playbook", ctx, async (change) => {
+      if (ctx.role !== "admin") return forbiddenForMembers("change the company playbook");
+      if (
+        change.monthly_revenue_target === undefined &&
+        change.product_terms === undefined &&
+        change.sign_off_steps === undefined
+      ) {
+        return toolError("Nothing to change: pass at least one of monthly_revenue_target, product_terms and sign_off_steps.");
+      }
+      const result = await updatePlaybook(ctx, change);
+      if (!result.ok) {
+        return toolError(
+          `This company has no playbook yet, so the first update must set all three. Missing: ${result.missing.join(", ")}. Ask the user for them.`,
+        );
+      }
+      const p = result.playbook;
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Company playbook saved: monthly revenue target ${p.monthly_revenue_target.toFixed(2)} ${p.currency ?? "(currency not set)"}, ${p.product_terms.length} product term(s), ${p.sign_off_steps.length} sign-off step(s). Everyone in the company now gets it as the company-playbook skill; AI apps that already loaded it may ask each user to approve the new version.`,
+          },
+        ],
+        structuredContent: { playbook: p },
       };
     }),
   );

@@ -21,6 +21,7 @@ const BUSINESS_TABLES = [
   "orders",
   "order_items",
   "company_settings",
+  "company_playbook",
   "policy_documents",
   "policy_passages",
 ];
