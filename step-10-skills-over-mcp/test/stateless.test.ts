@@ -68,6 +68,7 @@ async function callTool(
 
 interface ListedTool {
   name: string;
+  description?: string;
   inputSchema?: { properties?: Record<string, unknown> };
   outputSchema?: unknown;
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
@@ -195,6 +196,28 @@ describe("tool metadata", () => {
       for (const forbidden of ["sql", "query", "orgId", "org_id", "userId", "companyId"]) {
         expect(inputs, tool.name).not.toContain(forbidden);
       }
+    }
+  });
+
+  // Step 10: procedures that span several tools live in the
+  // monthly-sales-review skill, but a client that never loads a skill sees
+  // only the descriptions. So the rules that hold on every call stay there,
+  // and no description depends on the shared skill to make sense.
+  it("keeps the every-call rules in the descriptions, not only in a skill", async () => {
+    const tools = new Map((await listTools()).map((t) => [t.name, t.description ?? ""]));
+    // Results carry bare amounts, so each tool that returns money says where
+    // the currency comes from.
+    for (const name of ["list_orders", "get_sales_summary", "answer_business_question", "create_order", "open_order_form", "find_products"]) {
+      expect(tools.get(name), name).toMatch(/company's currency.*get_company_settings.*don't assume one/);
+    }
+    // Months with no orders are left out of the trend, not zero-filled.
+    expect(tools.get("get_sales_summary")).toMatch(/a month with no orders has no row/);
+    // Confirmation before writes that change data people rely on.
+    for (const name of ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document"]) {
+      expect(tools.get(name), name).toMatch(/[Cc]onfirm/);
+    }
+    for (const [name, description] of tools) {
+      expect(description, name).not.toMatch(/monthly-sales-review/);
     }
   });
 

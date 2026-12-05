@@ -196,6 +196,12 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
   // tools check ctx.role, read from the membership table on this request, and
   // answer members with a 403-style error the model can explain.
 
+  // A rule every tool that returns money states in its description (step 10
+  // review): results carry bare numbers, so a client that never loads a skill
+  // must still learn, on every call, where the currency comes from.
+  const IN_COMPANY_CURRENCY =
+    "Amounts are in the company's currency, which the result doesn't name: get it from get_company_settings, and don't assume one.";
+
   const forbiddenForMembers = (what: string) =>
     toolError(
       `Forbidden (403): only company admins can ${what}, and your role is '${ctx.role}'. Tell the user to ask an admin of their company.`,
@@ -536,7 +542,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     "answer_business_question",
     {
       title: "Answer a sales question",
-      description: `Answer one of ten fixed business questions about the user's company's sales, from its normalized sales tables, as rows of figures. Use when the user asks about revenue by category or city, order sizes, price changes, lapsed customers, slow-moving products or busy weekdays. For revenue by month, best-selling products and top customers, use get_sales_summary instead: it adds the period's totals and shows a chart in apps that show widgets. Pick the closest question; it can't run anything else, so if none fits, say which questions are available. Optionally limit to a date range (from/to, inclusive) and the number of rows. The questions:\n${questionHelp}`,
+      description: `Answer one of ten fixed business questions about the user's company's sales, from its normalized sales tables, as rows of figures. ${IN_COMPANY_CURRENCY} Use when the user asks about revenue by category or city, order sizes, price changes, lapsed customers, slow-moving products or busy weekdays. For revenue by month, best-selling products and top customers, use get_sales_summary instead: it adds the period's totals and shows a chart in apps that show widgets. Pick the closest question; it can't run anything else, so if none fits, say which questions are available. Optionally limit to a date range (from/to, inclusive) and the number of rows. The questions:\n${questionHelp}`,
       inputSchema: z.object({
         question: z
           .enum(QUESTIONS, {
@@ -615,7 +621,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "List orders",
       description:
-        "Show the user's company's individual orders, newest first, one page at a time: order number, date, customer, city, number of lines, units and order total. Use when the user wants to see, look up or browse particular orders, e.g. 'show me our recent orders', 'orders from Blue Bay Deli in March', 'which orders had olive oil?', 'what did Cedar Market buy last week?'. Filter by date range (from/to), customer (part of the name or email) and product (part of the name). Not for totals, trends or rankings ('how much did we sell?', 'best sellers'): use get_sales_summary, which answers those in one call instead of paging. Not for entering a new order: use open_order_form. If next_cursor is not null, more orders match: call again with the same filters and cursor set to next_cursor, but only if the user needs them. In apps that show widgets, the orders appear as a table the user can sort and page through, so reply with a short summary (how many orders, anything notable) instead of repeating every row.",
+        `Show the user's company's individual orders, newest first, one page at a time: order number, date, customer, city, number of lines, units and order total. ${IN_COMPANY_CURRENCY} Use when the user wants to see, look up or browse particular orders, e.g. 'show me our recent orders', 'orders from Blue Bay Deli in March', 'which orders had olive oil?', 'what did Cedar Market buy last week?'. Filter by date range (from/to), customer (part of the name or email) and product (part of the name). Not for totals, trends or rankings ('how much did we sell?', 'best sellers'): use get_sales_summary, which answers those in one call instead of paging. Not for entering a new order: use open_order_form. If next_cursor is not null, more orders match: call again with the same filters and cursor set to next_cursor, but only if the user needs them. In apps that show widgets, the orders appear as a table the user can sort and page through, so reply with a short summary (how many orders, anything notable) instead of repeating every row.`,
       inputSchema: z.object({
         from: fromDate,
         to: toDate,
@@ -702,7 +708,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Summarize sales",
       description:
-        "Summarize the user's company's sales for a period, shown as a bar chart in apps that show widgets: overall totals (orders, revenue, average, smallest and largest order) plus revenue per month, per product or per customer. Use for totals, trends and rankings, e.g. 'how did we do this quarter?', 'chart our sales by month', 'is revenue going up this year?', 'what are our best-selling products?', 'who are our top customers?'. Set group_by to month for a trend over time, product for best sellers, customer for top customers. group_by=month gives the latest months in the range, oldest first; product and customer give the highest revenue first. Prefer this to answer_business_question for revenue by month, top products and top customers. Not for individual orders: use list_orders. For other analyses (categories, cities, price changes, lapsed customers, weekdays) use answer_business_question. When a chart is shown, reply with the headline (total revenue, the biggest month or top item, any clear trend) instead of repeating every bar.",
+        `Summarize the user's company's sales for a period, shown as a bar chart in apps that show widgets: overall totals (orders, revenue, average, smallest and largest order) plus revenue per month, per product or per customer. ${IN_COMPANY_CURRENCY} Use for totals, trends and rankings, e.g. 'how did we do this quarter?', 'chart our sales by month', 'is revenue going up this year?', 'what are our best-selling products?', 'who are our top customers?'. group_by=month gives the latest months in the range, oldest first, and a month with no orders has no row (count it as zero, not as missing data); product and customer give the highest revenue first. Not for individual orders: use list_orders. For other analyses (categories, cities, price changes, lapsed customers, weekdays) use answer_business_question. When a chart is shown, reply with the headline (total revenue, the biggest month or top item, any clear trend) instead of repeating every bar.`,
       inputSchema: z.object({
         group_by: z
           .enum(SUMMARY_GROUPS, { error: `group_by must be one of: ${SUMMARY_GROUPS.join(", ")}.` })
@@ -754,7 +760,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Create an order",
       description:
-        `Record a new sales order for an existing customer of the user's company: the customer's email, the order date (defaults to today) and 1 to ${ORDER_LIMITS.maxLines} lines of product name and quantity. Each line's price is the product's current list price, set by the server; prices can't be chosen. Returns the new order number, lines and total. Only call this when the user has clearly asked to record an order, and confirm the customer, products and quantities with them first: each call creates a new order, so calling twice records it twice. It can't create customers or products, or change or delete orders. If the user wants to enter an order but hasn't given every detail, or would rather fill it in themselves, use open_order_form instead.`,
+        `Record a new sales order for an existing customer of the user's company: the customer's email, the order date (defaults to today) and 1 to ${ORDER_LIMITS.maxLines} lines of product name and quantity. Each line's price is the product's current list price, set by the server; prices can't be chosen. Returns the new order number, lines and total. ${IN_COMPANY_CURRENCY} Only call this when the user has clearly asked to record an order, and confirm the customer, products and quantities with them first: each call creates a new order, so calling twice records it twice. It can't create customers or products, or change or delete orders. If the user wants to enter an order but hasn't given every detail, or would rather fill it in themselves, use open_order_form instead.`,
       inputSchema: z.object({
         customer_email: z
           .email({ error: "customer_email must be an email address like orders@example.com." })
@@ -861,7 +867,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Open the order form",
       description:
-        `Open an order-entry form in the chat: the user picks one of the company's customers, adds product lines with quantities, sees a running total at list prices and records the order themselves with the form's button. Use when the user wants to enter, place or record a new order and hasn't given every detail, or asks for a form, e.g. 'I need to enter an order', 'new order for Blue Bay Deli', 'open the order form', 'let me put in an order'. It records nothing by itself: the order is created only when the user presses the button, which calls create_order, so don't call create_order for the same order yourself. Reply in a sentence that the form is open, without asking for the details it collects. If the user has already given the customer's email and every product and quantity, and confirmed them, call create_order directly instead. Not for looking at existing orders: use list_orders. Returns up to ${ORDER_FORM_LIMIT} customers and products.`,
+        `Open an order-entry form in the chat: the user picks one of the company's customers, adds product lines with quantities, sees a running total at list prices and records the order themselves with the form's button. Use when the user wants to enter, place or record a new order and hasn't given every detail, or asks for a form, e.g. 'I need to enter an order', 'new order for Blue Bay Deli', 'open the order form', 'let me put in an order'. It records nothing by itself: the order is created only when the user presses the button, which calls create_order, so don't call create_order for the same order yourself. Reply in a sentence that the form is open, without asking for the details it collects. If the user has already given the customer's email and every product and quantity, and confirmed them, call create_order directly instead. Not for looking at existing orders: use list_orders. Returns up to ${ORDER_FORM_LIMIT} customers and products. ${IN_COMPANY_CURRENCY}`,
       inputSchema: z.object({}),
       outputSchema: orderFormOutput,
       annotations: READ_ONLY,
@@ -1009,7 +1015,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Find products by description",
       description:
-        "Find products in the user's company's catalogue by what they are or what they are for, in the user's own words (e.g. 'something to clean greasy pans', 'a spice for rice'), or by a name or code on the label (e.g. 'the 750ml', 'the 12-pack'). It searches each product's description by meaning and its name and description by words, and merges the two. Pass what the user wants as looking_for. Returns up to `limit` products with name, category, list price, description, similarity by meaning (0 to 1, higher is closer; null if not measured) and matched_by (meaning, words or both). Recommend only products returned here, naming each one exactly as returned, and base claims about a product on its returned description. If abstained is true, nothing in the catalogue is close enough: say so rather than suggesting a product. For sales figures about a product, use answer_business_question or list_orders instead.",
+        `Find products in the user's company's catalogue by what they are or what they are for, in the user's own words (e.g. 'something to clean greasy pans', 'a spice for rice'), or by a name or code on the label (e.g. 'the 750ml', 'the 12-pack'). It searches each product's description by meaning and its name and description by words, and merges the two. Pass what the user wants as looking_for. Returns up to limit products with name, category, list price, description, similarity by meaning (0 to 1, higher is closer; null if not measured) and matched_by (meaning, words or both). ${IN_COMPANY_CURRENCY} Recommend only products returned here, naming each one exactly as returned, and base claims about a product on its returned description. If abstained is true, nothing in the catalogue is close enough: say so rather than suggesting a product. For sales figures about a product, use answer_business_question or list_orders instead.`,
       inputSchema: z.object({
         // Not "query": no tool input may look like it takes SQL
         // (test/stateless.test.ts).
