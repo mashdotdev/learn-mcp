@@ -18,7 +18,10 @@
   // Step 9: the built widgets (widgets/dist/<name>.html) are imported as
   // strings (src/widgets.ts) and served as ui:// resources, so they travel
   // inside the Worker bundle. `npm run build:widgets` makes them first.
-  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
+  // Step 10: the skills' Markdown files (src/skills/**/*.md) travel the same
+  // way, imported as strings by src/skills.ts, so the server serves exactly
+  // the bytes in git and their digests match.
+  "rules": [{ "type": "Text", "globs": ["**/*.html", "src/skills/**/*.md"], "fallthrough": true }],
   "vars": {
     // The public base URL of this Worker. Better Auth uses it as the OAuth
     // issuer, and /mcp under it is the resource that tokens are bound to.

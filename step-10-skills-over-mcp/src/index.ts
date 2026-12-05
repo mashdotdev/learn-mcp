@@ -39,6 +39,7 @@ import {
 } from "./retrieval";
 import { describeSchema, TABLES } from "./schema-info";
 import { getSettings, type Settings, updateSettings } from "./settings";
+import { registerSkills } from "./skills";
 import { resolveTenant, type TenantContext, tenantAuthExtra, tenantFrom } from "./tenant";
 import { orderFormChoices } from "./order-form";
 import { ORDER_LIMITS } from "./order-limits";
@@ -1100,6 +1101,11 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
 
   // --- Widgets (step 9): the ui:// resources tools point to ---------------
   registerWidgets(server);
+
+  // --- Skills (step 10): know-how for using these tools, per caller --------
+  // The skills this caller's company may use, served through the Skills over
+  // MCP extension (src/skills.ts). Built from ctx, like every tool above.
+  registerSkills(server, ctx);
 
   return server;
 }

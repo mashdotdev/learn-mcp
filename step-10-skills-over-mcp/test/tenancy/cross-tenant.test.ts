@@ -392,35 +392,57 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
   });
 
   // --- 3. Resource and prompt URIs, note URIs ----------------------------------
-  it("offers only the same company-free widgets to everyone, and guessed URIs for B's data return nothing", async () => {
-    // Step 9's widgets are the only resources: static ui:// pages with no
-    // data in them (data reaches a widget only through tool calls). So both
-    // companies must get the very same list and the very same HTML, and none
-    // of it may mention B.
-    const widgetsFor = async (token: string) => {
+  it("offers only the same company-free widgets and shared skills to everyone, and guessed URIs for B's data return nothing", async () => {
+    // Step 9's widgets are static ui:// pages with no data in them (data
+    // reaches a widget only through tool calls), and step 10's shared skills
+    // are the same Markdown for every company. So both companies must get the
+    // very same list and the very same content, and none of it may mention B.
+    const resourcesFor = async (token: string) => {
       const { body } = await rpc(token, "resources/list", {});
       const resources = (body.result?.resources ?? []) as { uri: string }[];
-      const pages = await Promise.all(
-        resources.map(async (r) => JSON.stringify((await rpc(token, "resources/read", { uri: r.uri })).body.result)),
-      );
-      return { uris: resources.map((r) => r.uri).sort(), pages, body };
+      const read = async (uri: string) => JSON.stringify((await rpc(token, "resources/read", { uri })).body.result);
+      const widgets = resources.filter((r) => r.uri.startsWith("ui://"));
+      const skills = resources.filter((r) => r.uri.startsWith("skill://"));
+      return {
+        uris: resources.map((r) => r.uri).sort(),
+        widgetUris: widgets.map((r) => r.uri),
+        pages: await Promise.all(widgets.map((r) => read(r.uri))),
+        skillFiles: await Promise.all(skills.map((r) => read(r.uri))),
+        body,
+      };
     };
-    const forA = await widgetsFor(a.token);
-    const forB = await widgetsFor(b.token);
-    expect(forA.uris.length).toBeGreaterThan(0);
-    for (const uri of forA.uris) expect(uri).toMatch(/^ui:\/\/stockroom\/[a-z-]+\.html$/);
+    const forA = await resourcesFor(a.token);
+    const forB = await resourcesFor(b.token);
+    expect(forA.widgetUris.length).toBeGreaterThan(0);
+    for (const uri of forA.widgetUris) expect(uri).toMatch(/^ui:\/\/stockroom\/[a-z-]+\.html$/);
+    for (const uri of forA.uris.filter((u) => !u.startsWith("ui://"))) {
+      expect(uri).toMatch(/^skill:\/\/stockroom\/[a-z-]+\/SKILL\.md$/);
+    }
     expect(forA.uris).toEqual(forB.uris);
     // Real pages, not two identical errors.
     for (const page of forA.pages) expect(page).toContain("text/html;profile=mcp-app");
+    for (const file of forA.skillFiles) expect(file).toContain("text/markdown");
     expect(forA.pages).toEqual(forB.pages);
+    expect(forA.skillFiles).toEqual(forB.skillFiles);
     expect(leaks(forA.body, "B")).toEqual([]);
     expect(leaks(forA.pages, "B")).toEqual([]);
+    expect(leaks(forA.skillFiles, "B")).toEqual([]);
 
-    // No templates or prompts (step 10 adds skills), and URIs that try to
-    // name B's data must fail or come back empty.
+    // The only resource template is the Skills extension's skill://{+path},
+    // which carries no company: the company comes from the token.
+    const templates = await rpc(a.token, "resources/templates/list", {});
+    const uriTemplates = ((templates.body.result?.resourceTemplates ?? []) as { uriTemplate: string }[]).map(
+      (t) => t.uriTemplate,
+    );
+    expect(uriTemplates).toEqual(["skill://{+path}"]);
+
+    // No prompts, and URIs that try to name B's data (including as a skill)
+    // must fail or come back empty.
     const attempts: [string, Record<string, unknown>][] = [
-      ["resources/templates/list", {}],
       ["prompts/list", {}],
+      ["resources/read", { uri: `skill://stockroom/${b.orgId}/company-playbook/SKILL.md` }],
+      ["resources/read", { uri: `skill://${b.orgId}/monthly-sales-review/SKILL.md` }],
+      ["skills/get", { uri: `skill://stockroom/${b.orgId}/monthly-sales-review/SKILL.md` }],
       ["resources/read", { uri: `stockroom://org/${b.orgId}/orders` }],
       ["resources/read", { uri: `note://${b.orgId}/1` }],
       ["resources/read", { uri: `notes://org:${b.orgId}:user:${b.userId}/1` }],

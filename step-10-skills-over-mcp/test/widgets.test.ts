@@ -124,8 +124,16 @@ describe("widget routing in the descriptions", () => {
 describe("the widget resources", () => {
   it("are listed as MCP Apps, and nothing else is", async () => {
     const { resources } = await rpc<{ resources: { uri: string; mimeType?: string }[] }>("resources/list");
-    expect(resources.map((r) => r.uri).sort()).toEqual([...WIDGET_URIS].sort());
-    for (const r of resources) expect(r.mimeType, r.uri).toBe(MCP_APP_MIME);
+    // Step 10 lists each skill's SKILL.md too (skill://, text/markdown, see
+    // test/skills.test.ts). Every ui:// resource is a widget, and every
+    // widget is an MCP App.
+    const widgets = resources.filter((r) => r.uri.startsWith("ui://"));
+    expect(widgets.map((r) => r.uri).sort()).toEqual([...WIDGET_URIS].sort());
+    for (const r of widgets) expect(r.mimeType, r.uri).toBe(MCP_APP_MIME);
+    for (const r of resources.filter((r) => !r.uri.startsWith("ui://"))) {
+      expect(r.uri).toMatch(/^skill:\/\/stockroom\/[a-z-]+\/SKILL\.md$/);
+      expect(r.mimeType, r.uri).not.toBe(MCP_APP_MIME);
+    }
   });
 
   it.each(WIDGET_URIS)("%s is one self-contained HTML page: nothing the sandbox would block", async (uri) => {
