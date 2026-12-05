@@ -1,0 +1,3 @@
+# The repo's .gitignore ignores every .env.* file. Keep that, but commit the
+# example for the Workers AI token file (the real .env.workers-ai stays ignored).
+!.env.workers-ai.example

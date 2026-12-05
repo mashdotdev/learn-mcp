@@ -1,0 +1,42 @@
+# Copy to .dev.vars for local runs. .dev.vars is gitignored: never commit it.
+# Local base URL; overrides the deployed URL in wrangler.jsonc.
+BETTER_AUTH_URL=http://localhost:8787
+# Signs sessions and encrypts Better Auth's secrets. Generate your own, e.g.
+#   node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+# In production set it with: npx wrangler secret put BETTER_AUTH_SECRET
+BETTER_AUTH_SECRET=replace-with-a-long-random-value
+# Embeddings (step 8). Leave this out to embed with bge-m3 on Workers AI, which
+# `wrangler dev` calls for real (you must be logged in; it uses your daily free
+# allowance). Set it to `test` to use the deterministic test embedder instead,
+# with no Workers AI calls. Search only compares vectors from the same model,
+# so load the policies with the same embedder:
+# `npm run embed -- --embedder test ...`. Never set it in production.
+# EMBEDDINGS=test
+# The OWNER's Neon connection string, for migrations, db:seed, db:connector
+# and test setup only. The Worker never reads it. Your step-10-dev branch,
+# pooled endpoint (the host ends in -pooler), with sslmode=verify-full so the
+# server certificate is always checked. Get it with
+#   npx neonctl connection-string step-10-dev --pooled
+DATABASE_URL=postgresql://neondb_owner:password@ep-example-pooler.us-east-1.aws.neon.tech/neondb?sslmode=verify-full
+# The CONNECTOR's connection string (role stockroom_app, migration 0005), used
+# by `npm run dev` and the tests in place of Hyperdrive. Don't write it by
+# hand: `npm run db:connector -- --dev` sets the role's password on the dev
+# branch and writes this line. In production Hyperdrive holds this string
+# instead (`npm run db:connector -- --prod`).
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://stockroom_app:password@ep-example.us-east-1.aws.neon.tech/neondb?sslmode=verify-full
+
+# --- The enterprise tier: one Neon project per enterprise company ------------
+# (TENANCY.md, scripts/tenant-databases.ts). The same two lines per enterprise
+# database. Its OWNER string, the project's step-10-dev branch:
+#   npx neonctl connection-string step-10-dev --pooled --project-id <its project>
+DATABASE_URL_ENT_RETAILER=postgresql://neondb_owner:password@ep-example-ent-pooler.us-east-1.aws.neon.tech/neondb?sslmode=verify-full
+# Its CONNECTOR string, written by
+#   npm run db:connector -- --dev --tenant HYPERDRIVE_ENT_RETAILER
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENT_RETAILER=postgresql://stockroom_app:password@ep-example-ent.us-east-1.aws.neon.tech/neondb?sslmode=verify-full
+
+# --- Deployed branches: a separate file, .dev.vars.prod (also git-ignored) ---
+# The owner strings of the DEPLOYED branches (step-10), one per tenant
+# database, read only by `npm run db:migrate:all:prod` and
+# `npm run db:connector -- --prod [--tenant <binding>]`:
+#   DATABASE_URL=<shared project, step-10 branch, pooled>
+#   DATABASE_URL_ENT_RETAILER=<enterprise project, step-10 branch, pooled>

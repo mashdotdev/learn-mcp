@@ -1,0 +1,102 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-10",
+  "main": "src/index.ts",
+  // Set to the day this step was created. Node.js compatibility is on by
+  // default for dates from 2026-08-04, so no nodejs_compat flag is needed.
+  "compatibility_date": "2026-12-05",
+  // Bundling workaround. Better Auth loads some of its code with a dynamic
+  // import(), so esbuild initialises Zod lazily. The MCP SDK imports "zod/v4",
+  // a re-export file that esbuild flattens, losing the call that initialises
+  // Zod first, and the Worker crashes at startup ("ZodLazy is not a
+  // constructor"). In Zod 4, "zod" and "zod/v4" export the same API, so we
+  // point "zod/v4" at the ESM "zod" entry file, which esbuild initialises
+  // correctly. (Aliasing to the bare "zod" pulled in a second, CommonJS copy.)
+  "alias": {
+    "zod/v4": "./node_modules/zod/index.js",
+  },
+  // Step 9: the built widgets (widgets/dist/<name>.html) are imported as
+  // strings (src/widgets.ts) and served as ui:// resources, so they travel
+  // inside the Worker bundle. `npm run build:widgets` makes them first.
+  "rules": [{ "type": "Text", "globs": ["**/*.html"], "fallthrough": true }],
+  "vars": {
+    // The public base URL of this Worker. Better Auth uses it as the OAuth
+    // issuer, and /mcp under it is the resource that tokens are bound to.
+    // .dev.vars overrides it with http://localhost:8787 for local runs.
+    "BETTER_AUTH_URL": "https://learn-mcp-step-10.mashrtx7.workers.dev",
+  },
+  "d1_databases": [
+    {
+      // Auth data only: users, sessions, OAuth clients and tokens, companies
+      // and memberships. Business data lives in Neon, never here. Its own
+      // database, separate from step 9's, so step 9 keeps working while it is
+      // graded. Created with `npx wrangler d1 create learn-mcp-step-10-auth`.
+      // Local runs and tests use a local copy.
+      "binding": "AUTH_DB",
+      "database_name": "learn-mcp-step-10-auth",
+      "database_id": "3a8b0a41-c362-49c4-9aea-bbc0b845d00e",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "kv_namespaces": [
+    {
+      // A cache for small, read-mostly per-company data (settings), never the
+      // source of truth: that is Neon. Every key starts with the company
+      // (tenantKey in src/tenant.ts: org:<orgId>:...), so two companies can
+      // never share an entry. Step 10's own namespace, created with
+      // `npx wrangler kv namespace create learn-mcp-step-10-cache`. Local runs
+      // and tests use a local copy.
+      "binding": "CACHE",
+      "id": "079b527c7038486eba1698889e8957ae",
+    },
+  ],
+  "hyperdrive": [
+    {
+      // The Worker's only way into Neon, the business database. Hyperdrive
+      // keeps a pool of warm connections close to Neon, so a tool call skips
+      // the TCP, TLS and Postgres sign-in round trips a fresh connection costs.
+      // It connects to the step-10 branch's direct endpoint (Hyperdrive does
+      // the pooling, so not Neon's -pooler one) as stockroom_app, the
+      // connector role from migration 0005: never as the owner. Caching is
+      // disabled, because the cache doesn't know which company a query ran
+      // for. Created by `npm run db:connector -- --prod`, which also rotates
+      // its password. The connection string, with the password, lives only in
+      // Cloudflare, never in this file.
+      //
+      // Locally, `wrangler dev` and the tests connect straight to the
+      // step-10-dev branch instead, with no pooling, using
+      // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE from .dev.vars
+      // (written by `npm run db:connector -- --dev`).
+      //
+      // This is the SHARED database: every company on the shared tier.
+      "binding": "HYPERDRIVE",
+      "id": "b171da92a2a244e18287cf19775e128e",
+    },
+    {
+      // An ENTERPRISE company's own database (TENANCY.md): Stockroom's large
+      // retailer, in its own Neon project (learn-mcp-ent-retailer, branch
+      // step-10), with its own stockroom_app password and caching disabled.
+      // The tenant router (src/db.ts) uses it for a company whose D1 tenants
+      // row names this binding. Created by
+      // `npm run db:connector -- --prod --tenant HYPERDRIVE_ENT_RETAILER`.
+      // Locally: CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENT_RETAILER
+      // in .dev.vars, the project's step-10-dev branch. Every enterprise
+      // database is listed in scripts/tenant-databases.ts too.
+      "binding": "HYPERDRIVE_ENT_RETAILER",
+      "id": "a473f226d889475ca460c6b901d1fa85",
+    },
+  ],
+  "ai": {
+    // Workers AI, for embeddings (step 8): src/embed.ts calls bge-m3 through
+    // it, and nothing else in the Worker touches it. There is no local copy of
+    // the models, so `wrangler dev` calls the real service (you must be logged
+    // in) unless .dev.vars sets EMBEDDINGS=test. The tests turn remote
+    // bindings off and always use the test embedder (vitest.config.ts).
+    "binding": "AI",
+    // Says out loud that this binding always reaches the real service.
+    "remote": true,
+  },
+  // The owners' connection strings (.dev.vars for the dev branches,
+  // .dev.vars.prod for the deployed ones) are for migrations, db:seed and
+  // test setup only. The Worker never reads them.
+}
