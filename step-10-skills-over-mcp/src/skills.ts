@@ -105,20 +105,34 @@ async function skillsFor(ctx: TenantContext): Promise<BuiltSkill[]> {
 // The skill source for one request. Every method asks skillsFor(ctx), so
 // list, get and read always agree on what this caller may see.
 function sourceFor(ctx: TenantContext): SkillSource {
+  // One log line per skill request, like the tool_call lines, so `wrangler
+  // tail` shows when a client lists, checks or actually loads a skill (a
+  // read of its SKILL.md). Never the skill's text: only which file and who.
+  const log = (method: string, extra: Record<string, unknown>) =>
+    console.log(
+      JSON.stringify({ event: "skill_request", method, orgId: ctx.orgId, userId: ctx.userId, requestId: ctx.requestId, ...extra }),
+    );
   return {
     async list() {
       const skills = await skillsFor(ctx);
+      log("skills/list", { skills: skills.map((s) => s.entry.frontmatter.name) });
       return { skills: skills.map((s) => s.entry) };
     },
     async get(uri) {
       const skills = await skillsFor(ctx);
-      return skills.find((s) => s.entry.uri === uri)?.entry;
+      const entry = skills.find((s) => s.entry.uri === uri)?.entry;
+      log("skills/get", { uri, found: entry !== undefined });
+      return entry;
     },
     async read(uri) {
       for (const skill of await skillsFor(ctx)) {
         const text = skill.files.get(uri);
-        if (text !== undefined) return { text, mimeType: "text/markdown" };
+        if (text !== undefined) {
+          log("resources/read", { uri, found: true });
+          return { text, mimeType: "text/markdown" };
+        }
       }
+      log("resources/read", { uri, found: false });
       return undefined;
     },
     // Lists each SKILL.md in resources/list too, so a client without the

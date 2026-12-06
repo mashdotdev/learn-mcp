@@ -221,6 +221,33 @@ describe("tool metadata", () => {
     }
   });
 
+  // ChatGPT's connector compiles schema patterns with Python's re, which
+  // rejects JavaScript-only syntax such as \p{...} property escapes ("bad
+  // escape \p"), and then refuses the whole connection ("We couldn't confirm
+  // the connection"). Claude accepts them, so only this test catches it.
+  it("uses only regex patterns that Python can compile too", async () => {
+    const patterns: [string, string][] = [];
+    const walk = (tool: string, node: unknown): void => {
+      if (Array.isArray(node)) return node.forEach((n) => walk(tool, n));
+      if (node && typeof node === "object") {
+        for (const [key, value] of Object.entries(node)) {
+          if (key === "pattern" && typeof value === "string") patterns.push([tool, value]);
+          else walk(tool, value);
+        }
+      }
+    };
+    for (const tool of await listTools()) {
+      walk(tool.name, tool.inputSchema);
+      walk(tool.name, tool.outputSchema);
+    }
+    expect(patterns.length).toBeGreaterThan(0);
+    for (const [tool, pattern] of patterns) {
+      // \p and \P (property escapes) and \k<name> or (?<name>) (named groups
+      // in JavaScript's spelling) don't compile in Python.
+      expect(pattern, tool).not.toMatch(/\\[pPk]|\(\?<[A-Za-z]/);
+    }
+  });
+
   it("gives every tool an output schema", async () => {
     for (const tool of await listTools()) {
       expect(tool.outputSchema, tool.name).toBeDefined();

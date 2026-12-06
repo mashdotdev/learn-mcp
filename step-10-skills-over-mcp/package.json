@@ -21,7 +21,8 @@
     "eval:products": "node --env-file-if-exists=.env.workers-ai --env-file-if-exists=.dev.vars scripts/eval-products.ts",
     "db:connector": "node --env-file-if-exists=.dev.vars scripts/connector-password.ts",
     "auth:verify-email": "node scripts/verify-email.ts",
-    "tenant:set-tier": "node --env-file-if-exists=.dev.vars scripts/set-tier.ts"
+    "skills:check": "node scripts/check-skills.ts",
+    "tenant:set-tier":"node --env-file-if-exists=.dev.vars scripts/set-tier.ts"
   },
   "dependencies": {
     "@better-auth/cimd": "1.7.29",

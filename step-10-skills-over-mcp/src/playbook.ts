@@ -33,8 +33,13 @@ export const PLAYBOOK_LIMITS = {
 // One line of admin text: no control characters (line breaks included), no
 // Unicode line or paragraph separators, and no backticks, so it can't end the
 // fenced block it is quoted in or start a Markdown heading of its own.
-// \p{Cc}: control characters; \p{Zl}, \p{Zp}: line and paragraph separators.
-const SAFE_LINE = /^[^\p{Cc}\p{Zl}\p{Zp}`]+$/u;
+// \x00-\x1F and \x7F-\x9F: control characters (the same set as Unicode's Cc);
+// \u2028, \u2029: line and paragraph separators (Zl, Zp); \x60: backtick.
+// Written with plain \x and \u escapes, not \p{...} property escapes and no
+// u flag: the pattern goes into the tool's JSON Schema, and ChatGPT's
+// connector compiles it with Python's re, which rejects \p ("bad escape"),
+// and then refuses the whole connection.
+const SAFE_LINE = /^[^\x00-\x1F\x7F-\x9F\u2028\u2029\x60]+$/;
 
 const line = (what: string, max: number) =>
   z
