@@ -26,7 +26,7 @@ export interface Draft {
   id: string;
   customerEmail: string | null;
   items: DraftItem[];
-  // Milliseconds since 1970.
+  // Milliseconds since 1970. Viewing a draft doesn't change it.
   updatedAt: number;
   // True from beginSubmit until the order is known to be saved or refused. The
   // draft can't be edited meanwhile, so a retry always submits the same lines.
@@ -43,6 +43,9 @@ export type WriteResult = { ok: true } | { ok: false; retryAfterSeconds: number 
 
 const DRAFT_KEY = "draft";
 const WRITES_KEY = "writes";
+
+// A draft left untouched this long is cleared.
+export const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 
 // At most this many write-tool calls per user (in one company) in any 60
 // seconds.
@@ -109,15 +112,14 @@ export class UserState extends DurableObject<Env> {
       };
     }
     if (customerEmail) draft.customerEmail = customerEmail;
-    draft.updatedAt = Date.now();
-    this.ctx.storage.kv.put(DRAFT_KEY, draft);
+    await this.saveDraft(draft);
     return { ok: true, draft };
   }
 
   // Returns the draft that was cleared, or null if there was none.
   async clearDraft(): Promise<Draft | null> {
     const draft = this.ctx.storage.kv.get<Draft>(DRAFT_KEY) ?? null;
-    this.ctx.storage.kv.delete(DRAFT_KEY);
+    await this.deleteDraft();
     return draft;
   }
 
@@ -145,8 +147,7 @@ export class UserState extends DurableObject<Env> {
       };
     }
     draft.submitting = true;
-    draft.updatedAt = Date.now();
-    this.ctx.storage.kv.put(DRAFT_KEY, draft);
+    await this.saveDraft(draft);
     return { ok: true, id, customerEmail, items };
   }
 
@@ -155,13 +156,43 @@ export class UserState extends DurableObject<Env> {
   async cancelSubmit(id: string): Promise<void> {
     const draft = this.ctx.storage.kv.get<Draft>(DRAFT_KEY);
     if (draft?.id !== id) return;
-    this.ctx.storage.kv.put(DRAFT_KEY, { ...draft, id: crypto.randomUUID(), submitting: false, updatedAt: Date.now() });
+    await this.saveDraft({ ...draft, id: crypto.randomUUID(), submitting: false });
   }
 
   // The order is saved: clear the draft, unless it is already a newer one.
   async completeSubmit(id: string): Promise<void> {
     const draft = this.ctx.storage.kv.get<Draft>(DRAFT_KEY);
-    if (draft?.id === id) this.ctx.storage.kv.delete(DRAFT_KEY);
+    if (draft?.id === id) await this.deleteDraft();
+  }
+
+  // --- Clearing a forgotten draft -------------------------------------------------
+  // With no requests, Cloudflare removes the object from memory and nothing
+  // runs. The draft and the alarm's time stay in storage. When the alarm is due,
+  // Cloudflare starts the object again just to call this.
+  //
+  // It checks the draft's age instead of trusting the alarm: an alarm is
+  // delivered at least once, so a late or repeated one could otherwise delete a
+  // draft the user has just started.
+  override async alarm(): Promise<void> {
+    const draft = this.ctx.storage.kv.get<Draft>(DRAFT_KEY);
+    if (!draft) return;
+    const due = draft.updatedAt + DRAFT_TTL_MS;
+    if (Date.now() < due) await this.ctx.storage.setAlarm(due);
+    else this.ctx.storage.kv.delete(DRAFT_KEY);
+  }
+
+  // Every change to a draft goes through these two, so a draft always has an
+  // alarm. An object has one alarm: setting it again moves it, which restarts
+  // the 24 hours. No await between the two lines, so both are saved or neither.
+  private async saveDraft(draft: Draft): Promise<void> {
+    draft.updatedAt = Date.now();
+    this.ctx.storage.kv.put(DRAFT_KEY, draft);
+    await this.ctx.storage.setAlarm(draft.updatedAt + DRAFT_TTL_MS);
+  }
+
+  private async deleteDraft(): Promise<void> {
+    this.ctx.storage.kv.delete(DRAFT_KEY);
+    await this.ctx.storage.deleteAlarm();
   }
 }
 

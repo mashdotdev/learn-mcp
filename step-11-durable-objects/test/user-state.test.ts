@@ -1,6 +1,6 @@
-import { evictDurableObject } from "cloudflare:test";
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { userState } from "../src/user-state";
+import { type Draft, DRAFT_TTL_MS, userState } from "../src/user-state";
 
 // Every test uses new IDs, so no two tests share an object.
 const id = () => crypto.randomUUID();
@@ -64,5 +64,77 @@ describe("UserState draft", () => {
     expect(tooMany.ok).toBe(false);
     expect(tooLong.ok).toBe(false);
     expect((await state.getDraft())?.items).toEqual(oil);
+  });
+});
+
+describe("UserState alarm", () => {
+  type Stub = ReturnType<typeof userState>;
+  const newState = () => userState({ orgId: id(), userId: id() });
+  const alarmOf = (state: Stub) => runInDurableObject(state, (_, ctx) => ctx.storage.getAlarm());
+  // Makes the draft look as if it was last touched `ms` ago.
+  const age = (state: Stub, ms: number) =>
+    runInDurableObject(state, (_, ctx) => {
+      const draft = ctx.storage.kv.get<Draft>("draft")!;
+      ctx.storage.kv.put("draft", { ...draft, updatedAt: Date.now() - ms });
+    });
+
+  it("is set for 24 hours after the last change, and viewing doesn't move it", async () => {
+    const state = newState();
+    expect(await alarmOf(state)).toBeNull();
+    await state.addToDraft(oil);
+    expect(await alarmOf(state)).toBe((await state.getDraft())!.updatedAt + DRAFT_TTL_MS);
+
+    // An alarm due in an hour: viewing leaves it, a change moves it back to 24.
+    const soon = Date.now() + 3_600_000;
+    await runInDurableObject(state, (_, ctx) => ctx.storage.setAlarm(soon));
+    await state.getDraft();
+    expect(await alarmOf(state)).toBe(soon);
+    await state.addToDraft(oil);
+    expect(await alarmOf(state)).toBe((await state.getDraft())!.updatedAt + DRAFT_TTL_MS);
+  });
+
+  it("clears a draft untouched for 24 hours, even after the object left memory", async () => {
+    const state = newState();
+    await state.addToDraft(oil);
+    await age(state, DRAFT_TTL_MS);
+    await evictDurableObject(state);
+    expect(await runDurableObjectAlarm(state)).toBe(true);
+    expect(await state.getDraft()).toBeNull();
+    expect(await alarmOf(state)).toBeNull();
+  });
+
+  it("keeps a newer draft when the alarm comes early, and sets it again", async () => {
+    const state = newState();
+    await state.addToDraft(oil);
+    await age(state, DRAFT_TTL_MS - 60_000);
+    expect(await runDurableObjectAlarm(state)).toBe(true);
+    const draft = await state.getDraft();
+    expect(draft?.items).toEqual(oil);
+    expect(await alarmOf(state)).toBe(draft!.updatedAt + DRAFT_TTL_MS);
+  });
+
+  it("also clears a draft stuck in a submit, and leaves the rate limit alone", async () => {
+    const state = newState();
+    for (let n = 0; n < 20; n++) await state.takeWrite();
+    await state.addToDraft(oil, "buyer@example.com");
+    await state.beginSubmit();
+    await age(state, DRAFT_TTL_MS);
+    await runDurableObjectAlarm(state);
+    expect(await state.getDraft()).toBeNull();
+    expect((await state.takeWrite()).ok).toBe(false);
+  });
+
+  it("is removed with the draft, by clearing or submitting it", async () => {
+    const cleared = newState();
+    await cleared.addToDraft(oil);
+    await cleared.clearDraft();
+    expect(await alarmOf(cleared)).toBeNull();
+
+    const submitted = newState();
+    await submitted.addToDraft(oil, "buyer@example.com");
+    const begun = await submitted.beginSubmit();
+    if (!begun.ok) throw new Error(begun.reason);
+    await submitted.completeSubmit(begun.id);
+    expect(await alarmOf(submitted)).toBeNull();
   });
 });

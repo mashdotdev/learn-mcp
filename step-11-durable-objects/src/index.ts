@@ -263,7 +263,7 @@ function draftReply(draft: Draft | null) {
           ? ["A submit was started and its outcome isn't known. Call submit_draft again to find out: it never records the order twice."]
           : []),
       ].join("\n")
-    : "The user has no draft order.";
+    : "The user has no draft order. (A draft left unchanged for 24 hours is cleared.)";
   return { content: [{ type: "text" as const, text }], structuredContent: shown };
 }
 
@@ -927,7 +927,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Add to the draft order",
       description:
-        `Add product lines to the user's draft order, set its customer, or both. Use when the user builds an order bit by bit over several messages, e.g. 'start an order for Blue Bay Deli', 'add 5 olive oil', 'and 2 saffron'. The draft is saved between messages and chats, and nothing is recorded as an order until submit_draft. A product already in the draft has the new quantity added to it, so calling twice adds twice. To lower a quantity or remove a line, call clear_draft and add the right lines again. An order can have up to ${ORDER_LIMITS.maxLines} lines. Product names and the customer are checked when the draft is submitted. If the user has already given the whole order at once, use create_order; if they want a form, use open_order_form. Returns the whole draft.`,
+        `Add product lines to the user's draft order, set its customer, or both. Use when the user builds an order bit by bit over several messages, e.g. 'start an order for Blue Bay Deli', 'add 5 olive oil', 'and 2 saffron'. The draft is saved between messages and chats until it has been left unchanged for 24 hours, and nothing is recorded as an order until submit_draft. A product already in the draft has the new quantity added to it, so calling twice adds twice. To lower a quantity or remove a line, call clear_draft and add the right lines again. An order can have up to ${ORDER_LIMITS.maxLines} lines. Product names and the customer are checked when the draft is submitted. If the user has already given the whole order at once, use create_order; if they want a form, use open_order_form. Returns the whole draft.`,
       inputSchema: z.object({
         customer_email: customerEmailInput
           .optional()
