@@ -52,7 +52,7 @@ import {
   resultRow,
   salesSummaryOutput,
 } from "./tool-shapes";
-import { type Draft, userState } from "./user-state";
+import { type Draft, userState, WRITE_LIMIT } from "./user-state";
 import { ORDER_FORM_URI, ORDERS_TABLE_URI, registerWidgets, SALES_CHART_URI } from "./widgets";
 
 // Read-only tools only read, and only from the caller's own company.
@@ -134,6 +134,27 @@ function safely<Args extends unknown[], Result extends object>(
       );
     }
   };
+}
+
+// Wraps the handler of every tool that writes (step 11): first the user's rate
+// limit, exact because it is counted in their own Durable Object, then the tool.
+// A refused call does nothing. If the object can't be reached, safely() turns
+// that into its usual error, so a write never runs uncounted.
+function safelyWrite<Args extends unknown[], Result extends object>(
+  tool: string,
+  ctx: TenantContext,
+  handler: (...args: Args) => Promise<Result>,
+) {
+  return safely(tool, ctx, async (...args: Args): Promise<Result | ReturnType<typeof toolError>> => {
+    const limit = await userState(ctx).takeWrite();
+    if (!limit.ok) {
+      const at = new Date(Date.now() + limit.retryAfterSeconds * 1000).toISOString().slice(11, 19);
+      return toolError(
+        `Rate limit reached: this user has made ${WRITE_LIMIT} changes in the last minute, the most allowed. ${tool} did nothing. Don't retry yet, because every tool that makes changes is refused until then: try again in ${limit.retryAfterSeconds} second(s), at ${at} UTC. If you can't wait, tell the user what is done, what isn't, and when to ask again. Tools that only read still work.`,
+      );
+    }
+    return handler(...args);
+  });
 }
 
 // --- Orders: what create_order and the draft tools share ----------------------
@@ -409,7 +430,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safely("update_company_settings", ctx, async (change) => {
+    safelyWrite("update_company_settings", ctx, async (change) => {
       if (ctx.role !== "admin") return forbiddenForMembers("change company settings");
       if (change.currency === undefined && change.fiscal_year_start_month === undefined && change.sales_threshold === undefined) {
         return toolError("Nothing to change: pass at least one of currency, fiscal_year_start_month and sales_threshold.");
@@ -446,7 +467,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safely("update_company_playbook", ctx, async (change) => {
+    safelyWrite("update_company_playbook", ctx, async (change) => {
       if (ctx.role !== "admin") return forbiddenForMembers("change the company playbook");
       if (
         change.monthly_revenue_target === undefined &&
@@ -505,7 +526,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safely("invite_member", ctx, async ({ email, role }) => {
+    safelyWrite("invite_member", ctx, async ({ email, role }) => {
       if (ctx.role !== "admin") return forbiddenForMembers("invite people");
       const result = await inviteMember(getAuth(), ctx, email, role);
       if (!result.ok) {
@@ -557,7 +578,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safely("remove_member", ctx, async ({ email }) => {
+    safelyWrite("remove_member", ctx, async ({ email }) => {
       if (ctx.role !== "admin") return forbiddenForMembers("remove people");
       const result = await removeMember(getAuth(), ctx, email);
       if (!result.ok) {
@@ -889,7 +910,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safely("create_order", ctx, async ({ customer_email, order_date, items }) => {
+    safelyWrite("create_order", ctx, async ({ customer_email, order_date, items }) => {
       const date = checkOrderDate(order_date);
       if (!date.ok) return toolError(date.reason);
       const result = await recordOrder(ctx, { customerEmail: customer_email.toLowerCase(), orderDate: date.date, items });
@@ -923,7 +944,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safely("add_to_draft", ctx, async ({ customer_email, items }) => {
+    safelyWrite("add_to_draft", ctx, async ({ customer_email, items }) => {
       if (!customer_email && !items) return toolError("Give items, customer_email or both: there was nothing to add.");
       const added = await userState(ctx).addToDraft(items ?? [], customer_email?.toLowerCase());
       return added.ok ? draftReply(added.draft) : toolError(added.reason);
@@ -960,7 +981,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safely("clear_draft", ctx, async () => {
+    safelyWrite("clear_draft", ctx, async () => {
       const cleared = await userState(ctx).clearDraft();
       const text = !cleared
         ? "There was no draft order to clear."
@@ -989,7 +1010,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safely("submit_draft", ctx, async ({ order_date }) => {
+    safelyWrite("submit_draft", ctx, async ({ order_date }) => {
       const date = checkOrderDate(order_date);
       if (!date.ok) return toolError(date.reason);
       const state = userState(ctx);
@@ -1293,7 +1314,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safely("add_policy_document", ctx, async ({ document, title, text }) => {
+    safelyWrite("add_policy_document", ctx, async ({ document, title, text }) => {
       if (ctx.role !== "admin") return forbiddenForMembers("add or replace policy documents");
       let passages;
       try {

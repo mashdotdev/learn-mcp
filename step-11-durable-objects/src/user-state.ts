@@ -1,7 +1,7 @@
 // UserState: one Durable Object per signed-in user, per company (step 11).
 //
 // It holds small state that must be exact from one call to the next: the order
-// the user is drafting (and, next, how many writes they made this minute).
+// the user is drafting, and how many writes they made in the last minute.
 // Finished orders are business records and stay in Neon.
 //
 // This is application state, not an MCP session: /mcp stays stateless, and the
@@ -39,9 +39,38 @@ export type BeginSubmitResult =
   | { ok: true; id: string; customerEmail: string; items: DraftItem[] }
   | { ok: false; reason: string };
 
+export type WriteResult = { ok: true } | { ok: false; retryAfterSeconds: number };
+
 const DRAFT_KEY = "draft";
+const WRITES_KEY = "writes";
+
+// At most this many write-tool calls per user (in one company) in any 60
+// seconds.
+export const WRITE_LIMIT = 20;
+const WINDOW_MS = 60_000;
+
+// The rate limit's rule, kept apart from storage so tests can pick the time.
+// `times` are the calls allowed so far. It is a sliding window, not a count
+// per clock minute, which would let 20 calls at 10:00:59 and 20 more at
+// 10:01:00 through. A refused call isn't recorded, so retrying too soon never
+// makes the wait longer.
+export function checkWrites(times: number[], now: number): { result: WriteResult; times: number[] } {
+  const recent = times.filter((t) => t > now - WINDOW_MS);
+  if (recent.length < WRITE_LIMIT) return { result: { ok: true }, times: [...recent, now] };
+  // A place opens when the oldest of these calls is a minute old.
+  return { result: { ok: false, retryAfterSeconds: Math.ceil((recent[0]! + WINDOW_MS - now) / 1000) }, times: recent };
+}
 
 export class UserState extends DurableObject<Env> {
+  // Counts one write-tool call, or refuses it. Reading, checking and saving
+  // happen with no await between them, so the user's other calls can't get in
+  // half-way: of 25 calls at the same moment, exactly 20 pass.
+  async takeWrite(): Promise<WriteResult> {
+    const { result, times } = checkWrites(this.ctx.storage.kv.get<number[]>(WRITES_KEY) ?? [], Date.now());
+    if (result.ok) this.ctx.storage.kv.put(WRITES_KEY, times);
+    return result;
+  }
+
   async getDraft(): Promise<Draft | null> {
     return this.ctx.storage.kv.get<Draft>(DRAFT_KEY) ?? null;
   }
