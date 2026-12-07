@@ -28,10 +28,16 @@ export interface Draft {
   items: DraftItem[];
   // Milliseconds since 1970.
   updatedAt: number;
+  // True from beginSubmit until the order is known to be saved or refused. The
+  // draft can't be edited meanwhile, so a retry always submits the same lines.
+  submitting: boolean;
 }
 
 // A refusal is an answer the tool can pass on, not an exception.
 export type AddResult = { ok: true; draft: Draft } | { ok: false; reason: string };
+export type BeginSubmitResult =
+  | { ok: true; id: string; customerEmail: string; items: DraftItem[] }
+  | { ok: false; reason: string };
 
 const DRAFT_KEY = "draft";
 
@@ -49,7 +55,15 @@ export class UserState extends DurableObject<Env> {
       customerEmail: null,
       items: [],
       updatedAt: 0,
+      submitting: false,
     };
+    if (draft.submitting) {
+      return {
+        ok: false,
+        reason:
+          "This draft is already being submitted, so it can't be changed. Call submit_draft again to find out whether the order was recorded: that never records it twice.",
+      };
+    }
     for (const { product, quantity } of items) {
       const line = draft.items.find((i) => i.product.toLowerCase() === product.toLowerCase());
       if (line) line.quantity += quantity;
@@ -71,9 +85,54 @@ export class UserState extends DurableObject<Env> {
     return { ok: true, draft };
   }
 
-  // True if there was a draft to clear.
-  async clearDraft(): Promise<boolean> {
-    return this.ctx.storage.kv.delete(DRAFT_KEY);
+  // Returns the draft that was cleared, or null if there was none.
+  async clearDraft(): Promise<Draft | null> {
+    const draft = this.ctx.storage.kv.get<Draft>(DRAFT_KEY) ?? null;
+    this.ctx.storage.kv.delete(DRAFT_KEY);
+    return draft;
+  }
+
+  // --- Submitting, in three moves ---------------------------------------------
+  // The tool calls beginSubmit, saves the order in Neon, then calls
+  // completeSubmit (saved) or cancelSubmit (refused, certainly not saved). If it
+  // can't tell, it calls neither: the draft stays locked under the same ID, and
+  // the next submit_draft finds any order already saved under that ID.
+
+  // Checks the draft is complete, locks it and returns what to save.
+  async beginSubmit(): Promise<BeginSubmitResult> {
+    const draft = this.ctx.storage.kv.get<Draft>(DRAFT_KEY);
+    if (!draft || draft.items.length === 0) {
+      return {
+        ok: false,
+        reason:
+          "There are no lines in the draft to submit. If it was just submitted, the order is already recorded: check list_orders. Otherwise add lines with add_to_draft.",
+      };
+    }
+    const { id, customerEmail, items } = draft;
+    if (!customerEmail) {
+      return {
+        ok: false,
+        reason: "The draft has no customer yet. Ask the user which customer it is for, then call add_to_draft with customer_email.",
+      };
+    }
+    draft.submitting = true;
+    draft.updatedAt = Date.now();
+    this.ctx.storage.kv.put(DRAFT_KEY, draft);
+    return { ok: true, id, customerEmail, items };
+  }
+
+  // The order was refused: let the user fix the draft. It gets a new ID, so a
+  // slower submit of the old version can't clear the corrected one.
+  async cancelSubmit(id: string): Promise<void> {
+    const draft = this.ctx.storage.kv.get<Draft>(DRAFT_KEY);
+    if (draft?.id !== id) return;
+    this.ctx.storage.kv.put(DRAFT_KEY, { ...draft, id: crypto.randomUUID(), submitting: false, updatedAt: Date.now() });
+  }
+
+  // The order is saved: clear the draft, unless it is already a newer one.
+  async completeSubmit(id: string): Promise<void> {
+    const draft = this.ctx.storage.kv.get<Draft>(DRAFT_KEY);
+    if (draft?.id === id) this.ctx.storage.kv.delete(DRAFT_KEY);
   }
 }
 

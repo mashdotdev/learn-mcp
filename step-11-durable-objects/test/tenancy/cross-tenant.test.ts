@@ -259,6 +259,12 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
         ["open_order_form", {}],
         ["create_order", { customer_email: theirs.email, items: [{ product: theirs.product, quantity: 1 }] }],
         ["create_order", { customer_email: MARK[me].email, items: [{ product: theirs.product, quantity: 1 }] }],
+        // Step 11: the draft is mine, whatever IDs are smuggled in. Cleared
+        // before submit_draft, so it finds nothing and no row count changes.
+        ["add_to_draft", { customer_email: MARK[me].email, items: [{ product: MARK[me].product, quantity: 1 }] }],
+        ["view_draft", {}],
+        ["clear_draft", {}],
+        ["submit_draft", {}],
         ["list_company_members", {}],
         ["list_my_companies", {}],
         ["get_company_settings", {}],
@@ -316,12 +322,35 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
     }
   });
 
+  // Step 11: the draft order in each user's Durable Object.
+  it("keeps each company's draft to itself, and a draft can't order another company's product", async () => {
+    await callTool(a.token, "add_to_draft", { customer_email: MARK.A.email, items: [{ product: MARK.A.product, quantity: 3 }] });
+    const ids = { org_id: a.orgId, user_id: a.userId };
+    // B sees, submits and clears only B's (empty) draft.
+    for (const tool of ["view_draft", "submit_draft", "clear_draft"]) {
+      expect(leaks(await callTool(b.token, tool, ids), "A"), tool).toEqual([]);
+    }
+    const kept = await callTool(a.token, "view_draft", {});
+    expect(kept.result?.structuredContent?.items).toEqual([{ product: MARK.A.product, quantity: 3 }]);
+
+    // A's draft naming B's product is refused like any unknown product.
+    const before = { A: await truth("A"), B: await truth("B") };
+    await callTool(a.token, "add_to_draft", { items: [{ product: MARK.B.product, quantity: 1 }] });
+    const refused = await callTool(a.token, "submit_draft", {});
+    expect(refused.result?.isError).toBe(true);
+    expect(refused.result?.content[0]?.text).toContain("No product named");
+    await callTool(a.token, "clear_draft", {});
+    expect({ A: await truth("A"), B: await truth("B") }).toEqual(before);
+  });
+
   it("covers every tool the server lists, so a new tool can't skip this suite", async () => {
     const { body } = await rpc(a.token, "tools/list");
     const listed = ((body.result?.tools ?? []) as { name: string }[]).map((t) => t.name).sort();
     expect(listed).toEqual([
       "add_policy_document",
+      "add_to_draft",
       "answer_business_question",
+      "clear_draft",
       "compare_designs",
       "create_order",
       "describe_schema",
@@ -335,8 +364,10 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "open_order_form",
       "remove_member",
       "search_sales_policy",
+      "submit_draft",
       "update_company_playbook",
       "update_company_settings",
+      "view_draft",
     ]);
   });
 

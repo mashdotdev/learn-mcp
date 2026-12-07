@@ -14,7 +14,7 @@ import { LIMITS, PassageError, splitIntoPassages } from "./passages";
 import { replacePolicyDocument } from "./policy-documents";
 import { listCompanyMembers } from "./members";
 import { renderPage } from "./pages";
-import { createOrder, decodeCursor, listOrders } from "./orders";
+import { type CreatedOrder, createOrder, type CreateOrderResult, decodeCursor, listOrders, type NewOrderInput } from "./orders";
 import {
   answerQuestion,
   companyHasOrders,
@@ -52,6 +52,7 @@ import {
   resultRow,
   salesSummaryOutput,
 } from "./tool-shapes";
+import { type Draft, userState } from "./user-state";
 import { ORDER_FORM_URI, ORDERS_TABLE_URI, registerWidgets, SALES_CHART_URI } from "./widgets";
 
 // Read-only tools only read, and only from the caller's own company.
@@ -133,6 +134,116 @@ function safely<Args extends unknown[], Result extends object>(
       );
     }
   };
+}
+
+// --- Orders: what create_order and the draft tools share ----------------------
+const customerEmailInput = z
+  .email({ error: "customer_email must be an email address like orders@example.com." })
+  .max(254, { error: "customer_email can be at most 254 characters." })
+  .describe("The email of an existing customer of the user's company.");
+
+const orderDateInput = z.iso
+  .date({ error: "order_date must be a date like '2026-11-30'." })
+  .optional()
+  .describe("The order date, YYYY-MM-DD, not in the future. Omit for today (UTC).");
+
+const orderItemsInput = z
+  .array(
+    z.object({
+      product: z
+        .string()
+        .trim()
+        .min(1, { error: "Each item needs a product name." })
+        .max(100, { error: "A product name can be at most 100 characters." })
+        .describe("The product's exact name (case doesn't matter)."),
+      quantity: z
+        .number({ error: `quantity must be a number from 1 to ${ORDER_LIMITS.maxQuantity}.` })
+        .int({ error: `quantity must be a whole number from 1 to ${ORDER_LIMITS.maxQuantity}.` })
+        .min(1, { error: "quantity must be at least 1." })
+        .max(ORDER_LIMITS.maxQuantity, { error: `quantity can be at most ${ORDER_LIMITS.maxQuantity}.` })
+        .describe(`How many units, 1 to ${ORDER_LIMITS.maxQuantity}.`),
+    }),
+  )
+  .min(1, { error: "items needs at least one line." })
+  .max(ORDER_LIMITS.maxLines, { error: `items can have at most ${ORDER_LIMITS.maxLines} lines.` })
+  .refine((items) => new Set(items.map((i) => i.product.toLowerCase())).size === items.length, {
+    error: "Each product may appear only once in items. Add the quantities together into one line.",
+  })
+  .describe("The order lines, each product at most once.");
+
+// The date to record, or why it can't be used.
+function checkOrderDate(order_date: string | undefined): { ok: true; date: string } | { ok: false; reason: string } {
+  const today = new Date().toISOString().slice(0, 10);
+  const date = order_date ?? today;
+  if (date > today) {
+    return { ok: false, reason: `order_date (${date}) is in the future. Use today (${today}) or an earlier date.` };
+  }
+  if (date < "2000-01-01") {
+    return { ok: false, reason: `order_date (${date}) is before 2000. Check the date with the user.` };
+  }
+  return { ok: true, date };
+}
+
+// Saves one order. { ok: false } means it was refused and nothing was saved. If
+// this throws, nobody knows: the connection may have dropped after the save.
+async function recordOrder(ctx: TenantContext, input: NewOrderInput): Promise<CreateOrderResult> {
+  try {
+    // One transaction for the lookups, the order and all its lines.
+    return await forTenant(ctx, (db) => createOrder(db, ctx.orgId, input));
+  } catch (err) {
+    // A rule in the database refused the write (a check, a unique key or
+    // a foreign key: Postgres codes 23xxx). Name the rule, never the row
+    // values in the error's detail. The whole order was rolled back.
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === "string" && code.startsWith("23")) {
+      const rule = (err as { constraint?: string }).constraint ?? "a data rule";
+      return {
+        ok: false,
+        reason: `The database refused this order (${rule}), so nothing was saved. Check the customer, products, quantities and date with the user and try again.`,
+      };
+    }
+    throw err;
+  }
+}
+
+// A saved order as a tool result. `opening` is its first words.
+function orderReply(o: CreatedOrder, opening = "Created order", note?: string) {
+  const lines = o.lines.map(
+    (l) => `- ${l.line_no}. ${l.product}: ${l.quantity} x ${l.unit_price.toFixed(2)} = ${l.amount.toFixed(2)}`,
+  );
+  const text = [
+    `${opening} ${o.order_no} for ${o.customer} (${o.city}) on ${o.order_date}:`,
+    ...lines,
+    `Total: ${o.total.toFixed(2)}`,
+    ...(note ? [note] : []),
+  ].join("\n");
+  return { content: [{ type: "text" as const, text }], structuredContent: o };
+}
+
+// What the model sees of a draft. Its ID stays on the server.
+const draftOutput = z.object({
+  customer_email: z.string().nullable(),
+  items: z.array(z.object({ product: z.string(), quantity: z.number() })),
+  // True while a submit's outcome isn't known yet: submit_draft settles it.
+  being_submitted: z.boolean(),
+});
+
+function draftReply(draft: Draft | null) {
+  const shown: z.infer<typeof draftOutput> = {
+    customer_email: draft?.customerEmail ?? null,
+    items: draft?.items ?? [],
+    being_submitted: draft?.submitting ?? false,
+  };
+  const text = draft
+    ? [
+        `Draft order (not recorded yet) for ${shown.customer_email ?? "no customer yet"}:`,
+        ...(shown.items.length > 0 ? shown.items.map((i, n) => `- ${n + 1}. ${i.product}: ${i.quantity}`) : ["- no lines yet"]),
+        ...(shown.being_submitted
+          ? ["A submit was started and its outcome isn't known. Call submit_draft again to find out: it never records the order twice."]
+          : []),
+      ].join("\n")
+    : "The user has no draft order.";
+  return { content: [{ type: "text" as const, text }], structuredContent: shown };
 }
 
 // Builds a fresh MCP server for one request. The handler below calls this on
@@ -760,39 +871,11 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Create an order",
       description:
-        `Record a new sales order for an existing customer of the user's company: the customer's email, the order date (defaults to today) and 1 to ${ORDER_LIMITS.maxLines} lines of product name and quantity. Each line's price is the product's current list price, set by the server; prices can't be chosen. Returns the new order number, lines and total. ${IN_COMPANY_CURRENCY} Only call this when the user has clearly asked to record an order, and confirm the customer, products and quantities with them first: each call creates a new order, so calling twice records it twice. It can't create customers or products, or change or delete orders. If the user wants to enter an order but hasn't given every detail, or would rather fill it in themselves, use open_order_form instead.`,
+        `Record a new sales order for an existing customer of the user's company: the customer's email, the order date (defaults to today) and 1 to ${ORDER_LIMITS.maxLines} lines of product name and quantity. Each line's price is the product's current list price, set by the server; prices can't be chosen. Returns the new order number, lines and total. ${IN_COMPANY_CURRENCY} Only call this when the user has clearly asked to record an order, and confirm the customer, products and quantities with them first: each call creates a new order, so calling twice records it twice. It can't create customers or products, or change or delete orders. If the user wants to enter an order but hasn't given every detail, or would rather fill it in themselves, use open_order_form instead. If they are building it up over several messages, use add_to_draft.`,
       inputSchema: z.object({
-        customer_email: z
-          .email({ error: "customer_email must be an email address like orders@example.com." })
-          .max(254, { error: "customer_email can be at most 254 characters." })
-          .describe("The email of an existing customer of the user's company."),
-        order_date: z.iso
-          .date({ error: "order_date must be a date like '2026-11-30'." })
-          .optional()
-          .describe("The order date, YYYY-MM-DD, not in the future. Omit for today (UTC)."),
-        items: z
-          .array(
-            z.object({
-              product: z
-                .string()
-                .trim()
-                .min(1, { error: "Each item needs a product name." })
-                .max(100, { error: "A product name can be at most 100 characters." })
-                .describe("The product's exact name (case doesn't matter)."),
-              quantity: z
-                .number({ error: `quantity must be a number from 1 to ${ORDER_LIMITS.maxQuantity}.` })
-                .int({ error: `quantity must be a whole number from 1 to ${ORDER_LIMITS.maxQuantity}.` })
-                .min(1, { error: "quantity must be at least 1." })
-                .max(ORDER_LIMITS.maxQuantity, { error: `quantity can be at most ${ORDER_LIMITS.maxQuantity}.` })
-                .describe(`How many units, 1 to ${ORDER_LIMITS.maxQuantity}.`),
-            }),
-          )
-          .min(1, { error: "items needs at least one line." })
-          .max(ORDER_LIMITS.maxLines, { error: `items can have at most ${ORDER_LIMITS.maxLines} lines.` })
-          .refine((items) => new Set(items.map((i) => i.product.toLowerCase())).size === items.length, {
-            error: "Each product may appear only once in items. Add the quantities together into one line.",
-          })
-          .describe("The order lines, each product at most once."),
+        customer_email: customerEmailInput,
+        order_date: orderDateInput,
+        items: orderItemsInput,
       }),
       outputSchema: createOrderOutput,
       annotations: {
@@ -807,51 +890,141 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       },
     },
     safely("create_order", ctx, async ({ customer_email, order_date, items }) => {
-      const today = new Date().toISOString().slice(0, 10);
-      const orderDate = order_date ?? today;
-      if (orderDate > today) {
-        return toolError(`order_date (${orderDate}) is in the future. Use today (${today}) or an earlier date.`);
-      }
-      if (orderDate < "2000-01-01") {
-        return toolError(`order_date (${orderDate}) is before 2000. Check the date with the user.`);
-      }
-      let result;
-      try {
-        // One transaction for the lookups, the order and all its lines.
-        result = await forTenant(ctx, (db) =>
-          createOrder(db, ctx.orgId, { customerEmail: customer_email.toLowerCase(), orderDate, items }),
+      const date = checkOrderDate(order_date);
+      if (!date.ok) return toolError(date.reason);
+      const result = await recordOrder(ctx, { customerEmail: customer_email.toLowerCase(), orderDate: date.date, items });
+      return result.ok ? orderReply(result.order) : toolError(result.reason);
+    }),
+  );
+
+  // --- The draft order (step 11) ------------------------------------------------
+  // An order built over several messages. It lives in the caller's own
+  // UserState Durable Object (src/user-state.ts) until submit_draft records it
+  // in Neon. Product names and the customer are checked then, not before.
+  server.registerTool(
+    "add_to_draft",
+    {
+      title: "Add to the draft order",
+      description:
+        `Add product lines to the user's draft order, set its customer, or both. Use when the user builds an order bit by bit over several messages, e.g. 'start an order for Blue Bay Deli', 'add 5 olive oil', 'and 2 saffron'. The draft is saved between messages and chats, and nothing is recorded as an order until submit_draft. A product already in the draft has the new quantity added to it, so calling twice adds twice. To lower a quantity or remove a line, call clear_draft and add the right lines again. An order can have up to ${ORDER_LIMITS.maxLines} lines. Product names and the customer are checked when the draft is submitted. If the user has already given the whole order at once, use create_order; if they want a form, use open_order_form. Returns the whole draft.`,
+      inputSchema: z.object({
+        customer_email: customerEmailInput
+          .optional()
+          .describe("The email of an existing customer of the user's company. Replaces the draft's customer. Omit to keep it."),
+        items: orderItemsInput.optional().describe("The lines to add, each product at most once. Omit to only set the customer."),
+      }),
+      outputSchema: draftOutput,
+      annotations: {
+        readOnlyHint: false,
+        // It changes only an unrecorded draft, and removes no line.
+        destructiveHint: false,
+        // Calling it twice adds the quantities twice.
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    safely("add_to_draft", ctx, async ({ customer_email, items }) => {
+      if (!customer_email && !items) return toolError("Give items, customer_email or both: there was nothing to add.");
+      const added = await userState(ctx).addToDraft(items ?? [], customer_email?.toLowerCase());
+      return added.ok ? draftReply(added.draft) : toolError(added.reason);
+    }),
+  );
+
+  server.registerTool(
+    "view_draft",
+    {
+      title: "View the draft order",
+      description:
+        "Show the user's draft order: its customer, products and quantities. Use for 'what's in my draft?' or 'read my order back', and before submit_draft. It has no prices: those are set when it is submitted. A draft isn't an order yet: for recorded orders use list_orders.",
+      inputSchema: z.object({}),
+      outputSchema: draftOutput,
+      annotations: { ...READ_ONLY, idempotentHint: true },
+    },
+    safely("view_draft", ctx, async () => draftReply(await userState(ctx).getDraft())),
+  );
+
+  server.registerTool(
+    "clear_draft",
+    {
+      title: "Clear the draft order",
+      description:
+        "Throw away the user's whole draft order. It can't be undone, so only call this when the user asks to discard it or start over, or has agreed to rebuild it to correct a line: confirm with them first. It never changes a recorded order. submit_draft clears the draft by itself, so don't call this after it.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({ cleared: z.boolean() }),
+      annotations: {
+        readOnlyHint: false,
+        // The draft is gone for good.
+        destructiveHint: true,
+        // A second call finds nothing left to clear.
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    safely("clear_draft", ctx, async () => {
+      const cleared = await userState(ctx).clearDraft();
+      const text = !cleared
+        ? "There was no draft order to clear."
+        : cleared.submitting
+          ? "Cleared the draft. A submit had been started, so its order may already be recorded: check list_orders before entering it again."
+          : "Cleared the draft order.";
+      return { content: [{ type: "text" as const, text }], structuredContent: { cleared: cleared !== null } };
+    }),
+  );
+
+  server.registerTool(
+    "submit_draft",
+    {
+      title: "Submit the draft order",
+      description:
+        `Record the user's draft order as a real sales order, then clear the draft. Only call this when the user has clearly asked to submit, place or record it: show them the draft with view_draft and confirm the customer, products and quantities first. Each line's price is the product's current list price, set by the server. Returns the order number, lines and total. ${IN_COMPANY_CURRENCY} If the customer or a product isn't found, nothing is recorded and the draft is kept, to be corrected. If it fails for a temporary reason, call it again: the same draft is never recorded twice. Don't also call create_order for the same order.`,
+      inputSchema: z.object({ order_date: orderDateInput }),
+      outputSchema: createOrderOutput,
+      annotations: {
+        // It writes a real order, so hosts should ask before running it.
+        readOnlyHint: false,
+        // It adds an order; the draft it clears lives on as that order.
+        destructiveHint: false,
+        // Retrying one draft is safe, but a new draft makes a new order.
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    safely("submit_draft", ctx, async ({ order_date }) => {
+      const date = checkOrderDate(order_date);
+      if (!date.ok) return toolError(date.reason);
+      const state = userState(ctx);
+      const draft = await state.beginSubmit();
+      if (!draft.ok) return toolError(draft.reason);
+      // If this throws, the order may or may not be saved. The draft stays
+      // locked under its ID, so submitting again can't record it twice.
+      const result = await recordOrder(ctx, {
+        customerEmail: draft.customerEmail,
+        orderDate: date.date,
+        items: draft.items,
+        draftId: draft.id,
+      });
+      if (!result.ok) {
+        await state.cancelSubmit(draft.id);
+        return toolError(
+          `${result.reason} The draft is kept: correct the customer with add_to_draft, or a line with clear_draft and add_to_draft, then submit again.`,
         );
-      } catch (err) {
-        // A rule in the database refused the write (a check, a unique key or
-        // a foreign key: Postgres codes 23xxx). Name the rule, never the row
-        // values in the error's detail. The whole order was rolled back.
-        const code = (err as { code?: unknown }).code;
-        if (typeof code === "string" && code.startsWith("23")) {
-          const rule = (err as { constraint?: string }).constraint ?? "a data rule";
-          return toolError(
-            `The database refused this order (${rule}), so nothing was saved. Check the customer, products, quantities and date with the user and try again.`,
-          );
-        }
-        throw err;
       }
-      if (!result.ok) return toolError(result.reason);
-      const o = result.order;
-      const lines = o.lines.map(
-        (l) => `- ${l.line_no}. ${l.product}: ${l.quantity} x ${l.unit_price.toFixed(2)} = ${l.amount.toFixed(2)}`,
+      // Saved: only now clear the draft. If that fails, the order still
+      // stands, so say so rather than report a failure.
+      let note: string | undefined;
+      try {
+        await state.completeSubmit(draft.id);
+      } catch {
+        console.error(
+          JSON.stringify({ event: "draft_not_cleared", orgId: ctx.orgId, userId: ctx.userId, requestId: ctx.requestId }),
+        );
+        note = "The order is recorded, but its draft couldn't be cleared. Call clear_draft before starting another order.";
+      }
+      return orderReply(
+        result.order,
+        result.alreadyRecorded ? "This draft was already recorded, so no second order was made. It is order" : "Created order",
+        note,
       );
-      return {
-        content: [
-          {
-            type: "text",
-            text: [
-              `Created order ${o.order_no} for ${o.customer} (${o.city}) on ${o.order_date}:`,
-              ...lines,
-              `Total: ${o.total.toFixed(2)}`,
-            ].join("\n"),
-          },
-        ],
-        structuredContent: o,
-      };
     }),
   );
 

@@ -168,6 +168,9 @@ export interface NewOrderInput {
   customerEmail: string;
   orderDate: string;
   items: { product: string; quantity: number }[];
+  // The draft this order comes from (submit_draft). One draft makes at most
+  // one order: a second call with the same ID returns the first one's order.
+  draftId?: string;
 }
 
 export interface CreatedOrder {
@@ -182,10 +185,55 @@ export interface CreatedOrder {
 // Either the order, or a reason the model can act on. Validation failures are
 // answers, not exceptions, so nothing is written and the transaction ends
 // cleanly.
-export type CreateOrderResult = { ok: true; order: CreatedOrder } | { ok: false; reason: string };
+// alreadyRecorded: this draft's order was saved by an earlier call.
+export type CreateOrderResult =
+  | { ok: true; order: CreatedOrder; alreadyRecorded: boolean }
+  | { ok: false; reason: string };
+
+// One order-creating transaction at a time per company, until this one ends (a
+// transaction-level lock, which Hyperdrive supports).
+async function lockOrderNumbers(db: Db, orgId: string): Promise<void> {
+  await db.query("SELECT pg_advisory_xact_lock(hashtext('order_no:' || $1::text))", [orgId]);
+}
+
+const totalOf = (lines: CreatedOrder["lines"]) => Math.round(lines.reduce((sum, l) => sum + l.amount * 100, 0)) / 100;
+
+// The order already saved from a draft, if there is one.
+async function orderFromDraft(db: Db, orgId: string, draftId: string): Promise<CreatedOrder | undefined> {
+  const { rows } = await db.query<{ order_id: number; order_no: string; order_date: string; customer: string; city: string }>(
+    `SELECT o.order_id, o.order_no, o.order_date::text AS order_date, c.name AS customer, c.city
+     FROM orders o
+     JOIN customers c ON c.org_id = o.org_id AND c.customer_id = o.customer_id
+     WHERE o.org_id = $1 AND o.draft_id = $2`,
+    [orgId, draftId],
+  );
+  const found = rows[0];
+  if (!found) return undefined;
+  const { order_id, ...order } = found;
+  const lines = await db.query<CreatedOrder["lines"][number]>(
+    `SELECT i.line_no::int AS line_no, p.name AS product, i.quantity,
+            i.unit_price::float8 AS unit_price,
+            round(i.quantity * i.unit_price, 2)::float8 AS amount
+     FROM order_items i
+     JOIN products p ON p.org_id = i.org_id AND p.product_id = i.product_id
+     WHERE i.org_id = $1 AND i.order_id = $2
+     ORDER BY i.line_no`,
+    [orgId, order_id],
+  );
+  return { ...order, lines: lines.rows, total: totalOf(lines.rows) };
+}
 
 // Must run inside one transaction for the caller's company (forTenant in db.ts).
 export async function createOrder(db: Db, orgId: string, input: NewOrderInput): Promise<CreateOrderResult> {
+  if (input.draftId) {
+    // Before anything else, and under the lock: a first attempt still running
+    // is waited for, so two submits at once can't both find nothing. And a
+    // product renamed since then can't turn a saved order into a refusal.
+    await lockOrderNumbers(db, orgId);
+    const saved = await orderFromDraft(db, orgId, input.draftId);
+    if (saved) return { ok: true, order: saved, alreadyRecorded: true };
+  }
+
   const customer = await db.query<{ customer_id: number; name: string; city: string }>(
     "SELECT customer_id, name, city FROM customers WHERE org_id = $1 AND email = $2",
     [orgId, input.customerEmail],
@@ -216,9 +264,8 @@ export async function createOrder(db: Db, orgId: string, input: NewOrderInput): 
 
   // The next order number, SO-<n>, per company. Two orders created at the same
   // moment would compute the same number, so take a lock for this company's
-  // numbering first; it is held until this transaction ends (a
-  // transaction-level lock, which Hyperdrive supports).
-  await db.query("SELECT pg_advisory_xact_lock(hashtext('order_no:' || $1::text))", [orgId]);
+  // numbering first. (Taking a lock we already hold is harmless.)
+  await lockOrderNumbers(db, orgId);
   const next = await db.query<{ n: number }>(
     `SELECT coalesce(max(substring(order_no FROM '^SO-([0-9]+)$')::int), 10000) + 1 AS n
      FROM orders WHERE org_id = $1`,
@@ -227,9 +274,9 @@ export async function createOrder(db: Db, orgId: string, input: NewOrderInput): 
   const orderNo = `SO-${next.rows[0]!.n}`;
 
   const order = await db.query<{ order_id: number }>(
-    `INSERT INTO orders (org_id, order_no, customer_id, order_date)
-     VALUES ($1, $2, $3, $4) RETURNING order_id`,
-    [orgId, orderNo, buyer.customer_id, input.orderDate],
+    `INSERT INTO orders (org_id, order_no, customer_id, order_date, draft_id)
+     VALUES ($1, $2, $3, $4, $5) RETURNING order_id`,
+    [orgId, orderNo, buyer.customer_id, input.orderDate, input.draftId ?? null],
   );
   const orderId = order.rows[0]!.order_id;
 
@@ -258,16 +305,16 @@ export async function createOrder(db: Db, orgId: string, input: NewOrderInput): 
     throw new Error("Not every order line was inserted.");
   }
 
-  const total = Math.round(lines.rows.reduce((sum, l) => sum + l.amount * 100, 0)) / 100;
   return {
     ok: true,
+    alreadyRecorded: false,
     order: {
       order_no: orderNo,
       order_date: input.orderDate,
       customer: buyer.name,
       city: buyer.city,
       lines: lines.rows,
-      total,
+      total: totalOf(lines.rows),
     },
   };
 }
