@@ -1240,6 +1240,9 @@ const getMcpGate = () =>
     { resource: MCP_RESOURCE },
   ));
 
+// The Durable Object class (step 11). Cloudflare finds it by this export.
+export { UserState } from "./user-state";
+
 // Wrapped in an object with fetch(): exporting the handler directly would make
 // Wrangler treat it as a WorkerEntrypoint class.
 export default {

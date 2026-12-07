@@ -56,6 +56,16 @@
       "id": "1e216c41a2a84688abd2c92a83c6e4c6",
     },
   ],
+  "durable_objects": {
+    "bindings": [
+      // Step 11: one UserState object per user per company (src/user-state.ts),
+      // named org:<orgId>:user:<userId>. It runs in this same Worker.
+      { "name": "USER_STATE", "class_name": "UserState" },
+    ],
+  },
+  // Tells Cloudflare about new Durable Object classes, with SQLite storage (the
+  // only kind on the Free plan). Never edit a deployed entry: add a new tag.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["UserState"] }],
   "hyperdrive": [
     {
       // The Worker's way into the shared Neon database. Hyperdrive
