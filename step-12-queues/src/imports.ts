@@ -1,7 +1,8 @@
 // Bulk order imports (step 12): the producer's half.
 //
 // bulk_import_orders records the import in Neon, puts its rows on the queue, 50
-// to a message, and answers. The queue's consumer saves the orders later.
+// to a message, and answers. The queue's consumer (src/import-consumer.ts) saves
+// the orders later.
 import { env } from "cloudflare:workers";
 import type { CsvRow } from "./csv";
 import { forTenant } from "./db";

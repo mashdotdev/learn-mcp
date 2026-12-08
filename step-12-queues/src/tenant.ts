@@ -14,7 +14,7 @@
 // Everything below the gate (tools, database, keys, logs, later background
 // work) gets the company from this context and nowhere else.
 import type { AuthInfo } from "@modelcontextprotocol/server";
-import { getTenantMembership } from "./members";
+import { getTenantMembership, getTenantRow } from "./members";
 
 // How a company's data is kept apart (see TENANCY.md). "shared" companies use
 // the shared tables under row-level security; "enterprise" companies get
@@ -64,18 +64,33 @@ export async function resolveTenant(
   // A company with no tenants row, or a row that doesn't make sense, is
   // refused: never routed to the shared database by default. (D1's checks
   // already allow only valid rows; this is the second guard.)
-  const tier = row.tier;
-  const dbBinding = row.dbBinding;
+  const route = checkRoute(row);
+  if (!route) return { ok: false, reason: "not_set_up" };
+  const ctx: TenantContext = Object.freeze({ orgId, userId, role: row.role, ...route, requestId });
+  return { ok: true, ctx };
+}
+
+function checkRoute({ tier, dbBinding }: { tier: string | null; dbBinding: string | null }): Pick<TenantContext, "tier" | "dbBinding"> | null {
   if (
     (tier !== "shared" && tier !== "enterprise") ||
     !dbBinding ||
     !DB_BINDING.test(dbBinding) ||
     (tier === "shared") !== (dbBinding === "HYPERDRIVE")
   ) {
-    return { ok: false, reason: "not_set_up" };
+    return null;
   }
-  const ctx: TenantContext = Object.freeze({ orgId, userId, role: row.role, tier, dbBinding, requestId });
-  return { ok: true, ctx };
+  return { tier, dbBinding };
+}
+
+// The company a queue message names, as forTenant needs it (step 12). Unlike
+// resolveTenant, it asks nothing about the user: work started by someone who
+// has since left must still reach their company's database, to be marked
+// refused there. So it gives no right to do anything: the caller checks the
+// user's membership and role itself, right before writing.
+export async function tenantForJob(authDb: D1Database, orgId: string): Promise<Pick<TenantContext, "orgId" | "dbBinding"> | null> {
+  const row = await getTenantRow(authDb, orgId);
+  const route = row && checkRoute(row);
+  return route ? { orgId, dbBinding: route.dbBinding } : null;
 }
 
 // Hands the context to the MCP server: the gate puts it in authInfo.extra,

@@ -196,6 +196,19 @@ async function lockOrderNumbers(db: Db, orgId: string): Promise<void> {
   await db.query("SELECT pg_advisory_xact_lock(hashtext('order_no:' || $1::text))", [orgId]);
 }
 
+// The next order number, the n in SO-<n>, per company. Two orders created at
+// the same moment would compute the same number, so take a lock for this
+// company's numbering first. (Taking a lock we already hold is harmless.)
+export async function nextOrderNumber(db: Db, orgId: string): Promise<number> {
+  await lockOrderNumbers(db, orgId);
+  const next = await db.query<{ n: number }>(
+    `SELECT coalesce(max(substring(order_no FROM '^SO-([0-9]+)$')::int), 10000) + 1 AS n
+     FROM orders WHERE org_id = $1`,
+    [orgId],
+  );
+  return next.rows[0]!.n;
+}
+
 const totalOf = (lines: CreatedOrder["lines"]) => Math.round(lines.reduce((sum, l) => sum + l.amount * 100, 0)) / 100;
 
 // The order already saved from a draft, if there is one.
@@ -262,16 +275,7 @@ export async function createOrder(db: Db, orgId: string, input: NewOrderInput): 
     };
   }
 
-  // The next order number, SO-<n>, per company. Two orders created at the same
-  // moment would compute the same number, so take a lock for this company's
-  // numbering first. (Taking a lock we already hold is harmless.)
-  await lockOrderNumbers(db, orgId);
-  const next = await db.query<{ n: number }>(
-    `SELECT coalesce(max(substring(order_no FROM '^SO-([0-9]+)$')::int), 10000) + 1 AS n
-     FROM orders WHERE org_id = $1`,
-    [orgId],
-  );
-  const orderNo = `SO-${next.rows[0]!.n}`;
+  const orderNo = `SO-${await nextOrderNumber(db, orgId)}`;
 
   const order = await db.query<{ order_id: number }>(
     `INSERT INTO orders (org_id, order_no, customer_id, order_date, draft_id)

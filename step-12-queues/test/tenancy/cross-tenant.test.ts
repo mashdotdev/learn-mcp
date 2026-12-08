@@ -16,6 +16,7 @@
 // The tests run in order and share the two companies. Needs both databases'
 // dev branches (DATABASE_URL and DATABASE_URL_ENT_RETAILER in .dev.vars);
 // skipped without them.
+import { createExecutionContext, createMessageBatch, getQueueResult } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAuth } from "../../src/auth";
@@ -24,6 +25,7 @@ import { COMPARISONS } from "../../src/compare";
 import { forTenant } from "../../src/db";
 import { copyDemoData } from "../../src/demo-data";
 import { TEST_EMBEDDING_MODEL, testEmbed } from "../../src/embeddings";
+import worker from "../../src/index";
 import { encodeCursor } from "../../src/orders";
 import { QUESTIONS, SUMMARY_GROUPS } from "../../src/questions";
 import { POLICY_SEARCH_SQL } from "../../src/retrieval";
@@ -348,6 +350,41 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       send.mockRestore();
     }
   });
+
+  // Step 12: queue messages that mix one company with another's import or user.
+  it("saves nothing from a queue message that names another company's import or user", async () => {
+    const send = vi.spyOn(env.ORDER_IMPORTS, "sendBatch").mockImplementation(async () => undefined as never);
+    const before = { A: await truth("A"), B: await truth("B") };
+    for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+      const row = { customer_email: MARK[me].email, order_date: "2026-02-02", product: MARK[me].product, quantity: "1", unit_price: "1" };
+      const csv = `${Object.keys(row).join(",")}\n${Object.values(row).join(",")}`;
+      const reply = await callTool(conn(me).token, "bulk_import_orders", { csv });
+      const importId = reply.result!.structuredContent!.import_id as string;
+      const mine = { orgId: conn(me).orgId, userId: conn(me).userId, requestId: "r" };
+      const theirs = { orgId: conn(other).orgId, userId: conn(other).userId, requestId: "r" };
+      const deliver = async (tenant: typeof mine) => {
+        const batch = createMessageBatch("learn-mcp-step-12-order-imports", [
+          { id: crypto.randomUUID(), timestamp: new Date(), attempts: 1, body: { v: 1, tenant, importId, rows: [{ row: 1, values: row }] } },
+        ]);
+        const ctx = createExecutionContext();
+        await worker.queue(batch);
+        expect((await getQueueResult(batch, ctx)).explicitAcks).toHaveLength(1);
+      };
+      await deliver(theirs); // the other company, my import
+      await deliver({ ...mine, orgId: theirs.orgId }); // me, in their company
+      await deliver({ ...mine, userId: theirs.userId }); // them, in my company
+      expect(await truth("A")).toEqual(before.A);
+      expect(await truth("B")).toEqual(before.B);
+      // Control: the honest message does save, in my company's database only.
+      await deliver(mine);
+      before[me] = { ...before[me], orders: before[me].orders! + 1, order_items: before[me].order_items! + 1 };
+      expect(await truth("A")).toEqual(before.A);
+      expect(await truth("B")).toEqual(before.B);
+    }
+    send.mockRestore();
+    truthA = before.A;
+    truthB = before.B;
+  }, 60_000);
 
   // Step 11: the draft order in each user's Durable Object.
   it("keeps each company's draft to itself, and a draft can't order another company's product", async () => {

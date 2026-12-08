@@ -82,6 +82,17 @@ export interface TenantMembership {
   dbBinding: string | null;
 }
 
+// Where a company's data lives, whoever is asking: for background work.
+export async function getTenantRow(
+  db: D1Database,
+  organizationId: string,
+): Promise<Pick<TenantMembership, "tier" | "dbBinding"> | null> {
+  return db
+    .prepare(`select "tier", "db_binding" as "dbBinding" from "tenants" where "org_id" = ?`)
+    .bind(organizationId)
+    .first<Pick<TenantMembership, "tier" | "dbBinding">>();
+}
+
 // The user's role in one company plus the company's tier and database, in
 // one query: what the /mcp gate needs on every request. null if the user
 // isn't a member.

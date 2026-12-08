@@ -11,6 +11,7 @@ import { CSV_COLUMNS, CSV_LIMITS, readOrdersCsv } from "./csv";
 import { forTenant } from "./db";
 import { embed } from "./embed";
 import { EmbeddingError } from "./embeddings";
+import { handleQueue } from "./import-consumer";
 import { type StartOutcome, startImport } from "./imports";
 import { LIMITS, PassageError, splitIntoPassages } from "./passages";
 import { replacePolicyDocument } from "./policy-documents";
@@ -1518,4 +1519,6 @@ export default {
     }
     return handler(request, env, ctx);
   },
+  // Step 12: Cloudflare calls this with messages from either import queue.
+  queue: (batch) => handleQueue(batch),
 } satisfies ExportedHandler<Env>;
