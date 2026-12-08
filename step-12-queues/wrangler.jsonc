@@ -66,6 +66,41 @@
   // Tells Cloudflare about new Durable Object classes, with SQLite storage (the
   // only kind on the Free plan). Never edit a deployed entry: add a new tag.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["UserState"] }],
+  // Step 12: bulk order imports. This Worker is both ends of the queue: a tool
+  // sends messages (producer) and the queue() handler saves their rows later
+  // (consumer). Create both queues before the first deploy:
+  //   npx wrangler queues create learn-mcp-step-12-order-imports
+  //   npx wrangler queues create learn-mcp-step-12-order-imports-dlq
+  // A queue has one consumer, so the step number in the names keeps a later
+  // step's copy of this config from taking this step's messages.
+  "queues": {
+    "producers": [
+      // env.ORDER_IMPORTS.sendBatch(...) puts messages on the queue.
+      { "binding": "ORDER_IMPORTS", "queue": "learn-mcp-step-12-order-imports" },
+    ],
+    "consumers": [
+      {
+        "queue": "learn-mcp-step-12-order-imports",
+        // Up to 5 messages per run of queue(). A message is 50 rows and one
+        // Neon transaction, so a run saves at most 250 rows.
+        "max_batch_size": 5,
+        // Or start after 2 seconds with whatever has arrived: the user is
+        // watching the import's status.
+        "max_batch_timeout": 2,
+        // 3 retries after the first try, so 4 tries in all.
+        "max_retries": 3,
+        // Wait this many seconds before a retry, so a sleeping or overloaded
+        // Neon has time to recover.
+        "retry_delay": 30,
+        // At most 2 runs at once, so a big import doesn't crowd out the
+        // database connections that tool calls need.
+        "max_concurrency": 2,
+        // After the last try the message moves here. Without this it would be
+        // deleted, and its rows lost.
+        "dead_letter_queue": "learn-mcp-step-12-order-imports-dlq",
+      },
+    ],
+  },
   // No Hyperdrive in this step: the Workers Free plan allows 10 configs, and
   // the live steps 6 to 11 use them all. The tenant router (src/db.ts) reaches
   // each Neon database through a Worker secret instead, HYPERDRIVE_URL (the

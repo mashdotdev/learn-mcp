@@ -123,6 +123,7 @@ describe("tool metadata", () => {
       "add_policy_document",
       "add_to_draft",
       "answer_business_question",
+      "bulk_import_orders",
       "clear_draft",
       "compare_designs",
       "create_order",
@@ -142,7 +143,7 @@ describe("tool metadata", () => {
       "update_company_settings",
       "view_draft",
     ]);
-    const WRITES = ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "add_to_draft", "clear_draft", "submit_draft"];
+    const WRITES = ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "add_to_draft", "clear_draft", "submit_draft", "bulk_import_orders"];
     for (const [name, tool] of tools) {
       if (WRITES.includes(name)) continue;
       expect(tool.annotations, name).toMatchObject({
@@ -191,6 +192,8 @@ describe("tool metadata", () => {
     expect(tools.get("add_to_draft")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     expect(tools.get("clear_draft")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false });
     expect(tools.get("submit_draft")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+    // Step 12: only adds orders, and the same file twice is one import.
+    expect(tools.get("bulk_import_orders")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     // Takes someone's access away.
     expect(tools.get("remove_member")?.annotations).toMatchObject({
       readOnlyHint: false,
@@ -216,13 +219,13 @@ describe("tool metadata", () => {
     const tools = new Map((await listTools()).map((t) => [t.name, t.description ?? ""]));
     // Results carry bare amounts, so each tool that returns money says where
     // the currency comes from.
-    for (const name of ["list_orders", "get_sales_summary", "answer_business_question", "create_order", "submit_draft", "open_order_form", "find_products"]) {
+    for (const name of ["list_orders", "get_sales_summary", "answer_business_question", "create_order", "submit_draft", "open_order_form", "find_products", "bulk_import_orders"]) {
       expect(tools.get(name), name).toMatch(/company's currency.*get_company_settings.*don't assume one/);
     }
     // Months with no orders are left out of the trend, not zero-filled.
     expect(tools.get("get_sales_summary")).toMatch(/a month with no orders has no row/);
     // Confirmation before writes that change data people rely on.
-    for (const name of ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "clear_draft", "submit_draft"]) {
+    for (const name of ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "clear_draft", "submit_draft", "bulk_import_orders"]) {
       expect(tools.get(name), name).toMatch(/[Cc]onfirm/);
     }
     for (const [name, description] of tools) {

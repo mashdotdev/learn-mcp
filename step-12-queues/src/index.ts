@@ -7,9 +7,11 @@ import { z } from "zod";
 import { type Auth, createAuth, ORG_CLAIM } from "./auth";
 import { inviteMember, listMyCompanies, removeMember } from "./company";
 import { COMPARISONS, compareDesigns, comparisonHelp } from "./compare";
+import { CSV_COLUMNS, CSV_LIMITS, readOrdersCsv } from "./csv";
 import { forTenant } from "./db";
 import { embed } from "./embed";
 import { EmbeddingError } from "./embeddings";
+import { type StartOutcome, startImport } from "./imports";
 import { LIMITS, PassageError, splitIntoPassages } from "./passages";
 import { replacePolicyDocument } from "./policy-documents";
 import { listCompanyMembers } from "./members";
@@ -1046,6 +1048,64 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         result.alreadyRecorded ? "This draft was already recorded, so no second order was made. It is order" : "Created order",
         note,
       );
+    }),
+  );
+
+  // --- Bulk import (step 12) ---------------------------------------------------
+  // The tool only records the import and queues its rows (src/imports.ts).
+  // The orders are saved in the background.
+  server.registerTool(
+    "bulk_import_orders",
+    {
+      title: "Import orders from a CSV",
+      description:
+        `Import many past sales orders into the user's company from CSV text. Only company admins may use it. The first line must be the header ${CSV_COLUMNS.join(",")}. Every other line becomes one order for one product: an existing customer's email, the date (YYYY-MM-DD), an existing product's exact name, a whole quantity, and the price charged per unit as a plain number. ${IN_COMPANY_CURRENCY} At most ${CSV_LIMITS.maxRows} rows and ${CSV_LIMITS.maxBytes / 1000} KB. Pass the user's rows exactly as given: never invent, correct or drop one. Confirm with the user before calling, because imported orders can't be undone here. It returns an import ID at once, while the orders are saved in the background: use get_import_status to see progress and which rows failed. Sending the same file again is safe and records nothing twice. To retry rows that failed, send a CSV of only those rows, corrected: a changed file is a new import, so rows that already succeeded would be recorded again. For a single new order, use create_order.`,
+      inputSchema: z.object({
+        csv: z
+          .string()
+          .min(1, { error: "csv is empty." })
+          .max(CSV_LIMITS.maxBytes, { error: `csv can be at most ${CSV_LIMITS.maxBytes} characters. Split it into smaller files.` })
+          .describe("The CSV text, header line first. Put values that contain a comma in double quotes."),
+      }),
+      outputSchema: z.object({
+        import_id: z.string(),
+        outcome: z.enum(["started", "resumed", "already_running", "already_finished"]),
+        total_rows: z.number(),
+      }),
+      annotations: {
+        // It writes, so hosts should ask before running it.
+        readOnlyHint: false,
+        // It only adds orders.
+        destructiveHint: false,
+        // The same file twice is one import.
+        idempotentHint: true,
+        // It only touches this server's own queue and database.
+        openWorldHint: false,
+      },
+    },
+    safelyWrite("bulk_import_orders", ctx, async ({ csv }) => {
+      if (ctx.role !== "admin") return forbiddenForMembers("import orders");
+      const file = readOrdersCsv(csv);
+      if (!file.ok) return toolError(`${file.reason} Nothing was imported.`);
+      const started = await startImport(ctx, file.rows);
+      if (!started.ok) {
+        return toolError(
+          started.reason === "colleague"
+            ? "Someone else in the user's company has already imported this exact file, so nothing was started. Importing it again would record every order twice."
+            : "The rows couldn't all be queued, so the import was stopped. Call bulk_import_orders again with exactly the same CSV to resume it: no order will be recorded twice.",
+        );
+      }
+      const total = file.rows.length;
+      const said: Record<StartOutcome, string> = {
+        started: `Import started: ${total} row(s) are being saved in the background. None is confirmed as saved yet.`,
+        resumed: "This file's import had stopped, so it was resumed. Rows already dealt with won't be repeated.",
+        already_running: "This exact file is already being imported, so nothing new was started.",
+        already_finished: "This exact file has already been imported, so nothing new was started.",
+      };
+      return {
+        content: [{ type: "text", text: `${said[started.outcome]} Import ID: ${started.importId}. Check it with get_import_status.` }],
+        structuredContent: { import_id: started.importId, outcome: started.outcome, total_rows: total },
+      };
     }),
   );
 

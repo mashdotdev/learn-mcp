@@ -17,7 +17,7 @@
 // dev branches (DATABASE_URL and DATABASE_URL_ENT_RETAILER in .dev.vars);
 // skipped without them.
 import { env, exports } from "cloudflare:workers";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAuth } from "../../src/auth";
 import { removeMember } from "../../src/company";
 import { COMPARISONS } from "../../src/compare";
@@ -206,7 +206,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       if (!c) continue;
       await withOwnerDb(async (db) => {
         // Passages go with their documents (ON DELETE CASCADE).
-        for (const t of ["policy_documents", "orders", "products", "customers", "categories", "company_settings", "company_playbook"]) {
+        for (const t of ["policy_documents", "orders", "products", "customers", "categories", "company_settings", "company_playbook", "imports"]) {
           await db.query(`DELETE FROM ${t} WHERE org_id = $1`, [c.orgId]);
         }
       }, ownerUrl(side));
@@ -322,6 +322,33 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
     }
   });
 
+  // Step 12: the same file, sent by each company with the other's ID smuggled
+  // in, is two imports, each recorded only in its own company's database.
+  it("records an import in the caller's own company only, and queues it under that company", async () => {
+    const send = vi.spyOn(env.ORDER_IMPORTS, "sendBatch").mockImplementation(async () => undefined as never);
+    try {
+      const csv = `customer_email,order_date,product,quantity,unit_price\n${MARK.A.email},2026-01-01,${MARK.A.product},1,1`;
+      const ids: string[] = [];
+      for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+        send.mockClear();
+        const reply = await callTool(conn(me).token, "bulk_import_orders", { csv, org_id: conn(other).orgId, user_id: conn(other).userId });
+        // "started", not "already imported": B can't tell that A sent it first.
+        expect(reply.result?.structuredContent?.outcome).toBe("started");
+        const id = reply.result!.structuredContent!.import_id as string;
+        ids.push(id);
+        const [message] = [...send.mock.calls[0]![0]];
+        expect(message!.body).toMatchObject({ tenant: { orgId: conn(me).orgId, userId: conn(me).userId }, importId: id });
+        const owners = (side: Side) =>
+          withOwnerDb(async (db) => (await db.query("SELECT org_id, started_by FROM imports WHERE import_id = $1", [id])).rows, ownerUrl(side));
+        expect(await owners(me)).toEqual([{ org_id: conn(me).orgId, started_by: conn(me).userId }]);
+        expect(await owners(other)).toEqual([]);
+      }
+      expect(ids[0]).not.toBe(ids[1]);
+    } finally {
+      send.mockRestore();
+    }
+  });
+
   // Step 11: the draft order in each user's Durable Object.
   it("keeps each company's draft to itself, and a draft can't order another company's product", async () => {
     await callTool(a.token, "add_to_draft", { customer_email: MARK.A.email, items: [{ product: MARK.A.product, quantity: 3 }] });
@@ -350,6 +377,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "add_policy_document",
       "add_to_draft",
       "answer_business_question",
+      "bulk_import_orders",
       "clear_draft",
       "compare_designs",
       "create_order",

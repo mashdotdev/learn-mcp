@@ -56,6 +56,7 @@ describe("the limit on write tools", () => {
     const writes: Record<string, Record<string, unknown>> = {
       add_policy_document: { document: "returns", title: "Returns", text: "# Returns\n\n1. Returns within 30 days.\n" },
       add_to_draft: { items: [ITEM] },
+      bulk_import_orders: { csv: "customer_email,order_date,product,quantity,unit_price\na@example.com,2026-01-01,Tea,1,1" },
       clear_draft: {},
       create_order: { customer_email: "a@example.com", items: [ITEM] },
       invite_member: { email: "b@example.com" },
