@@ -1,0 +1,22 @@
+{
+  // Type-checks the widgets: React code that runs in the host's iframe, so it
+  // has the browser's DOM types. The Worker's tsconfig deliberately doesn't,
+  // so server code can't reach for window or document by mistake.
+  // widgets/vite.config.ts runs in Node and is checked by scripts/tsconfig.json.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    // vite/client declares CSS imports (import "./theme.css").
+    "types": ["vite/client"],
+    "strict": true,
+    "noEmit": true,
+    "isolatedModules": true,
+    // Widgets import types (never code) from the server's src/*.ts files.
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true
+  },
+  "include": ["src"]
+}
