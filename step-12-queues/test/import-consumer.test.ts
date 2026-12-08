@@ -6,7 +6,7 @@ import { env } from "cloudflare:workers";
 import { afterAll, beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { copyDemoData } from "../src/demo-data";
 import { REASONS } from "../src/import-consumer";
-import type { ImportMessage } from "../src/imports";
+import { type ImportMessage, rowRanges } from "../src/imports";
 import worker from "../src/index";
 import { callTool } from "./mcp";
 import { type Connection, connectNewUser, removeMember, setRole } from "./oauth";
@@ -32,6 +32,15 @@ async function deliver(queue: string, bodies: unknown[], attempts = 1) {
     retried: result.retryMessages.map((m) => ({ message: Number(m.msgId), delay: retries[Number(m.msgId)]!.mock.calls[0]?.[0]?.delaySeconds })),
   };
 }
+
+describe("rowRanges", () => {
+  it("shortens runs of numbers, and stops after a while", () => {
+    expect(rowRanges([])).toBe("");
+    expect(rowRanges([7])).toBe("7");
+    expect(rowRanges([1, 2, 4, 5, 6, 9])).toBe("1-2, 4-6, 9");
+    expect(rowRanges([1, 3, 5, 6, 9], 2)).toBe("1, 3 and 3 more");
+  });
+});
 
 describe.skipIf(!env.DATABASE_URL)("the import consumer", () => {
   const orgs: string[] = [];
@@ -222,6 +231,67 @@ describe.skipIf(!env.DATABASE_URL)("the import consumer", () => {
     expect(rows.slice(50).map((r) => r.reason)).toEqual(Array(10).fill(REASONS.gaveUp));
     expect(await importOf(user)).toEqual({ status: "finished", reason: null });
     expect(await ordersOf(user)).toBe(orders + 50);
+  });
+
+  // --- get_import_status ----------------------------------------------------------
+  const status = async (c: Connection, args: Record<string, unknown> = {}) => (await callTool(c.token, "get_import_status", args)).result!;
+
+  it("reports progress, then the finished import with its failures grouped by reason", async () => {
+    const rows = Array.from({ length: 60 }, (_, i) => good(i + 1));
+    for (const i of [2, 3, 4, 8]) rows[i] = "nobody@example.com,2025-03-04,Saffron 1g,1,1";
+    rows[55] = "secret-cell-text,2025-03-04,Saffron 1g,1,1";
+    const { user, messages } = await started("Stella Status", csvOf(...rows));
+    const base = { import_id: messages[0]!.importId, total_rows: 60, stopped_because: null, overdue: false };
+    const waiting = { ...base, status: "running", finished: false, imported_rows: 0, failed_rows: 0, waiting_rows: 60, failures: [] };
+    expect((await status(user)).structuredContent).toEqual(waiting);
+
+    await deliver(QUEUE, [messages[0]]);
+    const customers = { reason: REASONS.noCustomer, count: 4, rows: "3-5, 9" };
+    expect((await status(user)).structuredContent).toEqual({ ...waiting, imported_rows: 46, failed_rows: 4, waiting_rows: 10, failures: [customers] });
+
+    await deliver(QUEUE, [messages[1]]);
+    const done = await status(user, { import_id: base.import_id });
+    expect(done.structuredContent).toEqual({
+      ...base, status: "finished", finished: true, imported_rows: 55, failed_rows: 5, waiting_rows: 0,
+      failures: [customers, { reason: REASONS.email, count: 1, rows: "56" }],
+    });
+    expect(done.content[0]!.text).toMatch(/has finished\.\n55 of 60 row\(s\) imported, 5 failed, 0 waiting\.\n- 4 failed: .* \(row 3-5, 9\)/);
+    // Nothing from the file itself reaches the model.
+    expect(JSON.stringify(done)).not.toContain("secret-cell-text");
+  });
+
+  it("stays small when a whole 500-row import fails", async () => {
+    const bad = ["x", "nobody@example.com,2025-03-04,Saffron 1g,1,1", "orders@bluebaydeli.com,2025-03-04,Moon Dust,1,1"];
+    const { user, messages } = await started("Biggy Bad", csvOf(...Array.from({ length: 500 }, (_, i) => bad[i % 3]!)));
+    await deliver(QUEUE, messages);
+    const reply = await status(user);
+    expect(reply.structuredContent).toMatchObject({ finished: true, failed_rows: 500 });
+    expect(reply.content[0]!.text).toContain("and 147 more");
+    expect(JSON.stringify(reply).length).toBeLessThan(3000);
+  }, 120_000); // ten messages, each several round trips to Neon from a laptop
+
+  it("says why an import was stopped, and when one has stalled", async () => {
+    const { user } = await started("Wyn Why", csvOf(good()));
+    const change = (set: string) => withOwnerDb((db) => db.query(`UPDATE imports SET ${set} WHERE org_id = $1`, [user.orgId]));
+    await change("queued_at = now() - interval '16 minutes'");
+    const stalled = await status(user);
+    expect(stalled.structuredContent).toMatchObject({ status: "running", overdue: true });
+    expect(stalled.content[0]!.text).toContain("has stalled");
+    await change("status = 'refused', reason = 'A test reason.'");
+    const refused = await status(user);
+    expect(refused.structuredContent).toMatchObject({ status: "refused", finished: false, overdue: false, stopped_because: "A test reason." });
+    expect(refused.content[0]!.text).toContain("Reason: A test reason.");
+  });
+
+  it("shows only the user's own imports, even inside one company", async () => {
+    const { user, messages } = await started("Own Only", csvOf(good()));
+    const import_id = messages[0]!.importId;
+    await withOwnerDb((db) => db.query("UPDATE imports SET started_by = 'a-colleague' WHERE org_id = $1", [user.orgId]));
+    const theirs = await status(user, { import_id });
+    expect(theirs.isError).toBe(true);
+    expect(theirs).toEqual(await status(user, { import_id: crypto.randomUUID() }));
+    const none = await status(user);
+    expect(none.content[0]!.text).toContain("hasn't imported any orders yet");
   });
 
   it("refuses a queue it doesn't know, rather than lose its messages", async () => {

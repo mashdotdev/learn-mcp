@@ -346,6 +346,16 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
         expect(await owners(other)).toEqual([]);
       }
       expect(ids[0]).not.toBe(ids[1]);
+      // Each sees its own import. The other's ID, though real, gets the same
+      // answer as one that doesn't exist.
+      const answer = async (side: Side, import_id: string) =>
+        (await callTool(conn(side).token, "get_import_status", { import_id, org_id: a.orgId, user_id: a.userId })).result!;
+      for (const [me, mine, theirs] of [["A", ids[0]!, ids[1]!], ["B", ids[1]!, ids[0]!]] as const) {
+        expect((await answer(me, mine)).structuredContent?.import_id).toBe(mine);
+        const refused = await answer(me, theirs);
+        expect(refused.isError).toBe(true);
+        expect(refused).toEqual(await answer(me, crypto.randomUUID()));
+      }
     } finally {
       send.mockRestore();
     }
@@ -421,6 +431,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "describe_schema",
       "find_products",
       "get_company_settings",
+      "get_import_status",
       "get_sales_summary",
       "invite_member",
       "list_company_members",

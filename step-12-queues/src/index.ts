@@ -12,7 +12,7 @@ import { forTenant } from "./db";
 import { embed } from "./embed";
 import { EmbeddingError } from "./embeddings";
 import { handleQueue } from "./import-consumer";
-import { type StartOutcome, startImport } from "./imports";
+import { getImportStatus, type ImportStatus, type StartOutcome, startImport } from "./imports";
 import { LIMITS, PassageError, splitIntoPassages } from "./passages";
 import { replacePolicyDocument } from "./policy-documents";
 import { listCompanyMembers } from "./members";
@@ -242,6 +242,27 @@ function orderReply(o: CreatedOrder, opening = "Created order", note?: string) {
     ...(note ? [note] : []),
   ].join("\n");
   return { content: [{ type: "text" as const, text }], structuredContent: o };
+}
+
+// An import's status in words, with what to do next.
+function importText(s: ImportStatus): string {
+  const state = {
+    running: s.overdue
+      ? "has stalled. Sending exactly the same CSV to bulk_import_orders resumes it, and no order is recorded twice"
+      : "is still running. Wait a few seconds before checking again",
+    finished: "has finished",
+    // "Stopped" rows were never tried, so they are neither saved nor failed.
+    refused: "was stopped, and the waiting rows won't be imported. If the user may import orders again, sending exactly the same CSV resumes it",
+    failed: "was stopped before every row was queued. Sending exactly the same CSV to bulk_import_orders resumes it, and no order is recorded twice",
+  }[s.status];
+  return [
+    `Import ${s.import_id} ${state}.${s.stopped_because ? ` Reason: ${s.stopped_because}` : ""}`,
+    `${s.imported_rows} of ${s.total_rows} row(s) imported, ${s.failed_rows} failed, ${s.waiting_rows} waiting.`,
+    ...s.failures.map((f) => `- ${f.count} failed: ${f.reason} (row ${f.rows})`),
+    ...(s.finished && s.failed_rows > 0
+      ? ["To retry, correct the failed rows and import a CSV of only those: the others are already saved."]
+      : []),
+  ].join("\n");
 }
 
 // What the model sees of a draft. Its ID stays on the server.
@@ -1107,6 +1128,45 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         content: [{ type: "text", text: `${said[started.outcome]} Import ID: ${started.importId}. Check it with get_import_status.` }],
         structuredContent: { import_id: started.importId, outcome: started.outcome, total_rows: total },
       };
+    }),
+  );
+
+  server.registerTool(
+    "get_import_status",
+    {
+      title: "Check an order import",
+      description:
+        "Check how one of the user's own bulk order imports (bulk_import_orders) is going: whether it has finished, how many rows became orders, how many failed and are still waiting, and why rows failed, with their row numbers. Row 1 is the first row after the CSV's header. Use when the user asks about an import, or after starting one. Omit import_id for their latest. It can't show imports started by anyone else. It reads only; to import, use bulk_import_orders.",
+      inputSchema: z.object({
+        import_id: z
+          .uuid({ error: "import_id must be an import ID from bulk_import_orders. Omit it for the user's latest import." })
+          .optional()
+          .describe("The import ID that bulk_import_orders returned. Omit for the user's latest import."),
+      }),
+      outputSchema: z.object({
+        import_id: z.string(),
+        status: z.enum(["running", "finished", "refused", "failed"]),
+        finished: z.boolean(),
+        total_rows: z.number(),
+        imported_rows: z.number(),
+        failed_rows: z.number(),
+        waiting_rows: z.number(),
+        failures: z.array(z.object({ reason: z.string(), count: z.number(), rows: z.string() })),
+        stopped_because: z.string().nullable(),
+        overdue: z.boolean(),
+      }),
+      annotations: READ_ONLY,
+    },
+    safely("get_import_status", ctx, async ({ import_id }) => {
+      const found = await getImportStatus(ctx, import_id);
+      if (!found) {
+        return toolError(
+          import_id
+            ? "The user has no import with this ID. Omit import_id to check their latest one."
+            : "The user hasn't imported any orders yet. bulk_import_orders starts an import.",
+        );
+      }
+      return { content: [{ type: "text", text: importText(found) }], structuredContent: { ...found } };
     }),
   );
 
