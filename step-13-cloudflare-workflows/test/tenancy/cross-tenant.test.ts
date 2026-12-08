@@ -208,7 +208,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       if (!c) continue;
       await withOwnerDb(async (db) => {
         // Passages go with their documents (ON DELETE CASCADE).
-        for (const t of ["policy_documents", "orders", "products", "customers", "categories", "company_settings", "company_playbook", "imports"]) {
+        for (const t of ["policy_documents", "orders", "products", "customers", "categories", "company_settings", "company_playbook", "imports", "reports"]) {
           await db.query(`DELETE FROM ${t} WHERE org_id = $1`, [c.orgId]);
         }
       }, ownerUrl(side));
@@ -361,6 +361,49 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
     }
   });
 
+  // Step 13: both companies build a real report, A in the shared database and B
+  // in its own, each with the other's IDs smuggled in.
+  it("builds each company's report from its own sales only, and hides it from the other", async () => {
+    const ids = {} as Record<Side, string>;
+    for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+      const smuggled = { org_id: conn(other).orgId, user_id: conn(other).userId };
+      const create = vi.spyOn(env.SALES_REPORTS, "create");
+      const reply = await callTool(conn(me).token, "start_sales_report", smuggled);
+      expect(create.mock.calls[0]![0]).toMatchObject({ params: { tenant: { orgId: conn(me).orgId, userId: conn(me).userId } } });
+      create.mockRestore();
+      const id = (ids[me] = reply.result!.structuredContent!.run_id as string);
+      await vi.waitFor(
+        async () => {
+          const status = await callTool(conn(me).token, "get_report_status", { run_id: id, ...smuggled });
+          expect(status.result?.structuredContent?.status).toBe("awaiting_approval");
+          expect(leaks(status, other)).toEqual([]);
+        },
+        { timeout: 60_000, interval: 1_000 },
+      );
+      // The whole saved report, not only its summary, and only in my database.
+      const saved = (side: Side) =>
+        withOwnerDb(async (db) => (await db.query("SELECT org_id, started_by, content FROM reports WHERE report_id = $1", [id])).rows, ownerUrl(side));
+      const rows = await saved(me);
+      expect(rows).toMatchObject([{ org_id: conn(me).orgId, started_by: conn(me).userId }]);
+      expect(rows[0].content.orders).toBeGreaterThan(0);
+      for (const theirs of [MARK[other].customer, MARK[other].product]) {
+        expect(JSON.stringify(rows[0].content)).not.toContain(theirs);
+      }
+      expect(await saved(other)).toEqual([]);
+    }
+    // The other's run ID, though real, gets the same answer as one that doesn't
+    // exist, even from an admin, and the Workflow is never asked about it.
+    const get = vi.spyOn(env.SALES_REPORTS, "get");
+    for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+      const answer = async (run_id: string) => (await callTool(conn(me).token, "get_report_status", { run_id })).result!;
+      const refused = await answer(ids[other]);
+      expect(refused.isError).toBe(true);
+      expect(refused).toEqual(await answer(crypto.randomUUID()));
+    }
+    expect(get).not.toHaveBeenCalled();
+    get.mockRestore();
+  }, 180_000);
+
   // Step 12: queue messages that mix one company with another's import or user.
   it("saves nothing from a queue message that names another company's import or user", async () => {
     const send = vi.spyOn(env.ORDER_IMPORTS, "sendBatch").mockImplementation(async () => undefined as never);
@@ -432,6 +475,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "find_products",
       "get_company_settings",
       "get_import_status",
+      "get_report_status",
       "get_sales_summary",
       "invite_member",
       "list_company_members",
@@ -440,6 +484,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "open_order_form",
       "remove_member",
       "search_sales_policy",
+      "start_sales_report",
       "submit_draft",
       "update_company_playbook",
       "update_company_settings",

@@ -1,0 +1,228 @@
+// Sales reports (step 13): starting one, and reporting how it is going. The
+// Workflow (src/report-workflow.ts) builds it in the background.
+//
+// A run ID comes from the user, so it proves nothing. Every function finds the
+// run in the caller's own company's reports table first, and only then asks the
+// Workflow about it. Another company's run looks like one that doesn't exist.
+import { env } from "cloudflare:workers";
+import { forTenant } from "./db";
+import { REPORT_REASONS, type ReportContent } from "./report-workflow";
+import { type TenantContext, tenantEnvelope } from "./tenant";
+
+const TOP_SHOWN = 5;
+
+export const REPORT_STATUSES = ["queued", "running", "awaiting_approval", "published", "refused", "expired", "failed"] as const;
+type Status = (typeof REPORT_STATUSES)[number];
+
+export interface Period {
+  start: string;
+  end: string;
+}
+
+export type StartReportResult =
+  | { ok: true; runId: string; outcome: "started" | "already_running" | "awaiting_approval" }
+  | { ok: false };
+
+export interface ReportStatus {
+  run_id: string;
+  period: { from: string; to: string };
+  status: Status;
+  started_by_you: boolean;
+  // What the Workflow is doing now. Null once nothing more will happen.
+  current_step: string | null;
+  // Why it was refused, expired or failed.
+  error: string | null;
+  // Once the report has been saved.
+  summary: {
+    orders: number;
+    revenue: number;
+    best_month: { month: string; revenue: number } | null;
+    top_products: { product: string; revenue: number }[];
+    top_customers: { customer: string; revenue: number }[];
+  } | null;
+}
+
+// The 12 full months up to `lastMonth` ("2026-11"), or up to the latest month
+// that is over. Null if lastMonth isn't over yet.
+export function reportPeriod(lastMonth?: string, now = new Date()): Period | null {
+  const latest = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+  const last = lastMonth ?? latest;
+  if (last > latest) return null;
+  const [year, month] = last.split("-").map(Number) as [number, number];
+  const day = (d: Date) => d.toISOString().slice(0, 10);
+  // Month numbers count from 0 here, and day 0 is the last day of the month before.
+  return { start: day(new Date(Date.UTC(year, month - 12, 1))), end: day(new Date(Date.UTC(year, month, 0))) };
+}
+
+// What Cloudflare says about a run. "unknown" covers Cloudflare not answering:
+// never a reason to call a run dead.
+async function runState(runId: string): Promise<"alive" | "dead" | "missing" | "unknown"> {
+  try {
+    const { status } = await (await env.SALES_REPORTS.get(runId)).status();
+    if (status === "unknown") return "unknown";
+    return status === "errored" || status === "terminated" ? "dead" : "alive";
+  } catch (err) {
+    return /not[_ ]found/i.test((err as Error).message) ? "missing" : "unknown";
+  }
+}
+
+// Records the report, or finds this user's unfinished one for the same period.
+async function recordReport(ctx: TenantContext, period: Period): Promise<{ runId: string; status: Status; added: boolean }> {
+  return forTenant(ctx, async (db) => {
+    const added = await db.query<{ report_id: string }>(
+      `INSERT INTO reports (org_id, report_id, started_by, period_start, period_end)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (org_id, started_by, period_start) WHERE status IN ('queued', 'running', 'awaiting_approval') DO NOTHING
+       RETURNING report_id`,
+      [ctx.orgId, crypto.randomUUID(), ctx.userId, period.start, period.end],
+    );
+    if (added.rows[0]) return { runId: added.rows[0].report_id, status: "queued", added: true };
+    const found = await db.query<{ report_id: string; status: Status }>(
+      `SELECT report_id, status FROM reports
+       WHERE org_id = $1 AND started_by = $2 AND period_start = $3 AND status IN ('queued', 'running', 'awaiting_approval')`,
+      [ctx.orgId, ctx.userId, period.start],
+    );
+    // Only if it finished this instant. The user is told to try again.
+    if (!found.rows[0]) throw new Error("The unfinished report has just finished.");
+    return { runId: found.rows[0].report_id, status: found.rows[0].status, added: false };
+  });
+}
+
+const markFailed = (ctx: TenantContext, runId: string) =>
+  forTenant(ctx, (db) =>
+    db.query(
+      `UPDATE reports SET status = 'failed', reason = $4
+       WHERE org_id = $1 AND report_id = $2 AND started_by = $3 AND status IN ('queued', 'running')`,
+      [ctx.orgId, runId, ctx.userId, REPORT_REASONS.broke],
+    ),
+  );
+
+// Starts the Workflow on a recorded report. False if it couldn't be started.
+async function launch(ctx: TenantContext, runId: string): Promise<boolean> {
+  try {
+    // The report's ID is the run's ID, so Cloudflare refuses to start it twice.
+    await env.SALES_REPORTS.create({ id: runId, params: { tenant: tenantEnvelope(ctx), reportId: runId } });
+    return true;
+  } catch (err) {
+    // Already started, perhaps by a call at the same moment: that's fine.
+    const state = await runState(runId);
+    if (state === "alive") return true;
+    console.error(JSON.stringify({ event: "report_not_started", ...tenantEnvelope(ctx), runId, state, error: (err as Error).name }));
+    return false;
+  }
+}
+
+export async function startReport(ctx: TenantContext, period: Period): Promise<StartReportResult> {
+  // Committed before the Workflow starts, so it always finds its report.
+  let report = await recordReport(ctx, period);
+  if (report.status === "awaiting_approval") return { ok: true, runId: report.runId, outcome: "awaiting_approval" };
+  if (!report.added) {
+    const state = await runState(report.runId);
+    if (state === "alive" || state === "unknown") return { ok: true, runId: report.runId, outcome: "already_running" };
+    // Its run died before it could say so, and would block this period for good.
+    // (A queued one with no run never began: it is started below.)
+    if (state === "dead" || report.status === "running") {
+      await markFailed(ctx, report.runId);
+      report = await recordReport(ctx, period);
+    }
+  }
+  if (await launch(ctx, report.runId)) return { ok: true, runId: report.runId, outcome: "started" };
+  await markFailed(ctx, report.runId);
+  return { ok: false };
+}
+
+// The run asked for, or this user's latest. Null if there is none this user may
+// see: their own, any if they are an admin, and published ones.
+export async function getReportStatus(ctx: TenantContext, runId?: string): Promise<ReportStatus | null> {
+  const { rows } = await forTenant(
+    ctx,
+    (db) =>
+      db.query<{
+        report_id: string;
+        mine: boolean;
+        start: string;
+        end: string;
+        status: Status;
+        reason: string | null;
+        total_pages: number | null;
+        pages_read: number;
+        content: ReportContent | null;
+      }>(
+        `SELECT report_id, started_by = $2 AS mine, period_start::text AS start, period_end::text AS "end",
+                status, reason, total_pages, pages_read, content
+         FROM reports
+         WHERE org_id = $1
+           AND CASE WHEN $3::uuid IS NULL THEN started_by = $2
+                    ELSE report_id = $3::uuid AND (started_by = $2 OR $4::boolean OR status = 'published') END
+         ORDER BY created_at DESC LIMIT 1`,
+        [ctx.orgId, ctx.userId, runId ?? null, ctx.role === "admin"],
+      ),
+    { readOnly: true },
+  );
+  const r = rows[0];
+  if (!r) return null;
+
+  let { status, reason } = r;
+  if (status === "queued" || status === "running") {
+    // Did the run die before it could record why? Cloudflare's own error text
+    // is never shown: it is for developers.
+    const state = await runState(r.report_id);
+    if (state === "dead" || (state === "missing" && status === "running")) {
+      status = "failed";
+      reason = REPORT_REASONS.broke;
+    }
+  }
+  return {
+    run_id: r.report_id,
+    period: { from: r.start, to: r.end },
+    status,
+    started_by_you: r.mine,
+    current_step: currentStep(status, r.total_pages, r.pages_read),
+    error: reason,
+    summary: r.content && summarize(r.content),
+  };
+}
+
+function currentStep(status: Status, totalPages: number | null, pagesRead: number): string | null {
+  if (status === "queued") return "waiting to start";
+  if (status === "awaiting_approval") return "waiting for approval";
+  if (status !== "running") return null;
+  if (totalPages === null) return "preparing";
+  if (pagesRead < totalPages) return `reading orders, page ${pagesRead + 1} of ${totalPages}`;
+  return "computing totals and saving the report";
+}
+
+function summarize(content: ReportContent): NonNullable<ReportStatus["summary"]> {
+  // The earlier month wins a tie.
+  const best = content.months.reduce((a, b) => (b.revenue > a.revenue ? b : a));
+  return {
+    orders: content.orders,
+    revenue: content.revenue,
+    best_month: best.revenue > 0 ? { month: best.month, revenue: best.revenue } : null,
+    top_products: content.products.slice(0, TOP_SHOWN).map(({ product, revenue }) => ({ product, revenue })),
+    top_customers: content.customers.slice(0, TOP_SHOWN).map(({ customer, revenue }) => ({ customer, revenue })),
+  };
+}
+
+// A report's status in words, with what to do next.
+export function reportText(s: ReportStatus): string {
+  const state = {
+    queued:
+      "hasn't begun yet. Wait a few seconds before checking again. If it still hasn't begun after a minute, start_sales_report for the same period starts it properly, not twice",
+    running: `is being built (${s.current_step}). Wait a few seconds before checking again`,
+    awaiting_approval: "is ready, but not published: it is waiting for a company admin's approval",
+    published: "is published, so everyone in the company may see it",
+    refused: "was stopped and not published",
+    expired: "wasn't approved in time, so it was not published",
+    failed: "couldn't be built. start_sales_report can try again",
+  }[s.status];
+  const lines = [`Sales report ${s.run_id} (${s.period.from} to ${s.period.to}) ${state}.${s.error ? ` Reason: ${s.error}` : ""}`];
+  if (s.summary) {
+    const { orders, revenue, best_month, top_products, top_customers } = s.summary;
+    lines.push(`${orders} order(s), revenue ${revenue.toFixed(2)}.`);
+    if (best_month) lines.push(`Best month: ${best_month.month} (${best_month.revenue.toFixed(2)}).`);
+    if (top_products.length > 0) lines.push(`Top products: ${top_products.map((p) => `${p.product} (${p.revenue.toFixed(2)})`).join("; ")}.`);
+    if (top_customers.length > 0) lines.push(`Top customers: ${top_customers.map((c) => `${c.customer} (${c.revenue.toFixed(2)})`).join("; ")}.`);
+  }
+  return lines.join("\n");
+}

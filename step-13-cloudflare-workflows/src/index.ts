@@ -40,6 +40,7 @@ import {
   thresholdsFor,
   TOP_K,
 } from "./retrieval";
+import { getReportStatus, REPORT_STATUSES, reportPeriod, reportText, startReport } from "./reports";
 import { describeSchema, TABLES } from "./schema-info";
 import { getSettings, type Settings, updateSettings } from "./settings";
 import { registerSkills } from "./skills";
@@ -1167,6 +1168,102 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         );
       }
       return { content: [{ type: "text", text: importText(found) }], structuredContent: { ...found } };
+    }),
+  );
+
+  // --- Sales reports (step 13) ---------------------------------------------------
+  // start_sales_report only records the report and starts the Workflow that
+  // builds it (src/reports.ts, src/report-workflow.ts).
+  server.registerTool(
+    "start_sales_report",
+    {
+      title: "Start a yearly sales report",
+      description:
+        "Start building a formal sales report for the user's company, covering 12 full months: totals by month, product and customer. Use when the user asks for an annual, yearly or 12-month sales report. It returns a run ID at once, while the report is built in the background: check it with get_report_status. When built, it waits for a company admin's approval before the rest of the company can see it. If the user already has an unfinished report for the same period, that one is returned and no second one is started. For a quick answer or chart about any period, use get_sales_summary instead.",
+      inputSchema: z.object({
+        last_month: z
+          .string()
+          .regex(/^20[0-9]{2}-(0[1-9]|1[0-2])$/, { error: "last_month must be a month like '2026-11'." })
+          .optional()
+          .describe("The last of the 12 months, YYYY-MM. It must be over. Omit for the latest full month."),
+      }),
+      outputSchema: z.object({
+        run_id: z.string(),
+        outcome: z.enum(["started", "already_running", "awaiting_approval"]),
+        period: z.object({ from: z.string(), to: z.string() }),
+      }),
+      annotations: {
+        // It writes a report, so hosts should ask before running it.
+        readOnlyHint: false,
+        // It only adds one.
+        destructiveHint: false,
+        // Once a report is finished, calling again makes another.
+        idempotentHint: false,
+        // It only touches this server's own Workflow and database.
+        openWorldHint: false,
+      },
+    },
+    safelyWrite("start_sales_report", ctx, async ({ last_month }) => {
+      const period = reportPeriod(last_month);
+      if (!period) {
+        return toolError(`last_month (${last_month}) isn't over yet, so its figures aren't complete. Omit last_month for the latest full month. Nothing was started.`);
+      }
+      const started = await startReport(ctx, period);
+      if (!started.ok) {
+        return toolError("The report couldn't be started because of a temporary server problem. Try once more, and if it fails again, tell the user.");
+      }
+      const said = {
+        started: "Report started. It is being built in the background and isn't ready yet.",
+        already_running: "The user's report for this period is already being built, so nothing new was started.",
+        awaiting_approval: "The user's report for this period is already built and waiting for a company admin's approval, so nothing new was started.",
+      }[started.outcome];
+      return {
+        content: [{ type: "text", text: `${said} Period: ${period.start} to ${period.end}. Run ID: ${started.runId}. Check it with get_report_status.` }],
+        structuredContent: { run_id: started.runId, outcome: started.outcome, period: { from: period.start, to: period.end } },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "get_report_status",
+    {
+      title: "Check a sales report",
+      description: `Check how a sales report (start_sales_report) is going: its status, the step it is on, what went wrong if it stopped and, once it is built, a short summary (orders, revenue, best month, top 5 products and customers). ${IN_COMPANY_CURRENCY} Use when the user asks about a report, or after starting one. Omit run_id for the user's latest. Users can see their own reports and any the company has published; company admins can see all of the company's. It reads only: to start a report, use start_sales_report.`,
+      inputSchema: z.object({
+        run_id: z
+          .uuid({ error: "run_id must be a run ID from start_sales_report. Omit it for the user's latest report." })
+          .optional()
+          .describe("The run ID that start_sales_report returned. Omit for the user's latest report."),
+      }),
+      outputSchema: z.object({
+        run_id: z.string(),
+        period: z.object({ from: z.string(), to: z.string() }),
+        status: z.enum(REPORT_STATUSES),
+        started_by_you: z.boolean(),
+        current_step: z.string().nullable(),
+        error: z.string().nullable(),
+        summary: z
+          .object({
+            orders: z.number(),
+            revenue: z.number(),
+            best_month: z.object({ month: z.string(), revenue: z.number() }).nullable(),
+            top_products: z.array(z.object({ product: z.string(), revenue: z.number() })),
+            top_customers: z.array(z.object({ customer: z.string(), revenue: z.number() })),
+          })
+          .nullable(),
+      }),
+      annotations: READ_ONLY,
+    },
+    safely("get_report_status", ctx, async ({ run_id }) => {
+      const found = await getReportStatus(ctx, run_id);
+      if (!found) {
+        return toolError(
+          run_id
+            ? "There is no report with this ID that the user may see. Omit run_id to check their latest one."
+            : "The user hasn't started a sales report yet. start_sales_report starts one.",
+        );
+      }
+      return { content: [{ type: "text", text: reportText(found) }], structuredContent: { ...found } };
     }),
   );
 

@@ -131,6 +131,7 @@ describe("tool metadata", () => {
       "find_products",
       "get_company_settings",
       "get_import_status",
+      "get_report_status",
       "get_sales_summary",
       "invite_member",
       "list_company_members",
@@ -139,12 +140,13 @@ describe("tool metadata", () => {
       "open_order_form",
       "remove_member",
       "search_sales_policy",
+      "start_sales_report",
       "submit_draft",
       "update_company_playbook",
       "update_company_settings",
       "view_draft",
     ]);
-    const WRITES = ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "add_to_draft", "clear_draft", "submit_draft", "bulk_import_orders"];
+    const WRITES = ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "add_to_draft", "clear_draft", "submit_draft", "bulk_import_orders", "start_sales_report"];
     for (const [name, tool] of tools) {
       if (WRITES.includes(name)) continue;
       expect(tool.annotations, name).toMatchObject({
@@ -195,6 +197,8 @@ describe("tool metadata", () => {
     expect(tools.get("submit_draft")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     // Step 12: only adds orders, and the same file twice is one import.
     expect(tools.get("bulk_import_orders")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    // Step 13: only adds a report, and a later call can add another.
+    expect(tools.get("start_sales_report")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     // Takes someone's access away.
     expect(tools.get("remove_member")?.annotations).toMatchObject({
       readOnlyHint: false,
@@ -220,7 +224,7 @@ describe("tool metadata", () => {
     const tools = new Map((await listTools()).map((t) => [t.name, t.description ?? ""]));
     // Results carry bare amounts, so each tool that returns money says where
     // the currency comes from.
-    for (const name of ["list_orders", "get_sales_summary", "answer_business_question", "create_order", "submit_draft", "open_order_form", "find_products", "bulk_import_orders"]) {
+    for (const name of ["list_orders", "get_sales_summary", "answer_business_question", "create_order", "submit_draft", "open_order_form", "find_products", "bulk_import_orders", "get_report_status"]) {
       expect(tools.get(name), name).toMatch(/company's currency.*get_company_settings.*don't assume one/);
     }
     // Months with no orders are left out of the trend, not zero-filled.
