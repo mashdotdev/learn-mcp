@@ -1,0 +1,93 @@
+﻿{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-12",
+  "main": "src/index.ts",
+  // Set to the day this step was created. Node.js compatibility is on by
+  // default for dates from 2026-08-04, so no nodejs_compat flag is needed.
+  "compatibility_date": "2026-12-08",
+  // Bundling workaround. Better Auth loads some of its code with a dynamic
+  // import(), so esbuild initialises Zod lazily. The MCP SDK imports "zod/v4",
+  // a re-export file that esbuild flattens, losing the call that initialises
+  // Zod first, and the Worker crashes at startup ("ZodLazy is not a
+  // constructor"). In Zod 4, "zod" and "zod/v4" export the same API, so we
+  // point "zod/v4" at the ESM "zod" entry file, which esbuild initialises
+  // correctly. (Aliasing to the bare "zod" pulled in a second, CommonJS copy.)
+  "alias": {
+    "zod/v4": "./node_modules/zod/index.js",
+  },
+  // Step 9: the built widgets (widgets/dist/<name>.html) are imported as
+  // strings (src/widgets.ts) and served as ui:// resources, so they travel
+  // inside the Worker bundle. `npm run build:widgets` makes them first.
+  // Step 10: the skills' Markdown files (src/skills/**/*.md) travel the same
+  // way, imported as strings by src/skills.ts, so the server serves exactly
+  // the bytes in git and their digests match. The glob is "**/*.md", not
+  // "src/skills/**/*.md": wrangler deploy didn't match the narrower form
+  // (the tests' bundler did, so they passed while the deploy failed). Only
+  // imported files are bundled, so README.md and NOTES.md stay out.
+  "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.md"], "fallthrough": true }],
+  "vars": {
+    // The public base URL of this Worker. Better Auth uses it as the OAuth
+    // issuer, and /mcp under it is the resource that tokens are bound to.
+    // .dev.vars overrides it with http://localhost:8787 for local runs.
+    "BETTER_AUTH_URL": "https://learn-mcp-step-12.mashrtx7.workers.dev",
+  },
+  "d1_databases": [
+    {
+      // Auth data only: users, sessions, OAuth clients and tokens, companies
+      // and memberships. Business data lives in Neon, never here. Its own
+      // database, separate from step 11's, so step 11 keeps working while it is
+      // graded. Created with `npx wrangler d1 create learn-mcp-step-12-auth`.
+      // Local runs and tests use a local copy.
+      "binding": "AUTH_DB",
+      "database_name": "learn-mcp-step-12-auth",
+      "database_id": "d485e5b8-c6ee-412e-ad36-b2ad2d763fa0",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "kv_namespaces": [
+    {
+      // A cache for small, read-mostly per-company data (settings), never the
+      // source of truth: that is Neon. Every key starts with the company
+      // (tenantKey in src/tenant.ts: org:<orgId>:...), so two companies can
+      // never share an entry. Step 12's own namespace, created with
+      // `npx wrangler kv namespace create learn-mcp-step-12-cache`. Local runs
+      // and tests use a local copy.
+      "binding": "CACHE",
+      "id": "db5faf78f7b84e1c80467ad438873133",
+    },
+  ],
+  "durable_objects": {
+    "bindings": [
+      // Step 11: one UserState object per user per company (src/user-state.ts),
+      // named org:<orgId>:user:<userId>. It runs in this same Worker.
+      { "name": "USER_STATE", "class_name": "UserState" },
+    ],
+  },
+  // Tells Cloudflare about new Durable Object classes, with SQLite storage (the
+  // only kind on the Free plan). Never edit a deployed entry: add a new tag.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["UserState"] }],
+  // No Hyperdrive in this step: the Workers Free plan allows 10 configs, and
+  // the live steps 6 to 11 use them all. The tenant router (src/db.ts) reaches
+  // each Neon database through a Worker secret instead, HYPERDRIVE_URL (the
+  // shared database) and HYPERDRIVE_ENT_RETAILER_URL (the enterprise one).
+  // Each holds the connection string of stockroom_app, the connector role from
+  // migration 0005 (never the owner), on Neon's transaction-mode pooler. They
+  // are set after the first deploy by
+  //   npm run db:connector -- --prod
+  //   npm run db:connector -- --prod --tenant HYPERDRIVE_ENT_RETAILER
+  // and locally, with --dev, in .dev.vars. Every tenant database is listed in
+  // scripts/tenant-databases.ts.
+  "ai": {
+    // Workers AI, for embeddings (step 8): src/embed.ts calls bge-m3 through
+    // it, and nothing else in the Worker touches it. There is no local copy of
+    // the models, so `wrangler dev` calls the real service (you must be logged
+    // in) unless .dev.vars sets EMBEDDINGS=test. The tests turn remote
+    // bindings off and always use the test embedder (vitest.config.ts).
+    "binding": "AI",
+    // Says out loud that this binding always reaches the real service.
+    "remote": true,
+  },
+  // The owners' connection strings (.dev.vars for the dev branches,
+  // .dev.vars.prod for the deployed ones) are for migrations, db:seed and
+  // test setup only. The Worker never reads them.
+}
