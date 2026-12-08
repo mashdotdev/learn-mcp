@@ -1558,6 +1558,9 @@ const getMcpGate = () =>
 // The Durable Object class (step 11). Cloudflare finds it by this export.
 export { UserState } from "./user-state";
 
+// The Workflow class (step 13), found the same way.
+export { GenerateSalesReport } from "./report-workflow";
+
 // Wrapped in an object with fetch(): exporting the handler directly would make
 // Wrangler treat it as a WorkerEntrypoint class.
 export default {

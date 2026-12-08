@@ -113,6 +113,17 @@
       },
     ],
   },
+  // Step 13: the sales report Workflow (src/report-workflow.ts), which runs in
+  // this same Worker. env.SALES_REPORTS.create(...) starts a run. The deploy
+  // creates the Workflow. Its name is unique in the account, so it has the step
+  // number too.
+  "workflows": [
+    {
+      "name": "learn-mcp-step-13-generate-sales-report",
+      "binding": "SALES_REPORTS",
+      "class_name": "GenerateSalesReport",
+    },
+  ],
   // No Hyperdrive in this step: the Workers Free plan allows 10 configs, and
   // the live steps 6 to 11 use them all. The tenant router (src/db.ts) reaches
   // each Neon database through a Worker secret instead, HYPERDRIVE_URL (the

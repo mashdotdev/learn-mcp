@@ -26,6 +26,7 @@ const BUSINESS_TABLES = [
   "policy_passages",
   "imports",
   "import_rows",
+  "reports",
 ];
 // The policy condition every business table must have, in both clauses.
 const COMPANY_RULE = /org_id = current_setting\('app\.tenant_id'::text, true\)/;
