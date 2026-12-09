@@ -86,3 +86,50 @@ export const createOrderOutput = z.object({
   total: z.number(),
 });
 export type CreateOrderOutput = z.infer<typeof createOrderOutput>;
+
+// --- get_report_details -> TaskStatus (step 14) --------------------------------
+// A sales report's status and progress while it is built, then the whole saved
+// report. The statuses live here (not in src/reports.ts) so the widget can
+// read them without server code.
+export const REPORT_STATUSES = [
+  "queued",
+  "running",
+  "awaiting_confirmation",
+  "awaiting_approval",
+  "published",
+  "refused",
+  "expired",
+  "failed",
+  "cancelled",
+] as const;
+export type ReportStatusName = (typeof REPORT_STATUSES)[number];
+// Still being built, or waiting before it can be: the widget keeps checking.
+export const REPORT_IN_PROGRESS: readonly ReportStatusName[] = ["queued", "running", "awaiting_confirmation"];
+
+export const reportDetailsOutput = z.object({
+  run_id: z.string(),
+  period: z.object({ from: z.string(), to: z.string(), months: z.number() }),
+  status: z.enum(REPORT_STATUSES),
+  started_by_you: z.boolean(),
+  // What the Workflow is doing now, in words. Null once nothing more will happen.
+  current_step: z.string().nullable(),
+  // Pages of orders read so far, once the Workflow has counted them.
+  progress: z.object({ pages_read: z.number(), total_pages: z.number() }).nullable(),
+  // How many orders the period holds, once counted.
+  orders_found: z.number().nullable(),
+  // Why it was refused, expired, failed or cancelled.
+  error: z.string().nullable(),
+  // The whole saved report, once built.
+  report: z
+    .object({
+      orders: z.number(),
+      revenue: z.number(),
+      months: z.array(z.object({ month: z.string(), orders: z.number(), revenue: z.number() })),
+      products: z.array(z.object({ product: z.string(), units_sold: z.number(), revenue: z.number() })),
+      product_count: z.number(),
+      customers: z.array(z.object({ customer: z.string(), orders: z.number(), revenue: z.number() })),
+      customer_count: z.number(),
+    })
+    .nullable(),
+});
+export type ReportDetailsOutput = z.infer<typeof reportDetailsOutput>;

@@ -133,6 +133,7 @@ describe("tool metadata", () => {
       "generate_sales_report",
       "get_company_settings",
       "get_import_status",
+      "get_report_details",
       "get_report_status",
       "get_sales_summary",
       "invite_member",

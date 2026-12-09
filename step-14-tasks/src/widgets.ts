@@ -16,6 +16,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import orderFormHtml from "../widgets/dist/order-form.html";
 import ordersTableHtml from "../widgets/dist/orders-table.html";
 import salesChartHtml from "../widgets/dist/sales-chart.html";
+import taskStatusHtml from "../widgets/dist/task-status.html";
 
 export interface Widget {
   // A short name for the resource list.
@@ -31,6 +32,7 @@ export interface Widget {
 export const ORDERS_TABLE_URI = "ui://stockroom/orders-table.html";
 export const SALES_CHART_URI = "ui://stockroom/sales-chart.html";
 export const ORDER_FORM_URI = "ui://stockroom/order-form.html";
+export const TASK_STATUS_URI = "ui://stockroom/task-status.html";
 
 // Every widget the server serves. Add one entry per widget, built by
 // `npm run build:widgets`. The descriptions say when each one appears,
@@ -56,6 +58,13 @@ export const WIDGETS: Widget[] = [
     description:
       "The order form, shown when open_order_form is called to enter a new order: pick a customer, add product lines and quantities, see a running total, and record it with one button, which calls create_order.",
     html: orderFormHtml,
+  },
+  {
+    name: "Task status",
+    uri: TASK_STATUS_URI,
+    description:
+      "The sales report status card (step 14), shown when get_report_status checks a report: its progress while the Workflow builds it (pages of orders read, the current step, or a wait for the user to confirm a long report), then the finished report: totals, revenue by month, top products and customers, and whether it is published.",
+    html: taskStatusHtml,
   },
 ];
 

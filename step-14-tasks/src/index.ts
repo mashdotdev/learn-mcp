@@ -42,7 +42,7 @@ import {
 } from "./retrieval";
 import { clientSupportsFormElicitation, clientSupportsTasks, getReportTask, registerReportTasks, toCreateTaskResult } from "./report-tasks";
 import { MONTHS_WITHOUT_CONFIRMATION } from "./report-workflow";
-import { approveReport, getReportStatus, REPORT_STATUSES, reportPeriod, reportText, startReport, startReportReply } from "./reports";
+import { approveReport, getReportDetails, getReportStatus, REPORT_STATUSES, reportPeriod, reportText, startReport, startReportReply } from "./reports";
 import { describeSchema, TABLES } from "./schema-info";
 import { getSettings, type Settings, updateSettings } from "./settings";
 import { registerSkills } from "./skills";
@@ -57,9 +57,10 @@ import {
   orderFormOutput,
   resultRow,
   salesSummaryOutput,
+  reportDetailsOutput,
 } from "./tool-shapes";
 import { type Draft, userState, WRITE_LIMIT } from "./user-state";
-import { ORDER_FORM_URI, ORDERS_TABLE_URI, registerWidgets, SALES_CHART_URI } from "./widgets";
+import { ORDER_FORM_URI, ORDERS_TABLE_URI, registerWidgets, SALES_CHART_URI, TASK_STATUS_URI } from "./widgets";
 
 // Read-only tools only read, and only from the caller's own company.
 const READ_ONLY = {
@@ -1282,11 +1283,15 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     }),
   );
 
-  server.registerTool(
+  // Shown in the TaskStatus widget (step 14) in apps with widgets: live
+  // progress while the report is built, then the whole report. It reads only,
+  // so opening a widget from it never starts anything.
+  registerAppTool(
+    server,
     "get_report_status",
     {
       title: "Check a sales report",
-      description: `Check how a sales report (start_sales_report) is going: its status, the step it is on, what went wrong if it stopped and, once it is built, a short summary (orders, revenue, best month, top 5 products and customers). ${IN_COMPANY_CURRENCY} Use when the user asks about a report, or after starting one. Omit run_id for the user's latest. Users can see their own reports and any the company has published; company admins can see all of the company's. It reads only: to start a report, use start_sales_report.`,
+      description: `Check how a sales report (start_sales_report or generate_sales_report) is going: its status, the step it is on, what went wrong if it stopped and, once it is built, a short summary (orders, revenue, best month, top 5 products and customers). ${IN_COMPANY_CURRENCY} In apps that show widgets it opens a status card that follows the report's progress by itself and then shows the whole report, so reply in a sentence instead of repeating the summary, and don't call it again just to watch progress. Use when the user asks about a report, or after starting one. Omit run_id for the user's latest. Users can see their own reports and any the company has published; company admins can see all of the company's. It reads only: to start a report, use start_sales_report.`,
       inputSchema: z.object({
         run_id: z
           .uuid({ error: "run_id must be a run ID from start_sales_report. Omit it for the user's latest report." })
@@ -1311,6 +1316,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           .nullable(),
       }),
       annotations: READ_ONLY,
+      _meta: { ui: { resourceUri: TASK_STATUS_URI } },
     },
     safely("get_report_status", ctx, async ({ run_id }) => {
       const found = await getReportStatus(ctx, run_id);
@@ -1322,6 +1328,33 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         );
       }
       return { content: [{ type: "text", text: reportText(found) }], structuredContent: { ...found } };
+    }),
+  );
+
+  // App-only (step 14): the TaskStatus widget polls this for progress and,
+  // once built, the whole report. visibility ["app"] keeps it out of the
+  // model's tool list; get_report_status is the model's view of a report. It
+  // goes through /mcp with the user's token like any other call, with the
+  // same rules on who may see which report.
+  registerAppTool(
+    server,
+    "get_report_details",
+    {
+      title: "Sales report details",
+      description:
+        "For the TaskStatus widget only: a sales report's status, progress in pages of orders read and, once it is built, the whole report (totals, every month, top products and customers). The same reports get_report_status shows.",
+      inputSchema: z.object({
+        run_id: z.uuid({ error: "run_id must be a run ID from generate_sales_report or start_sales_report." }),
+      }),
+      outputSchema: reportDetailsOutput,
+      annotations: READ_ONLY,
+      _meta: { ui: { resourceUri: TASK_STATUS_URI, visibility: ["app"] } },
+    },
+    safely("get_report_details", ctx, async ({ run_id }) => {
+      const found = await getReportDetails(ctx, run_id);
+      if (!found) return toolError("There is no report with this ID that the user may see.");
+      const text = found.current_step ?? `Status: ${found.status}.`;
+      return { content: [{ type: "text", text }], structuredContent: { ...found } };
     }),
   );
 

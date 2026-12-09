@@ -11,8 +11,10 @@ import { type TenantContext, tenantEnvelope } from "./tenant";
 
 const TOP_SHOWN = 5;
 
-// awaiting_confirmation and cancelled are step 14's (migration 0015).
-export const REPORT_STATUSES = ["queued", "running", "awaiting_confirmation", "awaiting_approval", "published", "refused", "expired", "failed", "cancelled"] as const;
+// awaiting_confirmation and cancelled are step 14's (migration 0015). The list
+// lives in src/tool-shapes.ts, which the TaskStatus widget reads too.
+import { REPORT_STATUSES, type ReportDetailsOutput } from "./tool-shapes";
+export { REPORT_STATUSES };
 // The ones that are still to be built, or built and waiting for an admin.
 const UNFINISHED = "('queued', 'running', 'awaiting_confirmation', 'awaiting_approval')";
 type Status = (typeof REPORT_STATUSES)[number];
@@ -151,9 +153,10 @@ export function startReportReply(started: Extract<StartReportResult, { ok: true 
   };
 }
 
-// The run asked for, or this user's latest. Null if there is none this user may
-// see: their own, any if they are an admin, and published ones.
-export async function getReportStatus(ctx: TenantContext, runId?: string): Promise<ReportStatus | null> {
+// The run asked for, or this user's latest, with its status checked against
+// Cloudflare. Null if there is none this user may see: their own, any if they
+// are an admin, and published ones.
+async function findReport(ctx: TenantContext, runId?: string) {
   const { rows } = await forTenant(
     ctx,
     (db) =>
@@ -162,14 +165,16 @@ export async function getReportStatus(ctx: TenantContext, runId?: string): Promi
         mine: boolean;
         start: string;
         end: string;
+        months: number;
         status: Status;
         reason: string | null;
         total_pages: number | null;
         pages_read: number;
+        orders_found: number | null;
         content: ReportContent | null;
       }>(
-        `SELECT report_id, started_by = $2 AS mine, period_start::text AS start, period_end::text AS "end",
-                status, reason, total_pages, pages_read, content
+        `SELECT report_id, started_by = $2 AS mine, period_start::text AS start, period_end::text AS "end", months,
+                status, reason, total_pages, pages_read, orders_found, content
          FROM reports
          WHERE org_id = $1
            AND CASE WHEN $3::uuid IS NULL THEN started_by = $2
@@ -192,14 +197,39 @@ export async function getReportStatus(ctx: TenantContext, runId?: string): Promi
       reason = REPORT_REASONS.broke;
     }
   }
+  return { ...r, status, reason };
+}
+
+export async function getReportStatus(ctx: TenantContext, runId?: string): Promise<ReportStatus | null> {
+  const r = await findReport(ctx, runId);
+  if (!r) return null;
   return {
     run_id: r.report_id,
     period: { from: r.start, to: r.end },
-    status,
+    status: r.status,
     started_by_you: r.mine,
-    current_step: currentStep(status, r.total_pages, r.pages_read),
-    error: reason,
+    current_step: currentStep(r.status, r.total_pages, r.pages_read),
+    error: r.reason,
     summary: r.content && summarize(r.content),
+  };
+}
+
+// The same report for the TaskStatus widget (step 14): progress in numbers,
+// and the whole saved report rather than its summary. The same rules on who
+// may see it.
+export async function getReportDetails(ctx: TenantContext, runId: string): Promise<ReportDetailsOutput | null> {
+  const r = await findReport(ctx, runId);
+  if (!r) return null;
+  return {
+    run_id: r.report_id,
+    period: { from: r.start, to: r.end, months: r.months },
+    status: r.status,
+    started_by_you: r.mine,
+    current_step: currentStep(r.status, r.total_pages, r.pages_read),
+    progress: r.total_pages === null ? null : { pages_read: r.pages_read, total_pages: r.total_pages },
+    orders_found: r.orders_found,
+    error: r.reason,
+    report: r.content,
   };
 }
 

@@ -203,4 +203,54 @@ describe.skipIf(!env.DATABASE_URL)("the sales report tools", () => {
     // A member may start one of their own.
     expect((await start(user)).structuredContent!.outcome).toBe("started");
   });
+
+  // Step 14: what the TaskStatus widget polls. Progress in numbers, then the
+  // whole report, with get_report_status's rules on who may see it.
+  it("gives the widget progress in pages, then the whole report", async () => {
+    const user = await newUser("Wid Get");
+    const details = async (run_id: unknown) => (await callTool(user.token, "get_report_details", { run_id })).result!;
+    const id = (await start(user)).structuredContent!.run_id;
+    expect((await details(id)).structuredContent).toEqual({
+      run_id: id,
+      period: { from: expect.any(String), to: expect.any(String), months: 12 },
+      status: "queued",
+      started_by_you: true,
+      current_step: "waiting to start",
+      progress: null,
+      orders_found: null,
+      error: null,
+      report: null,
+    });
+    cloudflareSays("running");
+    await sql("UPDATE reports SET status = 'running', total_pages = 4, pages_read = 1, orders_found = 1800 WHERE report_id = $1", [id]);
+    expect((await details(id)).structuredContent).toMatchObject({
+      status: "running",
+      progress: { pages_read: 1, total_pages: 4 },
+      orders_found: 1800,
+      current_step: "reading orders, page 2 of 4",
+    });
+    await saveContent(id);
+    // The whole report: all 7 products, where get_report_status gives 5.
+    expect((await details(id)).structuredContent).toMatchObject({ status: "awaiting_approval", report: CONTENT });
+
+    // A dead run is failed here too, without Cloudflare's own words.
+    const other = (await start(user, { last_month: "2025-01" })).structuredContent!.run_id;
+    cloudflareSays("errored");
+    const dead = await details(other);
+    expect(dead.structuredContent).toMatchObject({ status: "failed", error: REPORT_REASONS.broke, report: null });
+    expect(JSON.stringify(dead)).not.toContain("internal detail");
+
+    // Someone else's unpublished report, to a member, is the same as none.
+    const theirs = crypto.randomUUID();
+    await sql(
+      "INSERT INTO reports (org_id, report_id, started_by, period_start, period_end) VALUES ($1, $2, 'a-colleague', '2025-12-01', '2026-11-30')",
+      [user.orgId, theirs],
+    );
+    await setRole(user, "member");
+    const hidden = await details(theirs);
+    expect(hidden.isError).toBe(true);
+    expect(hidden).toEqual(await details(crypto.randomUUID()));
+    // It needs a run ID: it never guesses "my latest".
+    expect((await callTool(user.token, "get_report_details", {})).result?.isError ?? true).toBe(true);
+  });
 });

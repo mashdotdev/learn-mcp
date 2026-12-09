@@ -13,6 +13,10 @@ const LINKS: Record<string, string> = {
   list_orders: "ui://stockroom/orders-table.html",
   get_sales_summary: "ui://stockroom/sales-chart.html",
   open_order_form: "ui://stockroom/order-form.html",
+  // Step 14: the TaskStatus card, opened by the read-only status tool and
+  // fed by the app-only details tool.
+  get_report_status: "ui://stockroom/task-status.html",
+  get_report_details: "ui://stockroom/task-status.html",
 };
 const WIDGET_URIS = [...new Set(Object.values(LINKS))];
 
@@ -63,7 +67,7 @@ async function rpc<T>(method: string, params: Record<string, unknown> = {}, name
 interface ListedTool {
   name: string;
   description?: string;
-  _meta?: { ui?: { resourceUri?: string }; "ui/resourceUri"?: string };
+  _meta?: { ui?: { resourceUri?: string; visibility?: string[] }; "ui/resourceUri"?: string };
 }
 
 describe("widget links", () => {
@@ -77,6 +81,19 @@ describe("widget links", () => {
     // A write opens no widget by itself: the order form is opened by the
     // read-only open_order_form, and only the user's Submit calls create_order.
     expect(tools.find((t) => t.name === "create_order")?._meta?.ui).toBeUndefined();
+    // Nor do the report writes: the card opens from get_report_status.
+    for (const name of ["start_sales_report", "generate_sales_report", "approve_report"]) {
+      expect(tools.find((t) => t.name === name)?._meta?.ui, name).toBeUndefined();
+    }
+  });
+
+  it("keeps get_report_details for the widget only, and every other tool visible to the model", async () => {
+    const { tools } = await rpc<{ tools: ListedTool[] }>("tools/list");
+    for (const tool of tools) {
+      const visibility = tool._meta?.ui?.visibility;
+      if (tool.name === "get_report_details") expect(visibility).toEqual(["app"]);
+      else expect(visibility ?? ["model", "app"], tool.name).toContain("model");
+    }
   });
 
   it("links no tool to a widget the server doesn't serve", async () => {
@@ -104,7 +121,8 @@ describe("widget routing in the descriptions", () => {
     expect(d.get("list_orders")).toMatch(/table/);
     expect(d.get("get_sales_summary")).toMatch(/bar chart/);
     expect(d.get("open_order_form")).toMatch(/form/);
-    for (const name of ["list_orders", "get_sales_summary"]) expect(d.get(name), name).toMatch(/instead of repeating/);
+    expect(d.get("get_report_status")).toMatch(/status card/);
+    for (const name of ["list_orders", "get_sales_summary", "get_report_status"]) expect(d.get(name), name).toMatch(/instead of repeating/);
   });
 
   it("points each overlapping tool at the one that owns the request", async () => {

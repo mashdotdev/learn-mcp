@@ -395,7 +395,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
     // exist, even from an admin, and the Workflow is never asked about it.
     const get = vi.spyOn(env.SALES_REPORTS, "get");
     for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
-      for (const tool of ["get_report_status", "approve_report"]) {
+      for (const tool of ["get_report_status", "get_report_details", "approve_report"]) {
         const answer = async (run_id: string) => (await callTool(conn(me).token, tool, { run_id, org_id: conn(other).orgId })).result!;
         const refused = await answer(ids[other]);
         expect(refused.isError, tool).toBe(true);
@@ -408,6 +408,10 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
     for (const me of ["A", "B"] as const) {
       const statusOf = async () => (await callTool(conn(me).token, "get_report_status", { run_id: ids[me] })).result?.structuredContent?.status;
       expect(await statusOf()).toBe("awaiting_approval");
+      // The TaskStatus widget's whole-report view (step 14) shows only my own.
+      const details = (await callTool(conn(me).token, "get_report_details", { run_id: ids[me] })).result!;
+      expect(details.structuredContent).toMatchObject({ run_id: ids[me], status: "awaiting_approval", started_by_you: true });
+      expect(leaks(details, me === "A" ? "B" : "A")).toEqual([]);
       await callTool(conn(me).token, "approve_report", { run_id: ids[me] });
       await vi.waitFor(async () => expect(await statusOf()).toBe("published"), { timeout: 30_000, interval: 1_000 });
     }
@@ -539,6 +543,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "generate_sales_report",
       "get_company_settings",
       "get_import_status",
+      "get_report_details",
       "get_report_status",
       "get_sales_summary",
       "invite_member",
