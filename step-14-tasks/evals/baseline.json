@@ -1,0 +1,11 @@
+{
+  "about": "The lowest numbers npm run eval:retrieval -- --check accepts for each embedder, out of 10 answerable and 2 off-topic questions (evals/retrieval.json). CI checks the test embedder; the bge-m3 line records the measured run. Raise a number when retrieval improves; lower one only with a reason written beside the change.",
+  "test-lexicon-v1": { "found": 5, "abstained": 2, "threshold": 0.35 },
+  "@cf/baai/bge-m3": {
+    "found": 9,
+    "abstained": 2,
+    "threshold": 0.5,
+    "measured": "2026-12-04",
+    "notes": "Off-topic questions reach at most 0.470; the weakest expected rule scores 0.535, so 0.50 and 0.55 both give 9/10 and 2/2, and 0.50 sits nearest the middle. The miss, northline-1, is a ranking miss: the rule says 'reduce the list price ... on their own authority', never 'discount', and ranks #7."
+  }
+}
