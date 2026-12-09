@@ -40,7 +40,8 @@ import {
   thresholdsFor,
   TOP_K,
 } from "./retrieval";
-import { clientSupportsTasks, getReportTask, registerReportTasks, toCreateTaskResult } from "./report-tasks";
+import { clientSupportsFormElicitation, clientSupportsTasks, getReportTask, registerReportTasks, toCreateTaskResult } from "./report-tasks";
+import { MONTHS_WITHOUT_CONFIRMATION } from "./report-workflow";
 import { approveReport, getReportStatus, REPORT_STATUSES, reportPeriod, reportText, startReport, startReportReply } from "./reports";
 import { describeSchema, TABLES } from "./schema-info";
 import { getSettings, type Settings, updateSettings } from "./settings";
@@ -1229,13 +1230,19 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Generate a yearly sales report",
       description:
-        "Build a formal sales report for the user's company, covering 12 full months: totals by month, product and customer. Use when the user asks for an annual, yearly or 12-month sales report. If the host supports MCP tasks, the report is tracked as a task and its result arrives when it is built, with no need to call get_report_status. Otherwise it returns a run ID at once: check it with get_report_status. When built, it waits for a company admin's approval (approve_report) before the rest of the company can see it. If the user already has an unfinished report for the same period, that one is returned and no second one is started. For a quick answer or chart about any period, use get_sales_summary instead.",
+        "Build a formal sales report for the user's company, covering 1 to 24 full months (12 unless the user asks otherwise): totals by month, product and customer. Use when the user asks for an annual, yearly, multi-year or several-month sales report. If the host supports MCP tasks, the report is tracked as a task: the host shows its progress, can cancel it, asks the user to confirm the size of a report over 12 months, and receives the whole report when it is built, with no need to call get_report_status. Otherwise it returns a run ID at once (check it with get_report_status), and reports over 12 months need a host that supports tasks. When built, it waits for a company admin's approval (approve_report) before the rest of the company can see it. If the user already has an unfinished report for the same period, that one is returned and no second one is started. For a quick answer or chart about any period, use get_sales_summary instead.",
       inputSchema: z.object({
         last_month: z
           .string()
           .regex(/^20[0-9]{2}-(0[1-9]|1[0-2])$/, { error: "last_month must be a month like '2026-11'." })
           .optional()
-          .describe("The last of the 12 months, YYYY-MM. It must be over. Omit for the latest full month."),
+          .describe("The last month of the report, YYYY-MM. It must be over. Omit for the latest full month."),
+        months: z
+          .int({ error: "months must be a whole number of months from 1 to 24." })
+          .min(1, { error: "months must be at least 1." })
+          .max(24, { error: "months can be at most 24." })
+          .optional()
+          .describe(`How many full months, ending with last_month: 1 to 24. Omit for 12. Over ${MONTHS_WITHOUT_CONFIRMATION}, the user is asked to confirm the size first.`),
       }),
       annotations: {
         // Same as start_sales_report: it writes a report, adds only, and calling
@@ -1246,8 +1253,16 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safelyWrite("generate_sales_report", ctx, async ({ last_month }, request): Promise<CallToolResult> => {
-      const period = reportPeriod(last_month);
+    safelyWrite("generate_sales_report", ctx, async ({ last_month, months = 12 }, request): Promise<CallToolResult> => {
+      // Over 12 months, the user must confirm the size through the task's
+      // input_required question, so the client must support both tasks and
+      // form elicitation. Checked first, so nothing is started.
+      if (months > MONTHS_WITHOUT_CONFIRMATION && !(clientSupportsTasks(request.mcpReq) && clientSupportsFormElicitation(request.mcpReq))) {
+        return toolError(
+          `A report over ${MONTHS_WITHOUT_CONFIRMATION} months needs the user to confirm its size, and this client can't ask them (it needs MCP tasks and form elicitation). Nothing was started. Offer a report of ${MONTHS_WITHOUT_CONFIRMATION} months or fewer instead, or several shorter ones.`,
+        );
+      }
+      const period = reportPeriod(last_month, undefined, months);
       if (!period) {
         return toolError(`last_month (${last_month}) isn't over yet, so its figures aren't complete. Omit last_month for the latest full month. Nothing was started.`);
       }

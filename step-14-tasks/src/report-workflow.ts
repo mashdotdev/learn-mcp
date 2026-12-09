@@ -1,5 +1,7 @@
-// The generate_sales_report Workflow (step 13): builds a company's report on 12
-// months of sales, in saved steps, then waits for an admin to approve it.
+// The generate_sales_report Workflow (step 13): builds a company's report on 1
+// to 24 months of sales (step 14; 12 before), in saved steps, then waits for an
+// admin to approve it. A report over 12 months is counted first and waits for
+// the person who started it to confirm its size (step 14).
 //
 // HOW IT RESUMES. Cloudflare saves what each step.do returns. After a crash, a
 // redeploy or a long wait it calls run() again from the top, and a finished step
@@ -51,6 +53,18 @@ export type ReportApproval = z.infer<typeof Approval>;
 // shouldn't be published by a late click.
 const APPROVAL_TIMEOUT = "3 days";
 
+// Step 14: the answer to "build a report this size?", sent by tasks/update
+// (src/reports.ts, confirmReportSize). Like the approval, it says who answered,
+// not that they may: the step that applies it checks that itself.
+export const CONFIRMATION_EVENT = "size-confirmation";
+const Confirmation = z.object({ orgId: z.string().min(1), userId: z.string().min(1), requestId: z.string(), confirmed: z.boolean() });
+export type ReportConfirmation = z.infer<typeof Confirmation>;
+// Reports longer than this ask first.
+export const MONTHS_WITHOUT_CONFIRMATION = 12;
+// Long enough to answer later the same day. A user removed from the company
+// can't answer, so their report is cancelled, saying so, when this ends.
+const CONFIRMATION_TIMEOUT = "24 hours";
+
 // Fixed sentences: they reach the model through the report's status.
 export const REPORT_REASONS = {
   tooManyOrders: `There are more than ${(PAGE_SIZE * MAX_PAGES).toLocaleString("en-US")} orders in this period, too many for one report.`,
@@ -58,6 +72,11 @@ export const REPORT_REASONS = {
   approverLostRole: "The person who approved it is no longer an admin of the company.",
   notApproved: `Nobody approved it within ${APPROVAL_TIMEOUT}.`,
   broke: "It couldn't be finished after several tries, because of a server problem.",
+  // Step 14: ways a report ends as cancelled, before it is built.
+  cancelledByStarter: "The person who started it cancelled it.",
+  declined: "The person who started it chose not to build a report this size.",
+  notConfirmed: `Nobody confirmed its size within ${CONFIRMATION_TIMEOUT}.`,
+  wrongAnswerer: "The answer about its size didn't come from the person who started it, in their company, so it was stopped.",
 } as const;
 
 // Amounts are in cents, so adding them up is exact.
@@ -66,14 +85,15 @@ type ProductTotal = { id: number; units: number; cents: number };
 type CustomerTotal = { id: number; orders: number; cents: number };
 type Totals = { months: MonthTotal[]; products: ProductTotal[]; customers: CustomerTotal[] };
 type Page = Totals & { lastId: number };
-type Plan = { start: string; end: string; maxId: number; pages: number };
+type Plan = { start: string; end: string; months: number; maxId: number; pages: number };
 type Computed = Totals & { orders: number; cents: number; productCount: number; customerCount: number };
 
 // The finished report, as saved in Neon.
 export interface ReportContent {
   orders: number;
   revenue: number;
-  // All 12, oldest first, including any with no sales.
+  // Every month of the period (12 unless chosen otherwise), oldest first,
+  // including any with no sales.
   months: { month: string; orders: number; revenue: number }[];
   // The best 20 of each, highest revenue first, and how many there were in all.
   products: { product: string; units_sold: number; revenue: number }[];
@@ -93,6 +113,23 @@ export class GenerateSalesReport extends WorkflowEntrypoint<Env, ReportParams> {
       // Only reads, apart from marking the report running. A repeat looks again,
       // and nothing has used the first answer yet.
       const plan = await step.do("prepare", RETRY, () => attempt(() => prepare(params)));
+
+      // Step 14: over 12 months, "prepare" counted the orders and left the report
+      // waiting for its size to be confirmed. Sleeps here, like the approval
+      // below, until tasks/update sends the answer.
+      if (plan.months > MONTHS_WITHOUT_CONFIRMATION) {
+        let answer: unknown;
+        try {
+          answer = (await step.waitForEvent("wait for size confirmation", { type: CONFIRMATION_EVENT, timeout: CONFIRMATION_TIMEOUT })).payload;
+        } catch {
+          // Time ran out. A repeat finds the report no longer waiting.
+          return await step.do("cancel unconfirmed report", RETRY, () => attempt(() => cancelUnconfirmed(params)));
+        }
+        // Checks who answered and that they are still in the company, then
+        // continues or cancels. A repeat finds the report no longer waiting.
+        const decided = await step.do("apply size confirmation", RETRY, () => attempt(() => applyConfirmation(params, answer)));
+        if (decided.status !== "running") return decided;
+      }
 
       // Each page is the orders after the last one's. maxId was fixed by
       // "prepare", so orders added meanwhile don't move the pages. A repeat reads
@@ -160,9 +197,9 @@ async function inCompany<T>({ tenant }: ReportParams, work: (db: Db) => Promise<
 
 // The run's report, locked until the transaction ends. It must be this
 // company's AND the one this user started.
-async function lockReport(db: Db, { tenant, reportId }: ReportParams): Promise<{ status: string; start: string; end: string }> {
-  const { rows } = await db.query<{ status: string; start: string; end: string }>(
-    `SELECT status, period_start::text AS start, period_end::text AS "end"
+async function lockReport(db: Db, { tenant, reportId }: ReportParams): Promise<{ status: string; start: string; end: string; months: number }> {
+  const { rows } = await db.query<{ status: string; start: string; end: string; months: number }>(
+    `SELECT status, period_start::text AS start, period_end::text AS "end", months
      FROM reports WHERE org_id = $1 AND report_id = $2 AND started_by = $3 FOR UPDATE`,
     [tenant.orgId, reportId, tenant.userId],
   );
@@ -173,8 +210,10 @@ async function lockReport(db: Db, { tenant, reportId }: ReportParams): Promise<{
 function prepare(params: ReportParams): Promise<Plan> {
   return inCompany(params, async (db) => {
     const { orgId } = params.tenant;
-    const { status, start, end } = await lockReport(db, params);
-    if (status !== "queued" && status !== "running") throw new NonRetryableError("The report isn't waiting to be built.");
+    const { status, start, end, months } = await lockReport(db, params);
+    if (status !== "queued" && status !== "running" && status !== "awaiting_confirmation") {
+      throw new NonRetryableError("The report isn't waiting to be built.");
+    }
     const { rows } = await db.query<{ orders: number; max_id: number }>(
       `SELECT count(*)::int AS orders, coalesce(max(order_id), 0) AS max_id
        FROM orders WHERE org_id = $1 AND order_date BETWEEN $2::date AND $3::date`,
@@ -183,12 +222,14 @@ function prepare(params: ReportParams): Promise<Plan> {
     const { orders, max_id: maxId } = rows[0]!;
     const pages = Math.ceil(orders / PAGE_SIZE);
     if (pages > MAX_PAGES) throw new NonRetryableError(REPORT_REASONS.tooManyOrders);
-    await db.query("UPDATE reports SET status = 'running', total_pages = $3, pages_read = 0 WHERE org_id = $1 AND report_id = $2", [
-      orgId,
-      params.reportId,
-      pages,
-    ]);
-    return { start, end, maxId, pages };
+    // Over 12 months, it waits for its size to be confirmed before reading
+    // anything more (step 14). orders_found is what the question states.
+    const next = months > MONTHS_WITHOUT_CONFIRMATION ? "awaiting_confirmation" : "running";
+    await db.query(
+      "UPDATE reports SET status = $3, total_pages = $4, pages_read = 0, orders_found = $5 WHERE org_id = $1 AND report_id = $2",
+      [orgId, params.reportId, next, pages, orders],
+    );
+    return { start, end, months, maxId, pages };
   });
 }
 
@@ -262,10 +303,10 @@ export function computeTotals(pages: Totals[]): Computed {
   };
 }
 
-// "2025-12-01" -> the 12 months from 2025-12 on.
-function twelveMonths(start: string): string[] {
+// ("2025-12-01", 12) -> the 12 months from 2025-12 on.
+function monthsFrom(start: string, count: number): string[] {
   const [year, month] = start.split("-").map(Number) as [number, number];
-  return Array.from({ length: 12 }, (_, i) => new Date(Date.UTC(year, month - 1 + i, 1)).toISOString().slice(0, 7));
+  return Array.from({ length: count }, (_, i) => new Date(Date.UTC(year, month - 1 + i, 1)).toISOString().slice(0, 7));
 }
 
 function saveReport(params: ReportParams, plan: Plan, totals: Computed): Promise<{ status: string }> {
@@ -299,7 +340,7 @@ function saveReport(params: ReportParams, plan: Plan, totals: Computed): Promise
     const content: ReportContent = {
       orders: totals.orders,
       revenue: totals.cents / 100,
-      months: twelveMonths(plan.start).map((month) => ({
+      months: monthsFrom(plan.start, plan.months).map((month) => ({
         month,
         orders: byMonth.get(month)?.orders ?? 0,
         revenue: (byMonth.get(month)?.cents ?? 0) / 100,
@@ -360,11 +401,53 @@ function publishReport(params: ReportParams, payload: unknown): Promise<{ status
   });
 }
 
+// --- Step 14: the size confirmation ------------------------------------------
+
+// The answer arrived. Only a report still waiting is changed, in one
+// transaction, so a repeat (or a report cancelled meanwhile) is left alone.
+function applyConfirmation(params: ReportParams, payload: unknown): Promise<{ status: string }> {
+  return inCompany(params, async (db) => {
+    const { orgId, userId } = params.tenant;
+    const { status } = await lockReport(db, params);
+    if (status !== "awaiting_confirmation") return { status };
+    const cancel = async (reason: string) => {
+      await db.query("UPDATE reports SET status = 'cancelled', reason = $3 WHERE org_id = $1 AND report_id = $2", [orgId, params.reportId, reason]);
+      console.log(JSON.stringify({ event: "report_size_confirmation", orgId, userId, runId: params.reportId, outcome: "cancelled", reason }));
+      return { status: "cancelled" };
+    };
+    // The answer must come from the same company and the same person who
+    // started it. tasks/update only sends it for them, but the run checks
+    // anything that reaches it.
+    const answer = Confirmation.safeParse(payload);
+    if (!answer.success || answer.data.orgId !== orgId || answer.data.userId !== userId) return cancel(REPORT_REASONS.wrongAnswerer);
+    // Being in the company when they answered isn't enough: are they NOW?
+    // Read after any wait for the lock, right before going on.
+    if (!(await getMembership(env.AUTH_DB, userId, orgId))) return cancel(REPORT_REASONS.starterLeft);
+    if (!answer.data.confirmed) return cancel(REPORT_REASONS.declined);
+    await db.query("UPDATE reports SET status = 'running' WHERE org_id = $1 AND report_id = $2", [orgId, params.reportId]);
+    console.log(JSON.stringify({ event: "report_size_confirmation", orgId, userId, requestId: answer.data.requestId, runId: params.reportId, outcome: "confirmed" }));
+    return { status: "running" };
+  });
+}
+
+// Nobody answered in time. If the starter has left the company meanwhile, that
+// is the reason given, because they could never have answered.
+function cancelUnconfirmed(params: ReportParams): Promise<{ status: string }> {
+  return inCompany(params, async (db) => {
+    const { orgId, userId } = params.tenant;
+    const { status } = await lockReport(db, params);
+    if (status !== "awaiting_confirmation") return { status };
+    const reason = (await getMembership(env.AUTH_DB, userId, orgId)) ? REPORT_REASONS.notConfirmed : REPORT_REASONS.starterLeft;
+    await db.query("UPDATE reports SET status = 'cancelled', reason = $3 WHERE org_id = $1 AND report_id = $2", [orgId, params.reportId, reason]);
+    return { status: "cancelled" };
+  });
+}
+
 function recordFailure(params: ReportParams, reason: string): Promise<void> {
   return inCompany(params, async (db) => {
     await db.query(
       `UPDATE reports SET status = 'failed', reason = $4
-       WHERE org_id = $1 AND report_id = $2 AND started_by = $3 AND status IN ('queued', 'running', 'awaiting_approval')`,
+       WHERE org_id = $1 AND report_id = $2 AND started_by = $3 AND status IN ('queued', 'running', 'awaiting_confirmation', 'awaiting_approval')`,
       [params.tenant.orgId, params.reportId, params.tenant.userId, reason],
     );
   });

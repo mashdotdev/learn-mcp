@@ -444,7 +444,20 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       const refused = await tasksGet(me, ids[other]);
       expect(refused.error).toMatchObject({ code: -32602, message: "Failed to retrieve task: Task not found" });
       expect(refused).toEqual(await tasksGet(me, crypto.randomUUID()));
+      // Nor can I answer its question or cancel it (step 14, prompt 4).
+      for (const [method, extra] of [
+        ["tasks/update", { inputResponses: { confirm_report_size: { action: "accept", content: { confirm: true } } } }],
+        ["tasks/cancel", {}],
+      ] as const) {
+        const call = (taskId: string) => callMethod(conn(me).token, method, { taskId, ...extra }, taskId, TASKS_CLIENT);
+        const theirs = await call(ids[other]);
+        expect(theirs.error, method).toMatchObject({ code: -32602, message: "Failed to retrieve task: Task not found" });
+        expect(theirs, method).toEqual(await call(crypto.randomUUID()));
+      }
       expect(get).not.toHaveBeenCalled();
+      // Their report is still where it was.
+      const theirRow = await withOwnerDb(async (db) => (await db.query("SELECT status FROM reports WHERE report_id = $1", [ids[other]])).rows, ownerUrl(other));
+      expect(theirRow).toEqual([{ status: "queued" }]);
     }
     get.mockRestore();
     // Held back, these would block the period for good: mark them failed.

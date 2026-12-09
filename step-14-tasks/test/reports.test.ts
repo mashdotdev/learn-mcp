@@ -12,9 +12,13 @@ import { withOwnerDb } from "./owner-db";
 describe("reportPeriod", () => {
   const now = new Date("2026-12-08T12:00:00Z");
   it("is 12 full months, ending with the latest one that is over", () => {
-    expect(reportPeriod(undefined, now)).toEqual({ start: "2025-12-01", end: "2026-11-30" });
-    expect(reportPeriod("2024-02", now)).toEqual({ start: "2023-03-01", end: "2024-02-29" });
-    expect(reportPeriod(undefined, new Date("2026-01-31T12:00:00Z"))).toEqual({ start: "2025-01-01", end: "2025-12-31" });
+    expect(reportPeriod(undefined, now)).toEqual({ start: "2025-12-01", end: "2026-11-30", months: 12 });
+    expect(reportPeriod("2024-02", now)).toEqual({ start: "2023-03-01", end: "2024-02-29", months: 12 });
+    expect(reportPeriod(undefined, new Date("2026-01-31T12:00:00Z"))).toEqual({ start: "2025-01-01", end: "2025-12-31", months: 12 });
+  });
+  it("covers another number of months when asked (step 14)", () => {
+    expect(reportPeriod("2026-11", now, 18)).toEqual({ start: "2025-06-01", end: "2026-11-30", months: 18 });
+    expect(reportPeriod("2026-11", now, 1)).toEqual({ start: "2026-11-01", end: "2026-11-30", months: 1 });
   });
   it("refuses a month that isn't over", () => {
     expect(reportPeriod("2026-12", now)).toBeNull();

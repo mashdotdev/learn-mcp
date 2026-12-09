@@ -8,6 +8,9 @@ const PROTOCOL_VERSION = "2026-07-28";
 // {}; a host that supports MCP tasks (step 14) declares the Tasks extension.
 export const PLAIN_CLIENT = {};
 export const TASKS_CLIENT = { extensions: { "io.modelcontextprotocol/tasks": {} } };
+// Tasks plus form elicitation: a host that can answer a task's question
+// (a report over 12 months, step 14).
+export const TASKS_FORM_CLIENT = { ...TASKS_CLIENT, elicitation: { form: {} } };
 
 export interface ToolReply {
   result?: {

@@ -7,9 +7,9 @@
 import { env } from "cloudflare:workers";
 import { isCreateTaskResultV2, isDetailedTaskV2 } from "@modelcontextprotocol/ext-tasks/core/v2";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { POLL_INTERVAL_MS, TASK_TTL_MS, TASKS_EXTENSION } from "../src/report-tasks";
-import { REPORT_REASONS, type ReportContent } from "../src/report-workflow";
-import { callMethod, callTool, PLAIN_CLIENT, TASKS_CLIENT } from "./mcp";
+import { CONFIRM_SIZE_KEY, INPUT_POLL_INTERVAL_MS, POLL_INTERVAL_MS, TASK_TTL_MS, TASKS_EXTENSION } from "../src/report-tasks";
+import { CONFIRMATION_EVENT, REPORT_REASONS, type ReportContent } from "../src/report-workflow";
+import { callMethod, callTool, PLAIN_CLIENT, TASKS_CLIENT, TASKS_FORM_CLIENT } from "./mcp";
 import { type Connection, connectNewUser } from "./oauth";
 import { withOwnerDb } from "./owner-db";
 
@@ -126,6 +126,8 @@ describe.skipIf(!env.DATABASE_URL)("sales reports as MCP tasks", () => {
     expect(done.result).toMatchObject({
       structuredContent: { run_id: id, summary: { orders: 3, revenue: 60.5, best_month: { month: "2026-01", revenue: 50.5 } } },
     });
+    // The result is the whole saved report, not only its summary.
+    expect((done.result?.structuredContent as { report: unknown }).report).toEqual(CONTENT);
     expect(done.result?.isError).toBeFalsy();
     const text = (done.result?.content as { text: string }[])[0]!.text;
     expect(text).toContain("is built");
@@ -196,5 +198,129 @@ describe.skipIf(!env.DATABASE_URL)("sales reports as MCP tasks", () => {
     expect(reply.error).toMatchObject({ code: -32602, message: "Failed to retrieve task: Task has expired" });
     const status = await callTool(user.token, "get_report_status", { run_id: id });
     expect(status.result?.structuredContent?.run_id).toBe(id);
+  });
+
+  // --- Step 14, prompt 4: the size question, the answer, and cancelling --------
+
+  // A run that records what it is asked to do.
+  const fakeRun = () => {
+    const run = { status: vi.fn(async () => ({ status: "waiting" })), sendEvent: vi.fn(async () => {}), terminate: vi.fn(async () => {}) };
+    vi.spyOn(env.SALES_REPORTS, "get").mockImplementation(async () => run as never);
+    return run;
+  };
+  const update = (c: Connection, taskId: string, response: unknown, caps: Record<string, unknown> = TASKS_FORM_CLIENT) =>
+    callMethod(c.token, "tasks/update", { taskId, inputResponses: { [CONFIRM_SIZE_KEY]: response } }, taskId, caps);
+  const cancel = (c: Connection, taskId: string, caps: Record<string, unknown> = TASKS_FORM_CLIENT) =>
+    callMethod(c.token, "tasks/cancel", { taskId }, taskId, caps);
+  // An 18-month task, counted and waiting for its size to be confirmed.
+  async function waitingTask(c: Connection): Promise<string> {
+    const reply = await generate(c, TASKS_FORM_CLIENT, { months: 18, last_month: "2026-11" });
+    expect(isCreateTaskResultV2(reply.result), JSON.stringify(reply)).toBe(true);
+    const id = reply.result!.taskId as string;
+    await sql("UPDATE reports SET status = 'awaiting_confirmation', orders_found = 4210, total_pages = 9 WHERE report_id = $1", [id]);
+    return id;
+  }
+
+  it("refuses a report over 12 months from a client that can't ask the user, and starts nothing", async () => {
+    const user = await newUser("Ray Refused");
+    for (const caps of [PLAIN_CLIENT, TASKS_CLIENT, { ...TASKS_CLIENT, elicitation: { url: {} } }]) {
+      const reply = await generate(user, caps, { months: 18 });
+      expect(reply.result?.isError, JSON.stringify(caps)).toBe(true);
+      expect(reply.result?.content[0]!.text).toContain("Nothing was started");
+    }
+    expect(create).not.toHaveBeenCalled();
+    expect(await sql("SELECT 1 FROM reports WHERE org_id = $1", [user.orgId])).toEqual([]);
+    // 12 months or fewer needs no question, so any client may.
+    expect((await generate(user, PLAIN_CLIENT, { months: 6, last_month: "2026-04" })).result?.structuredContent?.period).toEqual({
+      from: "2025-11-01",
+      to: "2026-04-30",
+    });
+  });
+
+  it("records the report's length, and asks with a form that states its size", async () => {
+    const user = await newUser("Ina Input");
+    const id = await waitingTask(user);
+    expect(await sql("SELECT months, period_start::text AS start FROM reports WHERE report_id = $1", [id])).toEqual([{ months: 18, start: "2025-06-01" }]);
+    fakeRun();
+    const t = await task(user, id);
+    expect(t).toMatchObject({ status: "input_required", pollIntervalMs: INPUT_POLL_INTERVAL_MS });
+    const question = (t.inputRequests as Record<string, { method: string; params: { mode: string; message: string; requestedSchema: unknown } }>)[CONFIRM_SIZE_KEY]!;
+    expect(question).toMatchObject({ method: "elicitation/create", params: { mode: "form", requestedSchema: { type: "object", required: ["confirm"] } } });
+    expect(question.params.message).toContain("18 months (2025-06-01 to 2026-11-30) and 4,210 orders");
+  });
+
+  it("sends a yes, a no, or a dismissed form to the run as the starter's answer", async () => {
+    const user = await newUser("Al Answers");
+    const id = await waitingTask(user);
+    for (const [response, confirmed] of [
+      [{ action: "accept", content: { confirm: true } }, true],
+      [{ action: "accept", content: { confirm: false } }, false],
+      [{ action: "decline" }, false],
+      [{ action: "cancel" }, false],
+    ] as const) {
+      const run = fakeRun();
+      const reply = await update(user, id, response);
+      expect(reply.error, JSON.stringify(response)).toBeUndefined();
+      // The answerer comes from the verified token, never from the request.
+      expect(run.sendEvent).toHaveBeenCalledWith({
+        type: CONFIRMATION_EVENT,
+        payload: { orgId: user.orgId, userId: user.userId, requestId: expect.any(String), confirmed },
+      });
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("ignores an answer when nothing is asked, or to a question it didn't ask", async () => {
+    const user = await newUser("Ivy Ignored");
+    const working = await startTask(user);
+    const run = fakeRun();
+    expect((await update(user, working, { action: "accept", content: { confirm: true } })).error).toBeUndefined();
+    const waiting = await waitingTask(user);
+    expect(
+      (await callMethod(user.token, "tasks/update", { taskId: waiting, inputResponses: { another_question: { action: "accept" } } }, waiting, TASKS_FORM_CLIENT)).error,
+    ).toBeUndefined();
+    expect(run.sendEvent).not.toHaveBeenCalled();
+  });
+
+  it("refuses tasks/update and tasks/cancel without Tasks, and for a colleague's or a made-up task", async () => {
+    const user = await newUser("Ken Keeper");
+    const id = await waitingTask(user);
+    const run = fakeRun();
+    expect((await update(user, id, { action: "accept", content: { confirm: true } }, PLAIN_CLIENT)).error?.code).toBe(-32021);
+    expect((await cancel(user, id, PLAIN_CLIENT)).error?.code).toBe(-32021);
+    await sql("UPDATE reports SET started_by = 'a-colleague' WHERE report_id = $1", [id]);
+    for (const taskId of [id, crypto.randomUUID(), "not-a-task"]) {
+      for (const reply of [await update(user, taskId, { action: "accept", content: { confirm: true } }), await cancel(user, taskId)]) {
+        expect(reply.error).toMatchObject({ code: -32602, message: "Failed to retrieve task: Task not found" });
+      }
+    }
+    expect(run.sendEvent).not.toHaveBeenCalled();
+    expect(run.terminate).not.toHaveBeenCalled();
+    expect(await sql("SELECT status FROM reports WHERE report_id = $1", [id])).toEqual([{ status: "awaiting_confirmation" }]);
+  });
+
+  it("cancels a task that isn't built yet: the report says why, and its run is terminated", async () => {
+    const user = await newUser("Cass Cancel");
+    for (const setup of ["queued", "running", "awaiting_confirmation"]) {
+      const id = setup === "awaiting_confirmation" ? await waitingTask(user) : await startTask(user);
+      if (setup === "running") await sql("UPDATE reports SET status = 'running' WHERE report_id = $1", [id]);
+      const run = fakeRun();
+      expect((await cancel(user, id)).error, setup).toBeUndefined();
+      expect(run.terminate, setup).toHaveBeenCalledTimes(1);
+      expect(await task(user, id)).toMatchObject({ status: "cancelled", statusMessage: expect.stringContaining(REPORT_REASONS.cancelledByStarter) });
+      expect(await sql("SELECT status, reason FROM reports WHERE report_id = $1", [id])).toEqual([{ status: "cancelled", reason: REPORT_REASONS.cancelledByStarter }]);
+      vi.restoreAllMocks();
+      create = vi.spyOn(env.SALES_REPORTS, "create").mockImplementation(async () => undefined as never);
+    }
+  }, 90_000); // three tasks, each several round trips to Neon
+
+  it("leaves a finished task as it is when asked to cancel it", async () => {
+    const user = await newUser("Fin Finished");
+    const id = await startTask(user);
+    await sql("UPDATE reports SET status = 'awaiting_approval', content = $2, saved_at = now() WHERE report_id = $1", [id, CONTENT]);
+    const run = fakeRun();
+    expect((await cancel(user, id)).error).toBeUndefined();
+    expect(run.terminate).not.toHaveBeenCalled();
+    expect((await task(user, id)).status).toBe("completed");
   });
 });

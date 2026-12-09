@@ -7,8 +7,9 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { copyDemoData } from "../src/demo-data";
 import { forTenant } from "../src/db";
 import { salesSummary } from "../src/questions";
-import { computeTotals, PAGE_SIZE, REPORT_REASONS, type ReportContent } from "../src/report-workflow";
-import { callMethod, callTool, TASKS_CLIENT } from "./mcp";
+import { computeTotals, CONFIRMATION_EVENT, PAGE_SIZE, REPORT_REASONS, type ReportContent } from "../src/report-workflow";
+import { reportPeriod } from "../src/reports";
+import { callMethod, callTool, TASKS_CLIENT, TASKS_FORM_CLIENT } from "./mcp";
 import { type Connection, connectNewUser, removeMember, setRole } from "./oauth";
 import { withOwnerDb } from "./owner-db";
 
@@ -83,8 +84,16 @@ describe.skipIf(!env.DATABASE_URL)("the sales report Workflow", () => {
   const reportOf = async (id: string) =>
     (
       await withOwnerDb((db) =>
-        db.query<{ status: string; reason: string | null; total_pages: number | null; pages_read: number; content: ReportContent | null; approved_by: string | null }>(
-          "SELECT status, reason, total_pages, pages_read, content, approved_by FROM reports WHERE report_id = $1",
+        db.query<{
+          status: string;
+          reason: string | null;
+          total_pages: number | null;
+          pages_read: number;
+          orders_found: number | null;
+          content: ReportContent | null;
+          approved_by: string | null;
+        }>(
+          "SELECT status, reason, total_pages, pages_read, orders_found, content, approved_by FROM reports WHERE report_id = $1",
           [id],
         ),
       )
@@ -97,12 +106,15 @@ describe.skipIf(!env.DATABASE_URL)("the sales report Workflow", () => {
     modify?: Modify;
     as?: Connection;
     then?: (reportId: string) => Promise<void>;
+    // Step 14: a report of another length, ending with the same month as END.
+    months?: number;
   }
   async function run(c: Connection, options: RunOptions = {}) {
     const reportId = crypto.randomUUID();
+    const period = reportPeriod(END.slice(0, 7), new Date("2026-12-09T00:00:00Z"), options.months ?? 12)!;
     await withOwnerDb((db) =>
-      db.query("INSERT INTO reports (org_id, report_id, started_by, period_start, period_end) VALUES ($1, $2, $3, $4, $5)", [
-        c.orgId, reportId, c.userId, START, END,
+      db.query("INSERT INTO reports (org_id, report_id, started_by, period_start, period_end, months) VALUES ($1, $2, $3, $4, $5, $6)", [
+        c.orgId, reportId, c.userId, period.start, period.end, period.months,
       ]),
     );
     await using instance = await introspectWorkflowInstance(env.SALES_REPORTS, reportId);
@@ -305,6 +317,83 @@ describe.skipIf(!env.DATABASE_URL)("the sales report Workflow", () => {
     expect(await run(owner, { as: other, until: "errored" })).toMatchObject({ status: "queued", content: null, reason: null });
   }, 60_000);
 
+  // --- Step 14: reports over 12 months wait for their size to be confirmed ------
+
+  // The answer tasks/update would send for this user.
+  const answer = (c: Connection, confirmed: boolean, as: Partial<{ orgId: string; userId: string }> = {}) => ({
+    type: CONFIRMATION_EVENT,
+    payload: { orgId: as.orgId ?? c.orgId, userId: as.userId ?? c.userId, requestId: "test", confirmed },
+  });
+
+  it("builds an 18-month report once its size is confirmed, after counting its orders", async () => {
+    const user = await newCompany("Cora Confirm");
+    const report = await run(user, { months: 18, modify: (m) => m.mockEvent(answer(user, true)) });
+    expect(report).toMatchObject({ status: "awaiting_approval", reason: null });
+    expect(report.content!.months).toHaveLength(18);
+    expect(report.content!.months[0]!.month).toBe("2025-06");
+    expect(report.orders_found).toBe(report.content!.orders);
+  }, 120_000);
+
+  it("doesn't ask about a report of 12 months or fewer", async () => {
+    const report = await run(await newCompany("Sam Six"), { months: 6 });
+    expect(report).toMatchObject({ status: "awaiting_approval" });
+    expect(report.content!.months).toHaveLength(6);
+  }, 120_000);
+
+  it("waits for the answer, saying how many orders the report holds", async () => {
+    const user = await newCompany("Wes Waits");
+    const reportId = crypto.randomUUID();
+    const period = reportPeriod(END.slice(0, 7), new Date("2026-12-09T00:00:00Z"), 18)!;
+    await withOwnerDb((db) =>
+      db.query("INSERT INTO reports (org_id, report_id, started_by, period_start, period_end, months) VALUES ($1, $2, $3, $4, $5, $6)", [
+        user.orgId, reportId, user.userId, period.start, period.end, 18,
+      ]),
+    );
+    await using instance = await introspectWorkflowInstance(env.SALES_REPORTS, reportId);
+    await env.SALES_REPORTS.create({ id: reportId, params: { tenant: { orgId: user.orgId, userId: user.userId, requestId: "test" }, reportId } });
+    await instance.waitForStepResult({ name: "prepare" });
+    const waiting = await reportOf(reportId);
+    expect(waiting).toMatchObject({ status: "awaiting_confirmation", pages_read: 0, content: null });
+    expect(waiting.orders_found).toBeGreaterThan(0);
+    // Answered for real now, as tasks/update would.
+    await (await env.SALES_REPORTS.get(reportId)).sendEvent(answer(user, false));
+    await instance.waitForStatus("complete");
+    expect(await reportOf(reportId)).toMatchObject({ status: "cancelled", reason: REPORT_REASONS.declined, content: null });
+  }, 120_000);
+
+  it("cancels, saying why, when the user declines, nobody answers, or the answer isn't the starter's", async () => {
+    const user = await newCompany("Dot Declines", false);
+    const other = await newCompany("Otto Other", false);
+    const cases: [RunOptions["modify"], string][] = [
+      [(m) => m.mockEvent(answer(user, false)), REPORT_REASONS.declined],
+      [(m) => m.forceEventTimeout({ name: "wait for size confirmation" }), REPORT_REASONS.notConfirmed],
+      // Another company's user, and another user in this company.
+      [(m) => m.mockEvent(answer(user, true, { orgId: other.orgId, userId: other.userId })), REPORT_REASONS.wrongAnswerer],
+      [(m) => m.mockEvent(answer(user, true, { userId: other.userId })), REPORT_REASONS.wrongAnswerer],
+    ];
+    for (const [modify, reason] of cases) {
+      expect(await run(user, { months: 18, until: "complete", modify }), reason).toMatchObject({ status: "cancelled", reason, content: null, pages_read: 0 });
+    }
+  }, 180_000);
+
+  it("cancels the report of a user removed while it waited, whether a yes arrives or nothing does", async () => {
+    // A yes in the right shape, from the right person; then no answer at all.
+    const cases: ((c: Connection) => Modify)[] = [
+      (c) => (m) => m.mockEvent(answer(c, true)),
+      () => (m) => m.forceEventTimeout({ name: "wait for size confirmation" }),
+    ];
+    for (const modify of cases) {
+      const left = await connectNewUser("Lou Left");
+      orgs.push(left.orgId);
+      await removeMember(left);
+      expect(await run(left, { months: 18, until: "complete", modify: modify(left) })).toMatchObject({
+        status: "cancelled",
+        reason: REPORT_REASONS.starterLeft,
+        content: null,
+      });
+    }
+  }, 120_000);
+
   // Step 14: the whole task lifecycle on a real run. generate_sales_report
   // returns a task at once; tasks/get follows the Workflow until the report is
   // built, and the task's result is the saved report.
@@ -325,4 +414,55 @@ describe.skipIf(!env.DATABASE_URL)("the sales report Workflow", () => {
     expect(saved.status).toBe("awaiting_approval");
     expect(task?.result).toMatchObject({ structuredContent: { run_id: taskId, summary: { orders: saved.content!.orders, revenue: saved.content!.revenue } } });
   }, 90_000);
+
+  // Polls tasks/get, as a host does, until the task reaches `status`.
+  async function taskReaches(c: Connection, taskId: string, status: string) {
+    let task: Record<string, unknown> | undefined;
+    await vi.waitFor(
+      async () => {
+        task = (await callMethod(c.token, "tasks/get", { taskId }, taskId, TASKS_FORM_CLIENT)).result;
+        expect(task?.status).toBe(status);
+      },
+      { timeout: 60_000, interval: 1_000 },
+    );
+    return task!;
+  }
+
+  it("asks to confirm an 18-month report, then builds it when the answer comes with tasks/update", async () => {
+    const user = await newCompany("Ida Input");
+    const reply = await callTool(user.token, "generate_sales_report", { last_month: END.slice(0, 7), months: 18 }, TASKS_FORM_CLIENT);
+    const taskId = reply.result!.taskId as string;
+    const asking = await taskReaches(user, taskId, "input_required");
+    const question = (asking.inputRequests as Record<string, { params: { message: string } }>).confirm_report_size!;
+    expect(question.params.message).toContain("18 months");
+    const update = await callMethod(
+      user.token,
+      "tasks/update",
+      { taskId, inputResponses: { confirm_report_size: { action: "accept", content: { confirm: true } } } },
+      taskId,
+      TASKS_FORM_CLIENT,
+    );
+    expect(update.error).toBeUndefined();
+    const done = await taskReaches(user, taskId, "completed");
+    // The task's result is the whole saved report.
+    expect((done.result as { structuredContent: { report: ReportContent } }).structuredContent.report).toEqual((await reportOf(taskId)).content);
+    expect((await reportOf(taskId)).content!.months).toHaveLength(18);
+  }, 120_000);
+
+  it("cancelling a task terminates its Workflow run", async () => {
+    const user = await newCompany("Cy Cancel", false);
+    const reply = await callTool(user.token, "generate_sales_report", { last_month: END.slice(0, 7), months: 18 }, TASKS_FORM_CLIENT);
+    const taskId = reply.result!.taskId as string;
+    // Waiting for its size to be confirmed: a run that would otherwise sleep for a day.
+    await taskReaches(user, taskId, "input_required");
+    const cancel = await callMethod(user.token, "tasks/cancel", { taskId }, taskId, TASKS_FORM_CLIENT);
+    expect(cancel.error).toBeUndefined();
+    const cancelled = await taskReaches(user, taskId, "cancelled");
+    expect(cancelled.statusMessage).toContain(REPORT_REASONS.cancelledByStarter);
+    await vi.waitFor(async () => expect((await (await env.SALES_REPORTS.get(taskId)).status()).status).toBe("terminated"), {
+      timeout: 30_000,
+      interval: 1_000,
+    });
+    expect(await reportOf(taskId)).toMatchObject({ status: "cancelled", reason: REPORT_REASONS.cancelledByStarter, content: null });
+  }, 120_000);
 });

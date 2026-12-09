@@ -6,17 +6,22 @@
 // Workflow about it. Another company's run looks like one that doesn't exist.
 import { env } from "cloudflare:workers";
 import { forTenant } from "./db";
-import { APPROVAL_EVENT, REPORT_REASONS, type ReportApproval, type ReportContent } from "./report-workflow";
+import { APPROVAL_EVENT, CONFIRMATION_EVENT, REPORT_REASONS, type ReportApproval, type ReportConfirmation, type ReportContent } from "./report-workflow";
 import { type TenantContext, tenantEnvelope } from "./tenant";
 
 const TOP_SHOWN = 5;
 
-export const REPORT_STATUSES = ["queued", "running", "awaiting_approval", "published", "refused", "expired", "failed"] as const;
+// awaiting_confirmation and cancelled are step 14's (migration 0015).
+export const REPORT_STATUSES = ["queued", "running", "awaiting_confirmation", "awaiting_approval", "published", "refused", "expired", "failed", "cancelled"] as const;
+// The ones that are still to be built, or built and waiting for an admin.
+const UNFINISHED = "('queued', 'running', 'awaiting_confirmation', 'awaiting_approval')";
 type Status = (typeof REPORT_STATUSES)[number];
 
 export interface Period {
   start: string;
   end: string;
+  // How many whole months, 1 to 24 (step 14; always 12 before).
+  months: number;
 }
 
 export type StartReportResult =
@@ -42,16 +47,16 @@ export interface ReportStatus {
   } | null;
 }
 
-// The 12 full months up to `lastMonth` ("2026-11"), or up to the latest month
-// that is over. Null if lastMonth isn't over yet.
-export function reportPeriod(lastMonth?: string, now = new Date()): Period | null {
+// The `months` full months (12 unless chosen) up to `lastMonth` ("2026-11"),
+// or up to the latest month that is over. Null if lastMonth isn't over yet.
+export function reportPeriod(lastMonth?: string, now = new Date(), months = 12): Period | null {
   const latest = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
   const last = lastMonth ?? latest;
   if (last > latest) return null;
   const [year, month] = last.split("-").map(Number) as [number, number];
   const day = (d: Date) => d.toISOString().slice(0, 10);
   // Month numbers count from 0 here, and day 0 is the last day of the month before.
-  return { start: day(new Date(Date.UTC(year, month - 12, 1))), end: day(new Date(Date.UTC(year, month, 0))) };
+  return { start: day(new Date(Date.UTC(year, month - months, 1))), end: day(new Date(Date.UTC(year, month, 0))), months };
 }
 
 // What Cloudflare says about a run. "unknown" covers Cloudflare not answering:
@@ -70,16 +75,16 @@ export async function runState(runId: string): Promise<"alive" | "dead" | "missi
 async function recordReport(ctx: TenantContext, period: Period): Promise<{ runId: string; status: Status; added: boolean }> {
   return forTenant(ctx, async (db) => {
     const added = await db.query<{ report_id: string }>(
-      `INSERT INTO reports (org_id, report_id, started_by, period_start, period_end)
-       VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (org_id, started_by, period_start) WHERE status IN ('queued', 'running', 'awaiting_approval') DO NOTHING
+      `INSERT INTO reports (org_id, report_id, started_by, period_start, period_end, months)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (org_id, started_by, period_start) WHERE status IN ${UNFINISHED} DO NOTHING
        RETURNING report_id`,
-      [ctx.orgId, crypto.randomUUID(), ctx.userId, period.start, period.end],
+      [ctx.orgId, crypto.randomUUID(), ctx.userId, period.start, period.end, period.months],
     );
     if (added.rows[0]) return { runId: added.rows[0].report_id, status: "queued", added: true };
     const found = await db.query<{ report_id: string; status: Status }>(
       `SELECT report_id, status FROM reports
-       WHERE org_id = $1 AND started_by = $2 AND period_start = $3 AND status IN ('queued', 'running', 'awaiting_approval')`,
+       WHERE org_id = $1 AND started_by = $2 AND period_start = $3 AND status IN ${UNFINISHED}`,
       [ctx.orgId, ctx.userId, period.start],
     );
     // Only if it finished this instant. The user is told to try again.
@@ -92,7 +97,7 @@ const markFailed = (ctx: TenantContext, runId: string) =>
   forTenant(ctx, (db) =>
     db.query(
       `UPDATE reports SET status = 'failed', reason = $4
-       WHERE org_id = $1 AND report_id = $2 AND started_by = $3 AND status IN ('queued', 'running', 'awaiting_approval')`,
+       WHERE org_id = $1 AND report_id = $2 AND started_by = $3 AND status IN ${UNFINISHED}`,
       [ctx.orgId, runId, ctx.userId, REPORT_REASONS.broke],
     ),
   );
@@ -178,7 +183,7 @@ export async function getReportStatus(ctx: TenantContext, runId?: string): Promi
   if (!r) return null;
 
   let { status, reason } = r;
-  if (status === "queued" || status === "running" || status === "awaiting_approval") {
+  if (status === "queued" || status === "running" || status === "awaiting_confirmation" || status === "awaiting_approval") {
     // Did the run die before it could record why? Cloudflare's own error text
     // is never shown: it is for developers.
     const state = await runState(r.report_id);
@@ -230,8 +235,66 @@ export async function approveReport(ctx: TenantContext, runId: string): Promise<
   }
 }
 
+// --- Step 14: cancelling, and answering the size question ---------------------
+// Both act only on the caller's OWN report (started_by), because a task belongs
+// to the person who started it. src/report-tasks.ts calls them.
+
+// Cancels a report that isn't built yet, then stops its Workflow run. The row
+// is changed first, under its lock: a step still running finds the report
+// cancelled and changes nothing, so a run that can't be stopped this instant
+// still can't save it. "not_found": not this user's. "finished": built or
+// stopped already, so nothing to cancel.
+export async function cancelReport(ctx: TenantContext, runId: string): Promise<"cancelled" | "finished" | "not_found"> {
+  const { rows } = await forTenant(ctx, (db) =>
+    db.query<{ cancelled: boolean }>(
+      `WITH target AS (
+         SELECT report_id, status FROM reports WHERE org_id = $1 AND report_id = $2 AND started_by = $3 FOR UPDATE
+       ), changed AS (
+         UPDATE reports r SET status = 'cancelled', reason = $4
+         FROM target t WHERE r.org_id = $1 AND r.report_id = t.report_id AND t.status IN ('queued', 'running', 'awaiting_confirmation')
+         RETURNING r.report_id
+       )
+       SELECT EXISTS (SELECT 1 FROM changed) AS cancelled FROM target`,
+      [ctx.orgId, runId, ctx.userId, REPORT_REASONS.cancelledByStarter],
+    ),
+  );
+  if (!rows[0]) return "not_found";
+  if (!rows[0].cancelled) return "finished";
+  try {
+    await (await env.SALES_REPORTS.get(runId)).terminate();
+  } catch (err) {
+    // Never begun, or already ended. The report is cancelled either way.
+    console.log(JSON.stringify({ event: "report_run_not_terminated", ...tenantEnvelope(ctx), runId, error: (err as Error).name }));
+  }
+  console.log(JSON.stringify({ event: "report_cancelled", ...tenantEnvelope(ctx), runId }));
+  return "cancelled";
+}
+
+// Sends the starter's answer to the run waiting for it. The answerer comes
+// from the verified context, never from input; the run checks it again, and
+// checks they are still in the company, before it goes on.
+export async function confirmReportSize(ctx: TenantContext, runId: string, confirmed: boolean): Promise<"sent" | "not_waiting" | "not_sent"> {
+  const { rows } = await forTenant(
+    ctx,
+    (db) =>
+      db.query<{ status: string }>("SELECT status FROM reports WHERE org_id = $1 AND report_id = $2 AND started_by = $3", [ctx.orgId, runId, ctx.userId]),
+    { readOnly: true },
+  );
+  if (rows[0]?.status !== "awaiting_confirmation") return "not_waiting";
+  const payload: ReportConfirmation = { orgId: ctx.orgId, userId: ctx.userId, requestId: ctx.requestId, confirmed };
+  try {
+    // Sent twice, the run uses the first and ignores the second.
+    await (await env.SALES_REPORTS.get(runId)).sendEvent({ type: CONFIRMATION_EVENT, payload });
+    return "sent";
+  } catch (err) {
+    console.error(JSON.stringify({ event: "confirmation_not_sent", ...tenantEnvelope(ctx), runId, error: (err as Error).name }));
+    return "not_sent";
+  }
+}
+
 export function currentStep(status: Status, totalPages: number | null, pagesRead: number): string | null {
   if (status === "queued") return "waiting to start";
+  if (status === "awaiting_confirmation") return "waiting for the person who started it to confirm its size";
   if (status === "awaiting_approval") return "waiting for approval";
   if (status !== "running") return null;
   if (totalPages === null) return "preparing";
@@ -257,11 +320,14 @@ export function reportText(s: ReportStatus): string {
     queued:
       "hasn't begun yet. Wait a few seconds before checking again. If it still hasn't begun after a minute, start_sales_report for the same period starts it properly, not twice",
     running: `is being built (${s.current_step}). Wait a few seconds before checking again`,
+    awaiting_confirmation:
+      "covers more than 12 months, so it waits for the person who started it to confirm its size. Their client asks them (an MCP task); it is cancelled if nobody confirms within 24 hours",
     awaiting_approval: "is ready, but not published: it is waiting for a company admin to approve it with approve_report",
     published: "is published, so everyone in the company may see it",
     refused: "was stopped and not published",
     expired: "wasn't approved in time, so it was not published",
     failed: "couldn't be finished. start_sales_report can try again",
+    cancelled: "was cancelled before it was built",
   }[s.status];
   const lines = [`Sales report ${s.run_id} (${s.period.from} to ${s.period.to}) ${state}.${s.error ? ` Reason: ${s.error}` : ""}`];
   if (s.summary) {
