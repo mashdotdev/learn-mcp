@@ -395,13 +395,22 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
     // exist, even from an admin, and the Workflow is never asked about it.
     const get = vi.spyOn(env.SALES_REPORTS, "get");
     for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
-      const answer = async (run_id: string) => (await callTool(conn(me).token, "get_report_status", { run_id })).result!;
-      const refused = await answer(ids[other]);
-      expect(refused.isError).toBe(true);
-      expect(refused).toEqual(await answer(crypto.randomUUID()));
+      for (const tool of ["get_report_status", "approve_report"]) {
+        const answer = async (run_id: string) => (await callTool(conn(me).token, tool, { run_id, org_id: conn(other).orgId })).result!;
+        const refused = await answer(ids[other]);
+        expect(refused.isError, tool).toBe(true);
+        expect(refused, tool).toEqual(await answer(crypto.randomUUID()));
+      }
     }
     expect(get).not.toHaveBeenCalled();
     get.mockRestore();
+    // So neither report moved. Each company's own admin can publish its own.
+    for (const me of ["A", "B"] as const) {
+      const statusOf = async () => (await callTool(conn(me).token, "get_report_status", { run_id: ids[me] })).result?.structuredContent?.status;
+      expect(await statusOf()).toBe("awaiting_approval");
+      await callTool(conn(me).token, "approve_report", { run_id: ids[me] });
+      await vi.waitFor(async () => expect(await statusOf()).toBe("published"), { timeout: 30_000, interval: 1_000 });
+    }
   }, 180_000);
 
   // Step 12: queue messages that mix one company with another's import or user.
@@ -467,6 +476,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "add_policy_document",
       "add_to_draft",
       "answer_business_question",
+      "approve_report",
       "bulk_import_orders",
       "clear_draft",
       "compare_designs",

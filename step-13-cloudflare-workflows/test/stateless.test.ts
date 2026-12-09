@@ -123,6 +123,7 @@ describe("tool metadata", () => {
       "add_policy_document",
       "add_to_draft",
       "answer_business_question",
+      "approve_report",
       "bulk_import_orders",
       "clear_draft",
       "compare_designs",
@@ -146,7 +147,7 @@ describe("tool metadata", () => {
       "update_company_settings",
       "view_draft",
     ]);
-    const WRITES = ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "add_to_draft", "clear_draft", "submit_draft", "bulk_import_orders", "start_sales_report"];
+    const WRITES = ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "add_to_draft", "clear_draft", "submit_draft", "bulk_import_orders", "start_sales_report", "approve_report"];
     for (const [name, tool] of tools) {
       if (WRITES.includes(name)) continue;
       expect(tool.annotations, name).toMatchObject({
@@ -199,6 +200,8 @@ describe("tool metadata", () => {
     expect(tools.get("bulk_import_orders")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     // Step 13: only adds a report, and a later call can add another.
     expect(tools.get("start_sales_report")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+    // Publishes: approving twice publishes once.
+    expect(tools.get("approve_report")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     // Takes someone's access away.
     expect(tools.get("remove_member")?.annotations).toMatchObject({
       readOnlyHint: false,
@@ -230,7 +233,7 @@ describe("tool metadata", () => {
     // Months with no orders are left out of the trend, not zero-filled.
     expect(tools.get("get_sales_summary")).toMatch(/a month with no orders has no row/);
     // Confirmation before writes that change data people rely on.
-    for (const name of ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "clear_draft", "submit_draft", "bulk_import_orders"]) {
+    for (const name of ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "clear_draft", "submit_draft", "bulk_import_orders", "approve_report"]) {
       expect(tools.get(name), name).toMatch(/[Cc]onfirm/);
     }
     for (const [name, description] of tools) {

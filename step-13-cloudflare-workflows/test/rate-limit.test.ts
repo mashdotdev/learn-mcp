@@ -61,6 +61,7 @@ describe("the limit on write tools", () => {
       create_order: { customer_email: "a@example.com", items: [ITEM] },
       invite_member: { email: "b@example.com" },
       remove_member: { email: "b@example.com" },
+      approve_report: { run_id: crypto.randomUUID() },
       start_sales_report: {},
       submit_draft: {},
       update_company_playbook: { monthly_revenue_target: 1 },

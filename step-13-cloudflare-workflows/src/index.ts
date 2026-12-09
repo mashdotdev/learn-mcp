@@ -40,7 +40,7 @@ import {
   thresholdsFor,
   TOP_K,
 } from "./retrieval";
-import { getReportStatus, REPORT_STATUSES, reportPeriod, reportText, startReport } from "./reports";
+import { approveReport, getReportStatus, REPORT_STATUSES, reportPeriod, reportText, startReport } from "./reports";
 import { describeSchema, TABLES } from "./schema-info";
 import { getSettings, type Settings, updateSettings } from "./settings";
 import { registerSkills } from "./skills";
@@ -1264,6 +1264,53 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         );
       }
       return { content: [{ type: "text", text: reportText(found) }], structuredContent: { ...found } };
+    }),
+  );
+
+  server.registerTool(
+    "approve_report",
+    {
+      title: "Approve and publish a sales report",
+      description:
+        "Approve a finished sales report that is waiting for approval, which publishes it to everyone in the user's company. Only company admins may use it. Before calling, show the user the report's summary from get_report_status and confirm that they want to publish it, because publishing can't be undone here. It returns once the approval is sent; publishing takes a few seconds, so check with get_report_status before saying it is published. It can't approve a report that is still being built, or that was refused, expired or failed.",
+      inputSchema: z.object({
+        run_id: z
+          .uuid({ error: "run_id must be a run ID from start_sales_report or get_report_status." })
+          .describe("The run ID of the report to approve."),
+      }),
+      outputSchema: z.object({
+        run_id: z.string(),
+        outcome: z.enum(["approval_sent", "already_published"]),
+      }),
+      annotations: {
+        // It publishes, so hosts should ask before running it.
+        readOnlyHint: false,
+        // It changes who may see a report, and deletes or overwrites nothing.
+        destructiveHint: false,
+        // Approving twice publishes once.
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    safelyWrite("approve_report", ctx, async ({ run_id }) => {
+      if (ctx.role !== "admin") return forbiddenForMembers("approve sales reports");
+      const result = await approveReport(ctx, run_id);
+      if (!result.ok) {
+        return toolError(
+          result.reason === "not_found"
+            ? "There is no report with this ID that the user may see. get_report_status shows their latest one."
+            : result.reason === "not_sent"
+              ? "The approval couldn't be sent, so nothing was published. Check the report with get_report_status, and if it is still waiting for approval, try once more."
+              : result.reason === "queued" || result.reason === "running"
+                ? "This report is still being built, so it can't be approved yet. Check it with get_report_status."
+                : `This report can't be approved: its status is '${result.reason}'. get_report_status says why, and start_sales_report starts a new one.`,
+        );
+      }
+      const text =
+        result.outcome === "already_published"
+          ? "This report is already published, so there was nothing to do."
+          : "Approval sent. The report isn't published yet: check with get_report_status in a few seconds.";
+      return { content: [{ type: "text", text }], structuredContent: { run_id, outcome: result.outcome } };
     }),
   );
 

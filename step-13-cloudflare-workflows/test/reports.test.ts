@@ -1,4 +1,4 @@
-// start_sales_report and get_report_status (step 13), through /mcp, against your
+// The sales report tools (step 13), through /mcp, against your
 // step-13-dev branch. These tests keep the Workflow from starting, to hold a report
 // at one moment. test/report-workflow.test.ts and the cross-tenant suite run it.
 import { env } from "cloudflare:workers";
@@ -151,6 +151,33 @@ describe.skipIf(!env.DATABASE_URL)("the sales report tools", () => {
     expect((ready.summary as { top_products: unknown[] }).top_products).toHaveLength(5);
   });
 
+  it("lets only an admin approve, and only a report that is waiting for it", async () => {
+    const user = await newUser("Ann Approve");
+    const approve = async (run_id: unknown) => (await callTool(user.token, "approve_report", { run_id })).result!;
+    const id = (await start(user)).structuredContent!.run_id;
+    const sendEvent = vi.fn(async (_event: { type: string; payload?: unknown }) => undefined);
+    vi.spyOn(env.SALES_REPORTS, "get").mockImplementation(async () => ({ status: async () => ({ status: "waiting" }), sendEvent }) as never);
+
+    expect((await approve(id)).content[0]!.text).toContain("still being built");
+    await saveContent(id);
+    await setRole(user, "member");
+    expect((await approve(id)).content[0]!.text).toContain("Forbidden (403)");
+    await setRole(user, "admin");
+    expect((await approve(crypto.randomUUID())).content[0]!.text).toContain("There is no report");
+    expect(sendEvent).not.toHaveBeenCalled();
+
+    expect((await approve(id)).structuredContent).toEqual({ run_id: id, outcome: "approval_sent" });
+    expect(sendEvent.mock.calls).toEqual([[{ type: "report-approval", payload: { approverId: user.userId, requestId: expect.any(String) } }]]);
+    sendEvent.mockRejectedValueOnce(new Error("gone"));
+    expect((await approve(id)).content[0]!.text).toContain("couldn't be sent");
+
+    await sql("UPDATE reports SET status = 'published', approved_by = 'x', published_at = now() WHERE report_id = $1", [id]);
+    expect((await approve(id)).structuredContent).toEqual({ run_id: id, outcome: "already_published" });
+    await sql("UPDATE reports SET status = 'expired', reason = 'x', published_at = NULL WHERE report_id = $1", [id]);
+    expect((await approve(id)).content[0]!.text).toContain("'expired'");
+    expect(sendEvent).toHaveBeenCalledTimes(2);
+  });
+
   it("shows a colleague's report to admins, and to members only once it is published", async () => {
     const user = await newUser("Cole League");
     const id = crypto.randomUUID();
@@ -159,6 +186,7 @@ describe.skipIf(!env.DATABASE_URL)("the sales report tools", () => {
       [user.orgId, id],
     );
     await saveContent(id);
+    cloudflareSays("waiting");
     expect((await status(user, { run_id: id })).structuredContent).toMatchObject({ run_id: id, started_by_you: false });
     // "My latest" is never a colleague's.
     expect((await status(user)).isError).toBe(true);

@@ -3,12 +3,13 @@
 // Workflow on it.
 import { introspectWorkflowInstance } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { copyDemoData } from "../src/demo-data";
 import { forTenant } from "../src/db";
 import { salesSummary } from "../src/questions";
 import { computeTotals, PAGE_SIZE, REPORT_REASONS, type ReportContent } from "../src/report-workflow";
-import { type Connection, connectNewUser, removeMember } from "./oauth";
+import { callTool } from "./mcp";
+import { type Connection, connectNewUser, removeMember, setRole } from "./oauth";
 import { withOwnerDb } from "./owner-db";
 
 const START = "2025-12-01";
@@ -43,6 +44,9 @@ describe("computeTotals", () => {
 
 describe.skipIf(!env.DATABASE_URL)("the sales report Workflow", () => {
   const orgs: string[] = [];
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   afterAll(async () => {
     await withOwnerDb(async (db) => {
       for (const table of ["reports", "orders", "products", "customers", "categories"]) {
@@ -79,15 +83,22 @@ describe.skipIf(!env.DATABASE_URL)("the sales report Workflow", () => {
   const reportOf = async (id: string) =>
     (
       await withOwnerDb((db) =>
-        db.query<{ status: string; reason: string | null; total_pages: number | null; pages_read: number; content: ReportContent | null }>(
-          "SELECT status, reason, total_pages, pages_read, content FROM reports WHERE report_id = $1",
+        db.query<{ status: string; reason: string | null; total_pages: number | null; pages_read: number; content: ReportContent | null; approved_by: string | null }>(
+          "SELECT status, reason, total_pages, pages_read, content, approved_by FROM reports WHERE report_id = $1",
           [id],
         ),
       )
     ).rows[0]!;
 
-  // Records a report, runs the Workflow on it until it ends, and returns the row.
-  async function run(c: Connection, options: { until?: "complete" | "errored"; modify?: Modify; as?: Connection } = {}) {
+  // Records a report, runs the Workflow on it until it is saved (or ends), and
+  // returns the row. `then` runs while the Workflow waits for approval.
+  interface RunOptions {
+    until?: "saved" | "complete" | "errored";
+    modify?: Modify;
+    as?: Connection;
+    then?: (reportId: string) => Promise<void>;
+  }
+  async function run(c: Connection, options: RunOptions = {}) {
     const reportId = crypto.randomUUID();
     await withOwnerDb((db) =>
       db.query("INSERT INTO reports (org_id, report_id, started_by, period_start, period_end) VALUES ($1, $2, $3, $4, $5)", [
@@ -104,7 +115,13 @@ describe.skipIf(!env.DATABASE_URL)("the sales report Workflow", () => {
       id: reportId,
       params: { tenant: { orgId: as.orgId, userId: as.userId, requestId: "test" }, reportId },
     });
-    await instance.waitForStatus(options.until ?? "complete");
+    const until = options.until ?? "saved";
+    if (options.then) {
+      await instance.waitForStepResult({ name: "save report" });
+      await options.then(reportId);
+    }
+    if (until === "saved") await instance.waitForStepResult({ name: "save report" });
+    else await instance.waitForStatus(until);
     return reportOf(reportId);
   }
 
@@ -178,6 +195,108 @@ describe.skipIf(!env.DATABASE_URL)("the sales report Workflow", () => {
     // Nobody else's company is affected.
     expect(await run(admin)).toMatchObject({ status: "awaiting_approval" });
   }, 60_000);
+
+  // --- Approval -------------------------------------------------------------------
+
+  // Calls approve_report, but holds its event back, so a test can change
+  // something between the approval and the publishing. Returns what delivers it.
+  async function approveButHold(admin: Connection, reportId: string): Promise<() => Promise<void>> {
+    let held: { type: string; payload: unknown } | undefined;
+    const get = vi.spyOn(env.SALES_REPORTS, "get").mockImplementation(
+      async () => ({ sendEvent: async (e: typeof held) => void (held = e) }) as never,
+    );
+    const reply = await callTool(admin.token, "approve_report", { run_id: reportId });
+    get.mockRestore();
+    expect(reply.result?.structuredContent?.outcome).toBe("approval_sent");
+    return async () => (await env.SALES_REPORTS.get(reportId)).sendEvent(held!);
+  }
+  // Adds someone to another user's company, as a member.
+  const join = (who: Connection, company: Connection) =>
+    env.AUTH_DB.prepare(`insert into "member" ("id", "organizationId", "userId", "role", "createdAt") values (?, ?, ?, 'member', ?)`)
+      .bind(crypto.randomUUID(), company.orgId, who.userId, new Date().toISOString())
+      .run();
+
+  it("publishes once an admin approves, and not before", async () => {
+    const admin = await newCompany("Abe Approves", false);
+    const report = await run(admin, {
+      until: "complete",
+      then: async (id) => {
+        expect((await reportOf(id)).status).toBe("awaiting_approval");
+        const reply = await callTool(admin.token, "approve_report", { run_id: id });
+        expect(reply.result?.structuredContent?.outcome).toBe("approval_sent");
+        // A second click changes nothing.
+        await callTool(admin.token, "approve_report", { run_id: id });
+      },
+    });
+    expect(report).toMatchObject({ status: "published", approved_by: admin.userId, reason: null });
+  }, 60_000);
+
+  it("doesn't publish if the approver is demoted between approving and publishing", async () => {
+    const admin = await newCompany("Dot Demoted", false);
+    const report = await run(admin, {
+      until: "complete",
+      then: async (id) => {
+        const deliver = await approveButHold(admin, id);
+        await setRole(admin, "member");
+        await deliver();
+      },
+    });
+    expect(report).toMatchObject({ status: "refused", reason: REPORT_REASONS.approverLostRole, approved_by: null });
+  }, 60_000);
+
+  it("doesn't publish if the approver, or the starter, is removed after the approval", async () => {
+    for (const leaver of ["approver", "starter"] as const) {
+      const admin = await newCompany(`Ada ${leaver}`, false);
+      const starter = await connectNewUser(`Stu ${leaver}`);
+      await join(starter, admin);
+      // Stu started a report in Ada's company.
+      const stu: Connection = { ...starter, orgId: admin.orgId };
+      const report = await run(stu, {
+        until: "complete",
+        then: async (id) => {
+          const deliver = await approveButHold(admin, id);
+          await removeMember(leaver === "approver" ? admin : stu);
+          await deliver();
+        },
+      });
+      expect(report, leaver).toMatchObject({
+        status: "refused",
+        reason: leaver === "approver" ? REPORT_REASONS.approverLostRole : REPORT_REASONS.starterLeft,
+        approved_by: null,
+      });
+    }
+  }, 90_000);
+
+  it("publishes a member's report when an admin approves it", async () => {
+    const admin = await newCompany("Ava Admin", false);
+    const starter = await connectNewUser("Moe Member");
+    await join(starter, admin);
+    const report = await run({ ...starter, orgId: admin.orgId }, {
+      until: "complete",
+      then: async (id) => void (await callTool(admin.token, "approve_report", { run_id: id })),
+    });
+    expect(report).toMatchObject({ status: "published", approved_by: admin.userId });
+  }, 60_000);
+
+  it("expires if nobody approves in time", async () => {
+    const report = await run(await newCompany("Tim Timeout", false), {
+      until: "complete",
+      modify: (m) => m.forceEventTimeout({ name: "wait for approval" }),
+    });
+    expect(report).toMatchObject({ status: "expired", reason: REPORT_REASONS.notApproved, approved_by: null });
+  }, 60_000);
+
+  it("retries a publish that fails, and marks the report failed if it never works", async () => {
+    const admin = await newCompany("Pat Publish", false);
+    const approve = async (id: string) => void (await callTool(admin.token, "approve_report", { run_id: id }));
+    const broken = new Error("Neon is asleep");
+    expect(
+      await run(admin, { until: "complete", then: approve, modify: (m) => m.mockStepError({ name: "publish report" }, broken, 1) }),
+    ).toMatchObject({ status: "published" });
+    expect(
+      await run(admin, { until: "errored", then: approve, modify: (m) => m.mockStepError({ name: "publish report" }, broken) }),
+    ).toMatchObject({ status: "failed", reason: REPORT_REASONS.broke, approved_by: null });
+  }, 90_000);
 
   it("won't touch a report that belongs to another company", async () => {
     const owner = await newCompany("Olive Owner");

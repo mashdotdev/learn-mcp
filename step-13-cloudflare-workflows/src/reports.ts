@@ -1,4 +1,4 @@
-// Sales reports (step 13): starting one, and reporting how it is going. The
+// Sales reports (step 13): starting one, checking on it and approving it. The
 // Workflow (src/report-workflow.ts) builds it in the background.
 //
 // A run ID comes from the user, so it proves nothing. Every function finds the
@@ -6,7 +6,7 @@
 // Workflow about it. Another company's run looks like one that doesn't exist.
 import { env } from "cloudflare:workers";
 import { forTenant } from "./db";
-import { REPORT_REASONS, type ReportContent } from "./report-workflow";
+import { APPROVAL_EVENT, REPORT_REASONS, type ReportApproval, type ReportContent } from "./report-workflow";
 import { type TenantContext, tenantEnvelope } from "./tenant";
 
 const TOP_SHOWN = 5;
@@ -92,7 +92,7 @@ const markFailed = (ctx: TenantContext, runId: string) =>
   forTenant(ctx, (db) =>
     db.query(
       `UPDATE reports SET status = 'failed', reason = $4
-       WHERE org_id = $1 AND report_id = $2 AND started_by = $3 AND status IN ('queued', 'running')`,
+       WHERE org_id = $1 AND report_id = $2 AND started_by = $3 AND status IN ('queued', 'running', 'awaiting_approval')`,
       [ctx.orgId, runId, ctx.userId, REPORT_REASONS.broke],
     ),
   );
@@ -115,13 +115,14 @@ async function launch(ctx: TenantContext, runId: string): Promise<boolean> {
 export async function startReport(ctx: TenantContext, period: Period): Promise<StartReportResult> {
   // Committed before the Workflow starts, so it always finds its report.
   let report = await recordReport(ctx, period);
-  if (report.status === "awaiting_approval") return { ok: true, runId: report.runId, outcome: "awaiting_approval" };
   if (!report.added) {
     const state = await runState(report.runId);
-    if (state === "alive" || state === "unknown") return { ok: true, runId: report.runId, outcome: "already_running" };
+    if (state === "alive" || state === "unknown") {
+      return { ok: true, runId: report.runId, outcome: report.status === "awaiting_approval" ? "awaiting_approval" : "already_running" };
+    }
     // Its run died before it could say so, and would block this period for good.
     // (A queued one with no run never began: it is started below.)
-    if (state === "dead" || report.status === "running") {
+    if (state === "dead" || report.status !== "queued") {
       await markFailed(ctx, report.runId);
       report = await recordReport(ctx, period);
     }
@@ -163,11 +164,11 @@ export async function getReportStatus(ctx: TenantContext, runId?: string): Promi
   if (!r) return null;
 
   let { status, reason } = r;
-  if (status === "queued" || status === "running") {
+  if (status === "queued" || status === "running" || status === "awaiting_approval") {
     // Did the run die before it could record why? Cloudflare's own error text
     // is never shown: it is for developers.
     const state = await runState(r.report_id);
-    if (state === "dead" || (state === "missing" && status === "running")) {
+    if (state === "dead" || (state === "missing" && status !== "queued")) {
       status = "failed";
       reason = REPORT_REASONS.broke;
     }
@@ -181,6 +182,38 @@ export async function getReportStatus(ctx: TenantContext, runId?: string): Promi
     error: reason,
     summary: r.content && summarize(r.content),
   };
+}
+
+export type ApproveResult =
+  | { ok: true; outcome: "approval_sent" | "already_published" }
+  // A status: the report isn't waiting for approval. "not_found": no such report
+  // in this company. "not_sent": its run couldn't be reached.
+  | { ok: false; reason: Status | "not_found" | "not_sent" };
+
+// Sends the approval the run is waiting for. The caller has checked that the
+// user is an admin; the run checks again before it publishes.
+export async function approveReport(ctx: TenantContext, runId: string): Promise<ApproveResult> {
+  // Found under row-level security, so it can only be this company's.
+  const { rows } = await forTenant(
+    ctx,
+    (db) => db.query<{ status: Status }>("SELECT status FROM reports WHERE org_id = $1 AND report_id = $2", [ctx.orgId, runId]),
+    { readOnly: true },
+  );
+  const status = rows[0]?.status;
+  if (!status) return { ok: false, reason: "not_found" };
+  if (status === "published") return { ok: true, outcome: "already_published" };
+  if (status !== "awaiting_approval") return { ok: false, reason: status };
+  // The approver comes from the verified context, never from input.
+  const payload: ReportApproval = { approverId: ctx.userId, requestId: ctx.requestId };
+  try {
+    const run = await env.SALES_REPORTS.get(runId);
+    // Sent twice, the run uses the first and ignores the second.
+    await run.sendEvent({ type: APPROVAL_EVENT, payload });
+    return { ok: true, outcome: "approval_sent" };
+  } catch (err) {
+    console.error(JSON.stringify({ event: "approval_not_sent", ...tenantEnvelope(ctx), runId, error: (err as Error).name }));
+    return { ok: false, reason: "not_sent" };
+  }
 }
 
 function currentStep(status: Status, totalPages: number | null, pagesRead: number): string | null {
@@ -210,11 +243,11 @@ export function reportText(s: ReportStatus): string {
     queued:
       "hasn't begun yet. Wait a few seconds before checking again. If it still hasn't begun after a minute, start_sales_report for the same period starts it properly, not twice",
     running: `is being built (${s.current_step}). Wait a few seconds before checking again`,
-    awaiting_approval: "is ready, but not published: it is waiting for a company admin's approval",
+    awaiting_approval: "is ready, but not published: it is waiting for a company admin to approve it with approve_report",
     published: "is published, so everyone in the company may see it",
     refused: "was stopped and not published",
     expired: "wasn't approved in time, so it was not published",
-    failed: "couldn't be built. start_sales_report can try again",
+    failed: "couldn't be finished. start_sales_report can try again",
   }[s.status];
   const lines = [`Sales report ${s.run_id} (${s.period.from} to ${s.period.to}) ${state}.${s.error ? ` Reason: ${s.error}` : ""}`];
   if (s.summary) {

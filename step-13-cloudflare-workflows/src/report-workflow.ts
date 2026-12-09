@@ -1,5 +1,5 @@
 // The generate_sales_report Workflow (step 13): builds a company's report on 12
-// months of sales, in saved steps.
+// months of sales, in saved steps, then waits for an admin to approve it.
 //
 // HOW IT RESUMES. Cloudflare saves what each step.do returns. After a crash, a
 // redeploy or a long wait it calls run() again from the top, and a finished step
@@ -41,11 +41,23 @@ const Params = z.object({
 });
 export type ReportParams = z.infer<typeof Params>;
 
+// The event approve_report sends (src/reports.ts). It says who approved, not
+// that they may: the publish step checks that itself.
+export const APPROVAL_EVENT = "report-approval";
+const Approval = z.object({ approverId: z.string().min(1), requestId: z.string() });
+export type ReportApproval = z.infer<typeof Approval>;
+
+// Long enough for a weekend. Cloudflare allows up to 365 days, but old figures
+// shouldn't be published by a late click.
+const APPROVAL_TIMEOUT = "3 days";
+
 // Fixed sentences: they reach the model through the report's status.
 export const REPORT_REASONS = {
   tooManyOrders: `There are more than ${(PAGE_SIZE * MAX_PAGES).toLocaleString("en-US")} orders in this period, too many for one report.`,
   starterLeft: "The person who started it is no longer in the company.",
-  broke: "It couldn't be built after several tries, because of a server problem.",
+  approverLostRole: "The person who approved it is no longer an admin of the company.",
+  notApproved: `Nobody approved it within ${APPROVAL_TIMEOUT}.`,
+  broke: "It couldn't be finished after several tries, because of a server problem.",
 } as const;
 
 // Amounts are in cents, so adding them up is exact.
@@ -97,7 +109,23 @@ export class GenerateSalesReport extends WorkflowEntrypoint<Env, ReportParams> {
 
       // Only a running report is changed, in one transaction. A repeat finds it
       // already saved and leaves it alone.
-      return await step.do("save report", RETRY, () => attempt(() => saveReport(params, plan, totals)));
+      const saved = await step.do("save report", RETRY, () => attempt(() => saveReport(params, plan, totals)));
+      if (saved.status !== "awaiting_approval") return saved;
+
+      // Sleeps here until approve_report sends the event. Waiting uses no CPU and
+      // needs no Worker in memory: Cloudflare keeps the results above, and calls
+      // run() again when the event comes. An event sent early is kept for us.
+      let approval: unknown;
+      try {
+        approval = (await step.waitForEvent("wait for approval", { type: APPROVAL_EVENT, timeout: APPROVAL_TIMEOUT })).payload;
+      } catch {
+        // Time ran out. A repeat finds the report already expired.
+        return await step.do("expire report", RETRY, () => attempt(() => expireReport(params)));
+      }
+
+      // Only a report awaiting approval is changed, in one transaction. A repeat
+      // finds it published or refused, and leaves it alone.
+      return await step.do("publish report", RETRY, () => attempt(() => publishReport(params, approval)));
     } catch (err) {
       // A step ran out of tries. Say so in Neon, where the user looks, then let
       // the run end as errored. A repeat changes nothing: the report is no
@@ -290,11 +318,53 @@ function saveReport(params: ReportParams, plan: Plan, totals: Computed): Promise
   });
 }
 
+function expireReport(params: ReportParams): Promise<{ status: string }> {
+  return inCompany(params, async (db) => {
+    const { status } = await lockReport(db, params);
+    if (status !== "awaiting_approval") return { status };
+    await db.query("UPDATE reports SET status = 'expired', reason = $3 WHERE org_id = $1 AND report_id = $2", [
+      params.tenant.orgId,
+      params.reportId,
+      REPORT_REASONS.notApproved,
+    ]);
+    return { status: "expired" };
+  });
+}
+
+function publishReport(params: ReportParams, payload: unknown): Promise<{ status: string }> {
+  const approval = Approval.safeParse(payload);
+  if (!approval.success) throw new NonRetryableError("The approval is malformed.");
+  const { approverId, requestId } = approval.data;
+  return inCompany(params, async (db) => {
+    const { orgId, userId } = params.tenant;
+    const { status } = await lockReport(db, params);
+    if (status !== "awaiting_approval") return { status };
+
+    // Being an admin when they approved isn't enough: are they one NOW? And is
+    // the person who started it still here? Read after any wait for the lock,
+    // right before publishing.
+    const approver = await getMembership(env.AUTH_DB, approverId, orgId);
+    const starter = await getMembership(env.AUTH_DB, userId, orgId);
+    const reason = approver?.role !== "admin" ? REPORT_REASONS.approverLostRole : !starter ? REPORT_REASONS.starterLeft : null;
+    const outcome = reason ? "refused" : "published";
+    if (reason) {
+      await db.query("UPDATE reports SET status = 'refused', reason = $3 WHERE org_id = $1 AND report_id = $2", [orgId, params.reportId, reason]);
+    } else {
+      await db.query(
+        "UPDATE reports SET status = 'published', approved_by = $3, published_at = now() WHERE org_id = $1 AND report_id = $2",
+        [orgId, params.reportId, approverId],
+      );
+    }
+    console.log(JSON.stringify({ event: "report_approval", orgId, userId: approverId, requestId, runId: params.reportId, outcome }));
+    return { status: outcome };
+  });
+}
+
 function recordFailure(params: ReportParams, reason: string): Promise<void> {
   return inCompany(params, async (db) => {
     await db.query(
       `UPDATE reports SET status = 'failed', reason = $4
-       WHERE org_id = $1 AND report_id = $2 AND started_by = $3 AND status IN ('queued', 'running')`,
+       WHERE org_id = $1 AND report_id = $2 AND started_by = $3 AND status IN ('queued', 'running', 'awaiting_approval')`,
       [params.tenant.orgId, params.reportId, params.tenant.userId, reason],
     );
   });
