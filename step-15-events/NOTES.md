@@ -40,8 +40,8 @@ I looked at two places:
 
 Whether a month has fired is not stored in a Durable Object. It is the outbox row's `dedupe_key` (`threshold:<YYYY-MM>`, unique per company), written **in the same transaction as the order that crossed the target**. Any other place has a gap:
 
-- A Durable Object flag set *after* the commit can be lost if the Worker dies between the two, so the event is never sent.
-- A flag set *before* the commit stays set when the order rolls back, so an event announces sales that never happened.
+- A Durable Object flag set _after_ the commit can be lost if the Worker dies between the two, so the event is never sent.
+- A flag set _before_ the commit stays set when the order rolls back, so an event announces sales that never happened.
 
 With the row in Neon, the order and its event commit together or not at all. Two orders crossing at once both see the total over the target; the unique key makes the second insert do nothing.
 
@@ -69,6 +69,72 @@ With the row in Neon, the order and its event commit together or not at all. Two
 So a slow webhook never blocks a tool call, a send that fails after the commit is retried rather than lost, and a rolled-back order never produces an event.
 
 Every event row and every queue message carries the step 7 tenant envelope (`orgId`, `userId`, `requestId`), and the consumer re-resolves the company from D1 (`tenantForJob`) before touching data.
+
+## From an event to a widget or a report task
+
+An event only says that something happened. What follows is an ordinary tool call the model makes, and `src/event-actions.ts` (`followUpsFor`) works out which calls fit and what their arguments are:
+
+| Event | Follow-up | Shows | Ask the user first? |
+| --- | --- | --- | --- |
+| `order.created` | `list_orders` with `customer` and `from = to = order_date` | the orders table widget | No: it only reads |
+| `sales.threshold_reached` | `get_sales_summary` with `group_by: "product"`, from the month's first day to today (or to its last day, once it is over) | the sales chart widget | No: it only reads |
+| `sales.threshold_reached` | `generate_sales_report` with `last_month` = the month, `months: 1` | a report task, then the status card through `get_report_status` | **Yes**: it writes a report and starts a Workflow. Only possible once the month is over (`available_from`) |
+
+The two rules behind this table:
+
+- **Receiving an event never authorizes an action** (the Events spec). A widget that only reads can open straight away. Anything that writes or runs a job is suggested with `needs_user_ok: true`, and the model asks first.
+- **The payload is data, not instructions.** The customer's name is text a user typed. It is only ever used as `list_orders`' search filter, cut to that tool's 100-character limit, and the event descriptions tell the model to treat it as data.
+
+The same guidance is in each event type's description in `events/list`, which is what a client with Events support (ChatGPT) reads. A client without it (Claude) will get the same follow-ups attached to each event by `list_recent_events` (prompt 6).
+
+### Example flow: the monthly target is reached
+
+Stockroom's sales manager subscribed to `sales.threshold_reached` in ChatGPT. A colleague then records an order in Claude, and that order takes December past the target.
+
+```mermaid
+sequenceDiagram
+    actor Colleague
+    participant Claude
+    participant Server as Stockroom MCP server
+    participant Neon
+    participant Queue as Events queue
+    participant ChatGPT
+    actor Manager
+
+    Colleague->>Claude: "Record 40 units of olive oil for Blue Bay Deli"
+    Claude->>Server: create_order
+    Server->>Neon: one transaction: the order + order.created + sales.threshold_reached (2026-12)
+    Server-->>Claude: order SO-10171 saved
+    Server->>Queue: publish (after the commit)
+    Queue->>Server: consumer: give pub_seq, find subscribers in this company
+    Server->>ChatGPT: signed webhook POST: sales.threshold_reached {month 2026-12, total, threshold}
+    ChatGPT->>Manager: "December just passed your 10,000 target"
+    ChatGPT->>Server: get_sales_summary {group_by product, 2026-12-01 to today}
+    Server-->>ChatGPT: sales chart widget
+    ChatGPT->>Manager: "Want the formal December report when the month closes?"
+    Manager->>ChatGPT: "Yes" (on or after 1 January)
+    ChatGPT->>Server: generate_sales_report {last_month 2026-12, months 1}
+    Server-->>ChatGPT: report task (Workflow run)
+    ChatGPT->>Server: get_report_status
+    Server-->>ChatGPT: status card, then the finished report for an admin to approve
+```
+
+The same flow in words:
+
+1. **The colleague's order** is saved in Claude. The order, its `order.created` event and the `sales.threshold_reached` event commit together in one transaction. `create_order` returns at once.
+2. **The queue consumer** publishes the event and finds the manager's webhook subscription in the company's `CompanyEvents` object. It re-checks that the manager is still a member, then POSTs the signed event.
+3. **ChatGPT's model reads the event** and the event type's description. It calls `get_sales_summary` for December by product, which only reads, so it can do this without asking. The manager sees the sales chart.
+4. **It offers the report but doesn't start it.** December is still running, so it offers the report for when the month is over. When the manager says yes on or after 1 January, it calls `generate_sales_report` with exactly the suggested arguments. That starts the step 14 report task, which a company admin still approves (step 13).
+
+### Example flow: a new order
+
+Someone watching `order.created` (for example with `min_total: 1000`, to hear only about large orders) gets `{order_no, order_date, total, currency, customer}`. The model calls `list_orders` with `customer` = that name and `from = to = order_date`, and the order opens in the orders table widget, where the user can sort and page.
+
+`test/event-actions.test.ts` checks every row of the table above. It calls each suggested tool through `/mcp` with exactly the suggested arguments:
+
+- the new order appears in `list_orders`;
+- the month's chart has products;
+- the report starts as a task and `get_report_status` follows it.
 
 ## Webhook URLs: checked by us
 
@@ -133,6 +199,7 @@ Only poll and webhook are offered (both event types list `delivery: ["poll", "we
   - verification, signed delivery, the same `webhook-id` on a duplicate delivery, unsubscribe;
   - no delivery to another company's subscriber;
   - termination when the owner leaves.
+- `test/event-actions.test.ts` (7 tests): the follow-ups for each event, and each suggested call made through `/mcp`.
 - `test/query-check.test.ts` now also checks that every `event_outbox` query names the company.
 
 ## Practice questions
