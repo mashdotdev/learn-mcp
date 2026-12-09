@@ -55,8 +55,8 @@ export function reportPeriod(lastMonth?: string, now = new Date()): Period | nul
 }
 
 // What Cloudflare says about a run. "unknown" covers Cloudflare not answering:
-// never a reason to call a run dead.
-async function runState(runId: string): Promise<"alive" | "dead" | "missing" | "unknown"> {
+// never a reason to call a run dead. Exported for the task view (step 14).
+export async function runState(runId: string): Promise<"alive" | "dead" | "missing" | "unknown"> {
   try {
     const { status } = await (await env.SALES_REPORTS.get(runId)).status();
     if (status === "unknown") return "unknown";
@@ -130,6 +130,20 @@ export async function startReport(ctx: TenantContext, period: Period): Promise<S
   if (await launch(ctx, report.runId)) return { ok: true, runId: report.runId, outcome: "started" };
   await markFailed(ctx, report.runId);
   return { ok: false };
+}
+
+// What start_sales_report says, and what generate_sales_report says to a client
+// without the Tasks extension (step 14): the run ID, and the tool to check it.
+export function startReportReply(started: Extract<StartReportResult, { ok: true }>, period: Period) {
+  const said = {
+    started: "Report started. It is being built in the background and isn't ready yet.",
+    already_running: "The user's report for this period is already being built, so nothing new was started.",
+    awaiting_approval: "The user's report for this period is already built and waiting for a company admin's approval, so nothing new was started.",
+  }[started.outcome];
+  return {
+    content: [{ type: "text" as const, text: `${said} Period: ${period.start} to ${period.end}. Run ID: ${started.runId}. Check it with get_report_status.` }],
+    structuredContent: { run_id: started.runId, outcome: started.outcome, period: { from: period.start, to: period.end } },
+  };
 }
 
 // The run asked for, or this user's latest. Null if there is none this user may
@@ -216,7 +230,7 @@ export async function approveReport(ctx: TenantContext, runId: string): Promise<
   }
 }
 
-function currentStep(status: Status, totalPages: number | null, pagesRead: number): string | null {
+export function currentStep(status: Status, totalPages: number | null, pagesRead: number): string | null {
   if (status === "queued") return "waiting to start";
   if (status === "awaiting_approval") return "waiting for approval";
   if (status !== "running") return null;
@@ -225,7 +239,7 @@ function currentStep(status: Status, totalPages: number | null, pagesRead: numbe
   return "computing totals and saving the report";
 }
 
-function summarize(content: ReportContent): NonNullable<ReportStatus["summary"]> {
+export function summarize(content: ReportContent): NonNullable<ReportStatus["summary"]> {
   // The earlier month wins a tie.
   const best = content.months.reduce((a, b) => (b.revenue > a.revenue ? b : a));
   return {

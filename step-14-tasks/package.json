@@ -22,7 +22,7 @@
     "db:connector": "node --env-file-if-exists=.dev.vars scripts/connector-password.ts",
     "auth:verify-email": "node scripts/verify-email.ts",
     "skills:check": "node scripts/check-skills.ts",
-    "tenant:set-tier":"node --env-file-if-exists=.dev.vars scripts/set-tier.ts"
+    "tenant:set-tier": "node --env-file-if-exists=.dev.vars scripts/set-tier.ts"
   },
   "dependencies": {
     "@better-auth/cimd": "1.7.29",
@@ -37,6 +37,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.10.3",
     "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/ext-tasks": "0.2.3",
     "@types/node": "26.6.11",
     "@types/pg": "8.23.1",
     "@types/react": "19.3.3",

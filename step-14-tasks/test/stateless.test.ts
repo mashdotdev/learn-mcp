@@ -130,6 +130,7 @@ describe("tool metadata", () => {
       "create_order",
       "describe_schema",
       "find_products",
+      "generate_sales_report",
       "get_company_settings",
       "get_import_status",
       "get_report_status",
@@ -147,7 +148,7 @@ describe("tool metadata", () => {
       "update_company_settings",
       "view_draft",
     ]);
-    const WRITES = ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "add_to_draft", "clear_draft", "submit_draft", "bulk_import_orders", "start_sales_report", "approve_report"];
+    const WRITES = ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "add_to_draft", "clear_draft", "submit_draft", "bulk_import_orders", "start_sales_report", "generate_sales_report", "approve_report"];
     for (const [name, tool] of tools) {
       if (WRITES.includes(name)) continue;
       expect(tool.annotations, name).toMatchObject({
@@ -200,6 +201,8 @@ describe("tool metadata", () => {
     expect(tools.get("bulk_import_orders")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     // Step 13: only adds a report, and a later call can add another.
     expect(tools.get("start_sales_report")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
+    // Step 14: the same report as a task, so the same hints.
+    expect(tools.get("generate_sales_report")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
     // Publishes: approving twice publishes once.
     expect(tools.get("approve_report")?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     // Takes someone's access away.
@@ -268,9 +271,13 @@ describe("tool metadata", () => {
     }
   });
 
-  it("gives every tool an output schema", async () => {
+  // Except generate_sales_report (step 14): to a client with MCP tasks it
+  // returns a task, which has no structured content, and the SDK refuses a
+  // result without it from a tool that declares an output schema.
+  it("gives every tool an output schema, except the one that returns a task", async () => {
     for (const tool of await listTools()) {
-      expect(tool.outputSchema, tool.name).toBeDefined();
+      if (tool.name === "generate_sales_report") expect(tool.outputSchema, tool.name).toBeUndefined();
+      else expect(tool.outputSchema, tool.name).toBeDefined();
     }
   });
 });

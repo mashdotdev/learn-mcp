@@ -8,7 +8,7 @@ import { copyDemoData } from "../src/demo-data";
 import { forTenant } from "../src/db";
 import { salesSummary } from "../src/questions";
 import { computeTotals, PAGE_SIZE, REPORT_REASONS, type ReportContent } from "../src/report-workflow";
-import { callTool } from "./mcp";
+import { callMethod, callTool, TASKS_CLIENT } from "./mcp";
 import { type Connection, connectNewUser, removeMember, setRole } from "./oauth";
 import { withOwnerDb } from "./owner-db";
 
@@ -304,4 +304,25 @@ describe.skipIf(!env.DATABASE_URL)("the sales report Workflow", () => {
     // A run carrying Oscar's company, aimed at Olive's report.
     expect(await run(owner, { as: other, until: "errored" })).toMatchObject({ status: "queued", content: null, reason: null });
   }, 60_000);
+
+  // Step 14: the whole task lifecycle on a real run. generate_sales_report
+  // returns a task at once; tasks/get follows the Workflow until the report is
+  // built, and the task's result is the saved report.
+  it("finishes a task when its Workflow has built the report", async () => {
+    const user = await newCompany("Theo Task");
+    const reply = await callTool(user.token, "generate_sales_report", { last_month: END.slice(0, 7) }, TASKS_CLIENT);
+    expect(reply.result).toMatchObject({ resultType: "task", status: "working" });
+    const taskId = reply.result!.taskId as string;
+    let task: Record<string, unknown> | undefined;
+    await vi.waitFor(
+      async () => {
+        task = (await callMethod(user.token, "tasks/get", { taskId }, taskId, TASKS_CLIENT)).result;
+        expect(task?.status).toBe("completed");
+      },
+      { timeout: 60_000, interval: 1_000 },
+    );
+    const saved = await reportOf(taskId);
+    expect(saved.status).toBe("awaiting_approval");
+    expect(task?.result).toMatchObject({ structuredContent: { run_id: taskId, summary: { orders: saved.content!.orders, revenue: saved.content!.revenue } } });
+  }, 90_000);
 });

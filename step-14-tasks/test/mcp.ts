@@ -4,16 +4,28 @@ import { exports } from "cloudflare:workers";
 
 const PROTOCOL_VERSION = "2026-07-28";
 
+// The client capabilities a request declares. Hosts without extensions send
+// {}; a host that supports MCP tasks (step 14) declares the Tasks extension.
+export const PLAIN_CLIENT = {};
+export const TASKS_CLIENT = { extensions: { "io.modelcontextprotocol/tasks": {} } };
+
 export interface ToolReply {
   result?: {
     isError?: boolean;
     content: { type: string; text: string }[];
     structuredContent?: Record<string, unknown>;
+    // A task (step 14): resultType "task", taskId, status and the rest.
+    [key: string]: unknown;
   };
-  error?: { code: number; message: string };
+  error?: { code: number; message: string; data?: unknown };
 }
 
-export async function callTool(token: string, name: string, args: Record<string, unknown>): Promise<ToolReply> {
+export async function callTool(
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+  clientCapabilities: Record<string, unknown> = PLAIN_CLIENT,
+): Promise<ToolReply> {
   const response = await exports.default.fetch("http://example.com/mcp", {
     method: "POST",
     headers: {
@@ -31,7 +43,7 @@ export async function callTool(token: string, name: string, args: Record<string,
       params: {
         _meta: {
           "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-          "io.modelcontextprotocol/clientCapabilities": {},
+          "io.modelcontextprotocol/clientCapabilities": clientCapabilities,
         },
         name,
         arguments: args,
@@ -54,7 +66,8 @@ export async function callMethod<T = Record<string, unknown>>(
   method: string,
   params: Record<string, unknown> = {},
   name?: string,
-): Promise<{ result?: T; error?: { code: number; message: string } }> {
+  clientCapabilities: Record<string, unknown> = PLAIN_CLIENT,
+): Promise<{ result?: T; error?: { code: number; message: string; data?: unknown } }> {
   const response = await exports.default.fetch("http://example.com/mcp", {
     method: "POST",
     headers: {
@@ -73,7 +86,7 @@ export async function callMethod<T = Record<string, unknown>>(
         ...params,
         _meta: {
           "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-          "io.modelcontextprotocol/clientCapabilities": {},
+          "io.modelcontextprotocol/clientCapabilities": clientCapabilities,
         },
       },
     }),

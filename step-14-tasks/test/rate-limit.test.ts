@@ -63,6 +63,7 @@ describe("the limit on write tools", () => {
       remove_member: { email: "b@example.com" },
       approve_report: { run_id: crypto.randomUUID() },
       start_sales_report: {},
+      generate_sales_report: {},
       submit_draft: {},
       update_company_playbook: { monthly_revenue_target: 1 },
       update_company_settings: { sales_threshold: 1 },

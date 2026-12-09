@@ -31,7 +31,7 @@ import { QUESTIONS, SUMMARY_GROUPS } from "../../src/questions";
 import { POLICY_SEARCH_SQL } from "../../src/retrieval";
 import { resolveTenant, tenantKey } from "../../src/tenant";
 import { COMPANY_PLAYBOOK_URI } from "../../src/skills";
-import { callMethod, callTool, type ToolReply } from "../mcp";
+import { callMethod, callTool, TASKS_CLIENT, type ToolReply } from "../mcp";
 import { BASE, browser, type Connection, connectNewUser } from "../oauth";
 import { withOwnerDb } from "../owner-db";
 import { embedProducts, loadPolicy } from "../policy-fixtures";
@@ -413,6 +413,46 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
     }
   }, 180_000);
 
+  // Step 14: a report started as an MCP task, by a client that supports Tasks.
+  // The run is held back (the test above runs real ones), so the task stays
+  // where it starts. A different period from the test above, so the two
+  // reports never meet.
+  it("starts a report task in the caller's company only, and nobody else can read it", async () => {
+    const ids = {} as Record<Side, string>;
+    const create = vi.spyOn(env.SALES_REPORTS, "create").mockImplementation(async () => undefined as never);
+    for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+      const smuggled = { org_id: conn(other).orgId, user_id: conn(other).userId, last_month: "2025-06" };
+      const reply = await callTool(conn(me).token, "generate_sales_report", smuggled, TASKS_CLIENT);
+      expect(reply.result?.resultType).toBe("task");
+      const id = (ids[me] = reply.result!.taskId as string);
+      expect(create.mock.calls.at(-1)![0]).toMatchObject({ id, params: { tenant: { orgId: conn(me).orgId, userId: conn(me).userId } } });
+      // Recorded in my company's database only.
+      const where = (side: Side) =>
+        withOwnerDb(async (db) => (await db.query("SELECT org_id, started_by FROM reports WHERE report_id = $1", [id])).rows, ownerUrl(side));
+      expect(await where(me)).toEqual([{ org_id: conn(me).orgId, started_by: conn(me).userId }]);
+      expect(await where(other)).toEqual([]);
+    }
+    create.mockRestore();
+    // My own task reads fine. The other company's real task ID gets exactly
+    // the answer a made-up one gets, and the Workflow is never asked about it.
+    const get = vi.spyOn(env.SALES_REPORTS, "get");
+    const tasksGet = async (me: Side, taskId: string) => callMethod(conn(me).token, "tasks/get", { taskId }, taskId, TASKS_CLIENT);
+    for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+      get.mockClear();
+      expect((await tasksGet(me, ids[me])).result).toMatchObject({ taskId: ids[me], status: "working" });
+      get.mockClear();
+      const refused = await tasksGet(me, ids[other]);
+      expect(refused.error).toMatchObject({ code: -32602, message: "Failed to retrieve task: Task not found" });
+      expect(refused).toEqual(await tasksGet(me, crypto.randomUUID()));
+      expect(get).not.toHaveBeenCalled();
+    }
+    get.mockRestore();
+    // Held back, these would block the period for good: mark them failed.
+    for (const me of ["A", "B"] as const) {
+      await withOwnerDb((db) => db.query("UPDATE reports SET status = 'failed', reason = 'test' WHERE report_id = $1", [ids[me]]), ownerUrl(me));
+    }
+  }, 60_000);
+
   // Step 12: queue messages that mix one company with another's import or user.
   it("saves nothing from a queue message that names another company's import or user", async () => {
     const send = vi.spyOn(env.ORDER_IMPORTS, "sendBatch").mockImplementation(async () => undefined as never);
@@ -483,6 +523,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "create_order",
       "describe_schema",
       "find_products",
+      "generate_sales_report",
       "get_company_settings",
       "get_import_status",
       "get_report_status",

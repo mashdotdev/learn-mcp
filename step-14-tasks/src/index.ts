@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
-import { type AuthInfo, McpServer } from "@modelcontextprotocol/server";
+import { type AuthInfo, type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { type Auth, createAuth, ORG_CLAIM } from "./auth";
@@ -40,7 +40,8 @@ import {
   thresholdsFor,
   TOP_K,
 } from "./retrieval";
-import { approveReport, getReportStatus, REPORT_STATUSES, reportPeriod, reportText, startReport } from "./reports";
+import { clientSupportsTasks, getReportTask, registerReportTasks, toCreateTaskResult } from "./report-tasks";
+import { approveReport, getReportStatus, REPORT_STATUSES, reportPeriod, reportText, startReport, startReportReply } from "./reports";
 import { describeSchema, TABLES } from "./schema-info";
 import { getSettings, type Settings, updateSettings } from "./settings";
 import { registerSkills } from "./skills";
@@ -1179,7 +1180,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Start a yearly sales report",
       description:
-        "Start building a formal sales report for the user's company, covering 12 full months: totals by month, product and customer. Use when the user asks for an annual, yearly or 12-month sales report. It returns a run ID at once, while the report is built in the background: check it with get_report_status. When built, it waits for a company admin's approval before the rest of the company can see it. If the user already has an unfinished report for the same period, that one is returned and no second one is started. For a quick answer or chart about any period, use get_sales_summary instead.",
+        "Start building a formal sales report for the user's company, covering 12 full months: totals by month, product and customer. Use when the user asks for an annual, yearly or 12-month sales report, if generate_sales_report isn't available or you need to check the report yourself. It returns a run ID at once, while the report is built in the background: check it with get_report_status. When built, it waits for a company admin's approval before the rest of the company can see it. If the user already has an unfinished report for the same period, that one is returned and no second one is started. For a quick answer or chart about any period, use get_sales_summary instead.",
       inputSchema: z.object({
         last_month: z
           .string()
@@ -1212,15 +1213,57 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       if (!started.ok) {
         return toolError("The report couldn't be started because of a temporary server problem. Try once more, and if it fails again, tell the user.");
       }
-      const said = {
-        started: "Report started. It is being built in the background and isn't ready yet.",
-        already_running: "The user's report for this period is already being built, so nothing new was started.",
-        awaiting_approval: "The user's report for this period is already built and waiting for a company admin's approval, so nothing new was started.",
-      }[started.outcome];
-      return {
-        content: [{ type: "text", text: `${said} Period: ${period.start} to ${period.end}. Run ID: ${started.runId}. Check it with get_report_status.` }],
-        structuredContent: { run_id: started.runId, outcome: started.outcome, period: { from: period.start, to: period.end } },
-      };
+      return startReportReply(started, period);
+    }),
+  );
+
+  // --- Sales reports as MCP tasks (step 14) ----------------------------------------
+  // The same report and Workflow as start_sales_report. To a client that declared
+  // the Tasks extension it returns a task (src/report-tasks.ts): the client then
+  // follows it with tasks/get and receives the report when it is built. To any
+  // other client it answers exactly like start_sales_report, so the step 13
+  // tools stay the fallback. No outputSchema: a task result has no structured
+  // content, and the SDK refuses a tool result without it when one is declared.
+  server.registerTool(
+    "generate_sales_report",
+    {
+      title: "Generate a yearly sales report",
+      description:
+        "Build a formal sales report for the user's company, covering 12 full months: totals by month, product and customer. Use when the user asks for an annual, yearly or 12-month sales report. If the host supports MCP tasks, the report is tracked as a task and its result arrives when it is built, with no need to call get_report_status. Otherwise it returns a run ID at once: check it with get_report_status. When built, it waits for a company admin's approval (approve_report) before the rest of the company can see it. If the user already has an unfinished report for the same period, that one is returned and no second one is started. For a quick answer or chart about any period, use get_sales_summary instead.",
+      inputSchema: z.object({
+        last_month: z
+          .string()
+          .regex(/^20[0-9]{2}-(0[1-9]|1[0-2])$/, { error: "last_month must be a month like '2026-11'." })
+          .optional()
+          .describe("The last of the 12 months, YYYY-MM. It must be over. Omit for the latest full month."),
+      }),
+      annotations: {
+        // Same as start_sales_report: it writes a report, adds only, and calling
+        // again after it finishes makes another.
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    safelyWrite("generate_sales_report", ctx, async ({ last_month }, request): Promise<CallToolResult> => {
+      const period = reportPeriod(last_month);
+      if (!period) {
+        return toolError(`last_month (${last_month}) isn't over yet, so its figures aren't complete. Omit last_month for the latest full month. Nothing was started.`);
+      }
+      // The report row is committed and its run started before we answer, so
+      // the task already exists when the client first asks about it.
+      const started = await startReport(ctx, period);
+      if (!started.ok) {
+        return toolError("The report couldn't be started because of a temporary server problem. Try once more, and if it fails again, tell the user.");
+      }
+      if (!clientSupportsTasks(request.mcpReq)) return startReportReply(started, period);
+      const found = await getReportTask(ctx, started.runId);
+      // Just recorded by this user, so it can't be missing or expired.
+      if (found.kind !== "found") throw new Error("The report just started wasn't found.");
+      // The SDK types a tool's result as CallToolResult, which has no task
+      // variant yet; the protocol layer passes resultType "task" through.
+      return toCreateTaskResult(found.task) as unknown as CallToolResult;
     }),
   );
 
@@ -1619,6 +1662,8 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
   // The skills this caller's company may use, served through the Skills over
   // MCP extension (src/skills.ts). Built from ctx, like every tool above.
   registerSkills(server, ctx);
+  // Step 14: tasks/get for sales reports, and the Tasks extension in the capabilities.
+  registerReportTasks(server, ctx);
 
   return server;
 }
