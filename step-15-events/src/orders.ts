@@ -23,6 +23,8 @@
 // handle that works for someone else is a handle nobody can reason about.
 import { z } from "zod";
 import type { Db } from "./db";
+import { recordOrderEvents } from "./outbox";
+import type { TenantEnvelope } from "./tenant";
 
 export interface OrderFilters {
   from?: string;
@@ -186,8 +188,10 @@ export interface CreatedOrder {
 // answers, not exceptions, so nothing is written and the transaction ends
 // cleanly.
 // alreadyRecorded: this draft's order was saved by an earlier call.
+// events: the outbox rows this transaction wrote (step 15), to be published
+// once it commits. None for an order that was already recorded.
 export type CreateOrderResult =
-  | { ok: true; order: CreatedOrder; alreadyRecorded: boolean }
+  | { ok: true; order: CreatedOrder; alreadyRecorded: boolean; events: number[] }
   | { ok: false; reason: string };
 
 // One order-creating transaction at a time per company, until this one ends (a
@@ -237,14 +241,18 @@ async function orderFromDraft(db: Db, orgId: string, draftId: string): Promise<C
 }
 
 // Must run inside one transaction for the caller's company (forTenant in db.ts).
-export async function createOrder(db: Db, orgId: string, input: NewOrderInput): Promise<CreateOrderResult> {
+// The envelope says whose request this is: its company is the order's, and
+// the events the order causes carry all three (step 15).
+export async function createOrder(db: Db, envelope: TenantEnvelope, input: NewOrderInput): Promise<CreateOrderResult> {
+  const { orgId } = envelope;
   if (input.draftId) {
     // Before anything else, and under the lock: a first attempt still running
     // is waited for, so two submits at once can't both find nothing. And a
     // product renamed since then can't turn a saved order into a refusal.
     await lockOrderNumbers(db, orgId);
     const saved = await orderFromDraft(db, orgId, input.draftId);
-    if (saved) return { ok: true, order: saved, alreadyRecorded: true };
+    // Its events were written with it the first time.
+    if (saved) return { ok: true, order: saved, alreadyRecorded: true, events: [] };
   }
 
   const customer = await db.query<{ customer_id: number; name: string; city: string }>(
@@ -309,16 +317,16 @@ export async function createOrder(db: Db, orgId: string, input: NewOrderInput): 
     throw new Error("Not every order line was inserted.");
   }
 
-  return {
-    ok: true,
-    alreadyRecorded: false,
-    order: {
-      order_no: orderNo,
-      order_date: input.orderDate,
-      customer: buyer.name,
-      city: buyer.city,
-      lines: lines.rows,
-      total: totalOf(lines.rows),
-    },
+  const created: CreatedOrder = {
+    order_no: orderNo,
+    order_date: input.orderDate,
+    customer: buyer.name,
+    city: buyer.city,
+    lines: lines.rows,
+    total: totalOf(lines.rows),
   };
+  // Step 15: the order's events, in this same transaction (the outbox). If
+  // anything after this point fails, they roll back with the order.
+  const events = await recordOrderEvents(db, envelope, created);
+  return { ok: true, alreadyRecorded: false, order: created, events };
 }

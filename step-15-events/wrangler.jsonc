@@ -64,11 +64,22 @@
       // Step 11: one UserState object per user per company (src/user-state.ts),
       // named org:<orgId>:user:<userId>. It runs in this same Worker.
       { "name": "USER_STATE", "class_name": "UserState" },
+      // Step 15: one CompanyEvents object per company (src/company-events.ts),
+      // named org:<orgId>: the company's webhook subscriptions.
+      { "name": "COMPANY_EVENTS", "class_name": "CompanyEvents" },
     ],
   },
   // Tells Cloudflare about new Durable Object classes, with SQLite storage (the
   // only kind on the Free plan). Never edit a deployed entry: add a new tag.
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["UserState"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["UserState"] },
+    { "tag": "v2", "new_sqlite_classes": ["CompanyEvents"] },
+  ],
+  // Step 15: every 5 minutes, the outbox sweeper (scheduled() in
+  // src/index.ts) publishes events whose queue message was lost, and deletes
+  // events older than 7 days. One of the 5 cron triggers the Free plan allows
+  // per account.
+  "triggers": { "crons": ["*/5 * * * *"] },
   // Step 12: bulk order imports. This Worker is both ends of the queue: a tool
   // sends messages (producer) and the queue() handler saves their rows later
   // (consumer). Create both queues before the first deploy:
@@ -80,6 +91,11 @@
     "producers": [
       // env.ORDER_IMPORTS.sendBatch(...) puts messages on the queue.
       { "binding": "ORDER_IMPORTS", "queue": "learn-mcp-step-15-order-imports" },
+      // Step 15: events to publish, and deliveries to make (src/outbox.ts,
+      // src/event-consumer.ts). Create both before the first deploy:
+      //   npx wrangler queues create learn-mcp-step-15-events
+      //   npx wrangler queues create learn-mcp-step-15-events-dlq
+      { "binding": "EVENTS", "queue": "learn-mcp-step-15-events" },
     ],
     "consumers": [
       {
@@ -112,6 +128,31 @@
         // retries, 5 minutes apart, outlast a database outage of 50 minutes.
         "max_retries": 10,
         "retry_delay": 300,
+        "max_concurrency": 1,
+      },
+      {
+        // Step 15: publishing and delivering events. Small batches that start
+        // within a second: an event is news, and each message is one quick
+        // database read or one webhook POST.
+        "queue": "learn-mcp-step-15-events",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        // 4 retries, so 5 tries: the handler sets each wait (30 s, 1, 2, 4
+        // minutes), inside the spec's advice of 3 to 5 tries over at most 10
+        // to 15 minutes.
+        "max_retries": 4,
+        "retry_delay": 30,
+        "max_concurrency": 2,
+        "dead_letter_queue": "learn-mcp-step-15-events-dlq",
+      },
+      {
+        // Deliveries that ran out of tries are given up on here, so the
+        // subscriber's cursor can move past them.
+        "queue": "learn-mcp-step-15-events-dlq",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 3,
+        "retry_delay": 60,
         "max_concurrency": 1,
       },
     ],

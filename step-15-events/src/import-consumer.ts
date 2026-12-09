@@ -20,6 +20,7 @@ import { type Db, forTenant } from "./db";
 import { getMembership } from "./members";
 import { ORDER_LIMITS } from "./order-limits";
 import { nextOrderNumber } from "./orders";
+import { kickPublish, recordThresholdReached } from "./outbox";
 import { tenantForJob } from "./tenant";
 
 const IMPORT_QUEUE = "learn-mcp-step-15-order-imports";
@@ -104,7 +105,10 @@ async function saveRows(message: Message): Promise<Outcome> {
   const { tenant, importId } = message;
   const company = await tenantForJob(env.AUTH_DB, tenant.orgId);
   if (!company) return "not_found";
-  return forTenant(company, async (db): Promise<Outcome> => {
+  // Step 15: the events these rows cause, written in the same transaction,
+  // published once it commits.
+  const events: number[] = [];
+  const outcome = await forTenant(company, async (db): Promise<Outcome> => {
     const found = await lockImport(db, message);
     if (!found) return "not_found";
     if (found.status !== "running") return "not_running";
@@ -124,9 +128,24 @@ async function saveRows(message: Message): Promise<Outcome> {
     }
 
     const rows = await rowsNotDone(db, message);
-    await recordRows(db, message, await saveOrders(db, tenant.orgId, rows));
+    const results = await saveOrders(db, tenant.orgId, rows);
+    await recordRows(db, message, results);
+
+    // Imported orders count toward each month's revenue target, so check
+    // every month they landed in. They send no order.created of their own:
+    // one import can save 500 orders (see src/events.ts).
+    const saved = new Set(results.filter((r) => "orderNo" in r).map((r) => r.row));
+    const months = new Set(
+      rows.flatMap((r) => (saved.has(r.row) && "values" in r ? [r.values.order_date.slice(0, 7)] : [])),
+    );
+    for (const month of [...months].sort()) {
+      const seq = await recordThresholdReached(db, tenant, month);
+      if (seq !== null) events.push(seq);
+    }
     return "saved";
   });
+  await kickPublish(tenant, events);
+  return outcome;
 }
 
 // --- The dead-letter queue --------------------------------------------------------

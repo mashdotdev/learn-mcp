@@ -82,6 +82,13 @@ export interface TenantMembership {
   dbBinding: string | null;
 }
 
+// Every company set up on this server, for background work that runs with no
+// person behind it (step 15's outbox sweeper). IDs only.
+export async function listTenantIds(db: D1Database): Promise<string[]> {
+  const { results } = await db.prepare(`select "org_id" as "orgId" from "tenants" order by "org_id"`).all<{ orgId: string }>();
+  return results.map((r) => r.orgId);
+}
+
 // Where a company's data lives, whoever is asking: for background work.
 export async function getTenantRow(
   db: D1Database,

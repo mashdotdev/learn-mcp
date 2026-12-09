@@ -47,7 +47,10 @@ import { describeSchema, TABLES } from "./schema-info";
 import { getSettings, type Settings, updateSettings } from "./settings";
 import { registerSkills } from "./skills";
 import { PLAYBOOK_LIMITS, Playbook, playbookChange, updatePlaybook } from "./playbook";
-import { resolveTenant, type TenantContext, tenantAuthExtra, tenantFrom } from "./tenant";
+import { resolveTenant, type TenantContext, tenantAuthExtra, tenantEnvelope, tenantFrom } from "./tenant";
+import { handleEventsQueue, isEventsQueue, sweepOutbox } from "./event-consumer";
+import { registerEventMethods } from "./event-methods";
+import { kickPublish } from "./outbox";
 import { orderFormChoices } from "./order-form";
 import { ORDER_LIMITS } from "./order-limits";
 import {
@@ -216,8 +219,15 @@ function checkOrderDate(order_date: string | undefined): { ok: true; date: strin
 // this throws, nobody knows: the connection may have dropped after the save.
 async function recordOrder(ctx: TenantContext, input: NewOrderInput): Promise<CreateOrderResult> {
   try {
-    // One transaction for the lookups, the order and all its lines.
-    return await forTenant(ctx, (db) => createOrder(db, ctx.orgId, input));
+    // One transaction for the lookups, the order, all its lines and its
+    // events (step 15: the outbox).
+    const envelope = tenantEnvelope(ctx);
+    const result = await forTenant(ctx, (db) => createOrder(db, envelope, input));
+    // Committed: now ask for its events to be published. A queue message,
+    // not the delivery itself, so a slow subscriber never slows this tool;
+    // and if the message is lost, the sweeper publishes them anyway.
+    if (result.ok) await kickPublish(envelope, result.events);
+    return result;
   } catch (err) {
     // A rule in the database refused the write (a check, a unique key or
     // a foreign key: Postgres codes 23xxx). Name the rule, never the row
@@ -1712,6 +1722,9 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
   registerSkills(server, ctx);
   // Step 14: tasks/get for sales reports, and the Tasks extension in the capabilities.
   registerReportTasks(server, ctx);
+  // Step 15: events/list, events/poll and webhook subscriptions, and the
+  // Events extension in the capabilities (src/event-methods.ts).
+  registerEventMethods(server, ctx);
 
   return server;
 }
@@ -1792,8 +1805,10 @@ const getMcpGate = () =>
     { resource: MCP_RESOURCE },
   ));
 
-// The Durable Object class (step 11). Cloudflare finds it by this export.
+// The Durable Object classes (steps 11 and 15). Cloudflare finds them by
+// these exports.
 export { UserState } from "./user-state";
+export { CompanyEvents } from "./company-events";
 
 // The Workflow class (step 13), found the same way.
 export { GenerateSalesReport } from "./report-workflow";
@@ -1819,6 +1834,10 @@ export default {
     }
     return handler(request, env, ctx);
   },
-  // Step 12: Cloudflare calls this with messages from either import queue.
-  queue: (batch) => handleQueue(batch),
+  // Step 12: Cloudflare calls this with messages from either import queue;
+  // step 15 adds the events queue and its dead letters.
+  queue: (batch) => (isEventsQueue(batch.queue) ? handleEventsQueue(batch) : handleQueue(batch)),
+  // Step 15: every 5 minutes (wrangler.jsonc triggers), publish events whose
+  // publishing was missed, and delete those past retention.
+  scheduled: (_controller, _env, ctx) => ctx.waitUntil(sweepOutbox()),
 } satisfies ExportedHandler<Env>;

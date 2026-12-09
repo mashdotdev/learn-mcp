@@ -27,6 +27,8 @@ const BUSINESS_TABLES = [
   "imports",
   "import_rows",
   "reports",
+  // Step 15: the events outbox.
+  "event_outbox",
 ];
 // The policy condition every business table must have, in both clauses.
 const COMPANY_RULE = /org_id = current_setting\('app\.tenant_id'::text, true\)/;
