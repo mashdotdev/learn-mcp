@@ -31,7 +31,7 @@ import { QUESTIONS, SUMMARY_GROUPS } from "../../src/questions";
 import { POLICY_SEARCH_SQL } from "../../src/retrieval";
 import { resolveTenant, tenantKey } from "../../src/tenant";
 import { COMPANY_PLAYBOOK_URI } from "../../src/skills";
-import { callMethod, callTool, TASKS_CLIENT, type ToolReply } from "../mcp";
+import { callMethod, callTool, TASKS_CLIENT, TASKS_FORM_CLIENT, type ToolReply } from "../mcp";
 import { BASE, browser, type Connection, connectNewUser } from "../oauth";
 import { withOwnerDb } from "../owner-db";
 import { embedProducts, loadPolicy } from "../policy-fixtures";
@@ -469,6 +469,52 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       await withOwnerDb((db) => db.query("UPDATE reports SET status = 'failed', reason = 'test' WHERE report_id = $1", [ids[me]]), ownerUrl(me));
     }
   }, 60_000);
+
+  // Step 14: real, live Workflow runs this time, one in the shared database
+  // and one in the dedicated one. Each waits for its starter to confirm an
+  // 18-month report, so it stays alive while the other company tries its ID.
+  it("refuses the other company's task ID for every task method, leaves its live run alone, and lets each starter cancel their own", async () => {
+    const ids = {} as Record<Side, string>;
+    const NOT_FOUND = { code: -32602, message: "Failed to retrieve task: Task not found" };
+    const taskOf = async (me: Side, taskId: string) => callMethod(conn(me).token, "tasks/get", { taskId }, taskId, TASKS_FORM_CLIENT);
+    const runStatus = async (id: string) => (await (await env.SALES_REPORTS.get(id)).status()).status;
+    for (const me of ["A", "B"] as const) {
+      const reply = await callTool(conn(me).token, "generate_sales_report", { last_month: "2025-03", months: 18 }, TASKS_FORM_CLIENT);
+      const id = (ids[me] = reply.result!.taskId as string);
+      await vi.waitFor(async () => expect((await taskOf(me, id)).result?.status).toBe("input_required"), { timeout: 60_000, interval: 1_000 });
+    }
+    for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+      const theirs = ids[other];
+      const random = crypto.randomUUID();
+      const calls = {
+        "tasks/get": { taskId: theirs },
+        "tasks/update": { taskId: theirs, inputResponses: { confirm_report_size: { action: "accept", content: { confirm: true } } } },
+        "tasks/cancel": { taskId: theirs },
+      } as const;
+      for (const [method, params] of Object.entries(calls)) {
+        const refused = await callMethod(conn(me).token, method, params, theirs, TASKS_FORM_CLIENT);
+        expect(refused.error, method).toMatchObject(NOT_FOUND);
+        // Exactly what a made-up ID gets, so a real ID gives nothing away.
+        expect(refused, method).toEqual(await callMethod(conn(me).token, method, { ...params, taskId: random }, random, TASKS_FORM_CLIENT));
+      }
+      // The widget's tool, and the step 13 status tool, refuse it too.
+      for (const tool of ["get_report_details", "get_report_status"]) {
+        const reply = (await callTool(conn(me).token, tool, { run_id: theirs })).result!;
+        expect(reply.isError, tool).toBe(true);
+      }
+      // Their run is still alive and still waiting for its own starter.
+      expect(await runStatus(theirs)).not.toBe("terminated");
+      expect((await taskOf(other, theirs)).result?.status).toBe("input_required");
+    }
+    // Each starter cancels their own: the task says why and the run is terminated.
+    for (const me of ["A", "B"] as const) {
+      expect((await callMethod(conn(me).token, "tasks/cancel", { taskId: ids[me] }, ids[me], TASKS_FORM_CLIENT)).error).toBeUndefined();
+      await vi.waitFor(async () => expect(await runStatus(ids[me])).toBe("terminated"), { timeout: 30_000, interval: 1_000 });
+      expect((await taskOf(me, ids[me])).result).toMatchObject({ status: "cancelled" });
+      const row = await withOwnerDb(async (db) => (await db.query("SELECT org_id, status FROM reports WHERE report_id = $1", [ids[me]])).rows, ownerUrl(me));
+      expect(row).toEqual([{ org_id: conn(me).orgId, status: "cancelled" }]);
+    }
+  }, 180_000);
 
   // Step 12: queue messages that mix one company with another's import or user.
   it("saves nothing from a queue message that names another company's import or user", async () => {

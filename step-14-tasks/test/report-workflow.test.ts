@@ -464,5 +464,56 @@ describe.skipIf(!env.DATABASE_URL)("the sales report Workflow", () => {
       interval: 1_000,
     });
     expect(await reportOf(taskId)).toMatchObject({ status: "cancelled", reason: REPORT_REASONS.cancelledByStarter, content: null });
+
+    // Cancelled is final: a late "yes" and a second cancel change nothing,
+    // and no report is ever saved.
+    const late = await callMethod(
+      user.token,
+      "tasks/update",
+      { taskId, inputResponses: { confirm_report_size: { action: "accept", content: { confirm: true } } } },
+      taskId,
+      TASKS_FORM_CLIENT,
+    );
+    expect(late.error).toBeUndefined();
+    expect((await callMethod(user.token, "tasks/cancel", { taskId }, taskId, TASKS_FORM_CLIENT)).error).toBeUndefined();
+    expect((await callMethod(user.token, "tasks/get", { taskId }, taskId, TASKS_FORM_CLIENT)).result).toMatchObject({ status: "cancelled" });
+    expect((await (await env.SALES_REPORTS.get(taskId)).status()).status).toBe("terminated");
+    expect(await reportOf(taskId)).toMatchObject({ status: "cancelled", content: null });
+  }, 120_000);
+
+  it("cancelling a task while it reads orders stops the run before it saves a report", async () => {
+    const user = await newCompany("Mo Midway");
+    // Hold the run on its first page: that read fails once, and the run then
+    // waits 10 seconds before retrying. The cancel lands in that wait, while
+    // the task is working, so this never races a run that finishes first.
+    const create = env.SALES_REPORTS.create.bind(env.SALES_REPORTS);
+    let held: Awaited<ReturnType<typeof introspectWorkflowInstance>> | undefined;
+    vi.spyOn(env.SALES_REPORTS, "create").mockImplementation(async (options) => {
+      held = await introspectWorkflowInstance(env.SALES_REPORTS, options!.id!);
+      await held.modify(async (m) => m.mockStepError({ name: "read orders page 1" }, new Error("held for the test"), 1));
+      return create(options);
+    });
+    try {
+      const reply = await callTool(user.token, "generate_sales_report", { last_month: END.slice(0, 7) }, TASKS_CLIENT);
+      const taskId = reply.result!.taskId as string;
+      await vi.waitFor(async () => expect((await reportOf(taskId)).status).toBe("running"), { timeout: 30_000, interval: 200 });
+      const working = (await callMethod(user.token, "tasks/get", { taskId }, taskId, TASKS_CLIENT)).result!;
+      expect(working).toMatchObject({ status: "working", statusMessage: expect.stringMatching(/reading orders, page 1 of/) });
+
+      expect((await callMethod(user.token, "tasks/cancel", { taskId }, taskId, TASKS_CLIENT)).error).toBeUndefined();
+      expect((await callMethod(user.token, "tasks/get", { taskId }, taskId, TASKS_CLIENT)).result).toMatchObject({
+        status: "cancelled",
+        statusMessage: expect.stringContaining(REPORT_REASONS.cancelledByStarter),
+      });
+      await vi.waitFor(async () => expect((await (await env.SALES_REPORTS.get(taskId)).status()).status).toBe("terminated"), {
+        timeout: 30_000,
+        interval: 1_000,
+      });
+      // Past the moment the retry would have run: still no report saved.
+      await new Promise((resolve) => setTimeout(resolve, 12_000));
+      expect(await reportOf(taskId)).toMatchObject({ status: "cancelled", content: null, pages_read: 0 });
+    } finally {
+      await held?.dispose();
+    }
   }, 120_000);
 });
