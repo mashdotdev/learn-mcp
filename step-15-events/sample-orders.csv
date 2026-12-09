@@ -1,0 +1,13 @@
+customer_email,order_date,product,quantity,unit_price
+orders@bluebaydeli.com,2025-05-06,Saffron 1g,2,13.50
+buying@cornerpantry.com,2025-05-09,Basmati Rice 5kg,10,11.00
+nobody@nowhere.example,2025-05-12,Saffron 1g,1,13.50
+coop@freshbasket.org,2025-05-15,Chickpeas 400g,48,1.05
+orders@bluebaydeli.com,2025-02-30,Green Tea 100 bags,4,6.50
+orders@hilltopmarket.com,2025-05-21,Extra Virgin Olive Oil 1L,6,9.80
+chef@harborbistro.com,2025-05-23,Moon Cheese 250g,3,5.00
+chef@harborbistro.com,2025-05-27,Dark Chocolate 100g,24,2.20
+buying@cornerpantry.com,2025-06-02,Dish Soap 750ml,0,2.70
+purchasing@riversidefoods.com,2025-06-05,Rolled Oats 1kg,20,3.25
+kitchen@oakandbarrel.com,2025-06-10,Salted Almonds 500g,5,$8.20
+orders@prairiepantry.com,2025-06-12,Green Tea 100 bags,5
