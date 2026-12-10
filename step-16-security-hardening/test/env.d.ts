@@ -4,6 +4,8 @@ declare namespace Cloudflare {
     TEST_MIGRATIONS: import("cloudflare:test").D1Migration[];
     // File name -> contents of every src/*.ts file.
     SOURCE_FILES: Record<string, string>;
+    // Path under widgets/src -> contents of every widget .ts/.tsx (step 16).
+    WIDGET_FILES: Record<string, string>;
     // "<set>/<file>.md" -> text of every policy in policies/ (step 8).
     POLICY_FILES: Record<string, string>;
     // The enterprise database's dev branch, as its owner (vitest.config.ts).

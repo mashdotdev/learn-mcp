@@ -250,9 +250,73 @@ describe("refused retries: the state is missing, changed, expired or someone els
   });
 });
 
-describe("two-call fallback, for clients without form elicitation", () => {
-  const confirmLater = (token: string, args: Record<string, unknown>) => callTool(token, "remove_member", args, {}, { confirm: false });
+// AGENTS.md "Authority at run time": a confirmation can wait minutes between
+// its two rounds, so the confirmed round re-checks who the user is NOW. A
+// valid seal never stands in for a current role.
+describe("authority at run time: removed or demoted between asking and confirming", () => {
+  it("refuses the confirmed call of an admin demoted meanwhile", async () => {
+    const { admin, target } = await adminWithMember("Demoted Mid");
+    const requestState = await askToRemove(admin, target);
+    await setRole(admin, "member");
+    const reply = await call(admin.token, "remove_member", { email: target.email }, { requestState, inputResponses: accepted(target.email) });
+    expect(textOf(reply)).toContain("Forbidden (403)");
+    expect(await isMember(admin.orgId, target.userId)).toBe(true);
+  });
 
+  it("refuses the confirmed call of an admin removed meanwhile, at the door", async () => {
+    const { admin, target } = await adminWithMember("Removed Mid");
+    // A second admin, so the company keeps one.
+    const other = await connectNewUser("Removed Mid Other");
+    await addMember(admin.orgId, other.userId, "admin");
+    const token = (await confirmLater(admin.token, { email: target.email })).result?.structuredContent?.confirmation_token;
+    await env.AUTH_DB.prepare(`delete from "member" where "userId" = ? and "organizationId" = ?`).bind(admin.userId, admin.orgId).run();
+    const reply = await confirmLater(admin.token, { email: target.email, confirmation_token: token, confirm: target.email });
+    // The /mcp gate re-reads membership on every request, so the tool never runs.
+    expect(reply.result).toBeUndefined();
+    expect(await isMember(admin.orgId, target.userId)).toBe(true);
+  });
+});
+
+// The other request kinds a removed member might still try with a token they
+// hold: task and event methods are refused at the same door as tools.
+describe("authority at run time: a removed member's tasks/* and events/* calls", () => {
+  it("refuses every one with 403, whatever it names", async () => {
+    const { admin } = await adminWithMember("Leaver");
+    const leaver = await connectNewUser("Leaver Two");
+    const token = await tokenIn(leaver, admin, "member");
+    await env.AUTH_DB.prepare(`delete from "member" where "userId" = ? and "organizationId" = ?`).bind(leaver.userId, admin.orgId).run();
+    const taskId = crypto.randomUUID();
+    for (const [method, params, name] of [
+      ["tasks/get", { taskId }, taskId],
+      ["tasks/cancel", { taskId }, taskId],
+      ["events/poll", { subscriptions: [] }, undefined],
+      ["events/subscribe", { name: "order.created", arguments: {} }, "order.created"],
+    ] as const) {
+      const response = await exports.default.fetch("http://example.com/mcp", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": PROTOCOL_VERSION,
+          "Mcp-Method": method,
+          ...(name ? { "Mcp-Name": name } : {}),
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: nextId++,
+          method,
+          params: { ...params, _meta: { "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION, "io.modelcontextprotocol/clientCapabilities": {} } },
+        }),
+      });
+      expect(response.status, method).toBe(403);
+    }
+  });
+});
+
+const confirmLater = (token: string, args: Record<string, unknown>) => callTool(token, "remove_member", args, {}, { confirm: false });
+
+describe("two-call fallback, for clients without form elicitation", () => {
   it("first returns a summary and a sealed token, and does nothing", async () => {
     const { admin, target } = await adminWithMember("Plain Ask");
     const first = await confirmLater(admin.token, { email: target.email });

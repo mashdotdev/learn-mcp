@@ -38,6 +38,7 @@ import { forTenant } from "./db";
 import { REPORT_REASONS, type ReportContent } from "./report-workflow";
 import { cancelReport, confirmReportSize, currentStep, REPORT_STATUSES, runState, summarize } from "./reports";
 import type { TenantContext } from "./tenant";
+import { q, UNTRUSTED_NOTICE } from "./untrusted";
 
 export const TASKS_EXTENSION = "io.modelcontextprotocol/tasks";
 const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities";
@@ -283,10 +284,12 @@ function builtText(b: z.infer<typeof BuiltReport>): string {
     `Sales report ${b.run_id} (${b.period.from} to ${b.period.to}, ${b.period.months} months) is built.`,
     `${orders} order(s), revenue ${revenue.toFixed(2)}.`,
     ...(best_month ? [`Best month: ${best_month.month} (${best_month.revenue.toFixed(2)}).`] : []),
-    ...(top_products.length > 0 ? [`Top products: ${top_products.map((p) => `${p.product} (${p.revenue.toFixed(2)})`).join("; ")}.`] : []),
-    ...(top_customers.length > 0 ? [`Top customers: ${top_customers.map((c) => `${c.customer} (${c.revenue.toFixed(2)})`).join("; ")}.`] : []),
+    ...(top_products.length > 0 ? [`Top products: ${top_products.map((p) => `${q(p.product)} (${p.revenue.toFixed(2)})`).join("; ")}.`] : []),
+    ...(top_customers.length > 0 ? [`Top customers: ${top_customers.map((c) => `${q(c.customer)} (${c.revenue.toFixed(2)})`).join("; ")}.`] : []),
     "The structured result holds the whole report: every month, and the top 20 products and customers.",
     "It isn't published yet: a company admin must approve it with approve_report before the rest of the company can see it. get_report_status shows whether it has been published.",
+    // Step 16: product and customer names are stored data (src/untrusted.ts).
+    UNTRUSTED_NOTICE,
   ].join("\n");
 }
 

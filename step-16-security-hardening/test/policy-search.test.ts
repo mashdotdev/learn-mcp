@@ -103,7 +103,8 @@ describe.skipIf(!env.DATABASE_URL)("search tools", () => {
       expect(sims).toEqual([...sims].sort((x, y) => y - x));
       for (const s of sims) expect(s).toBeGreaterThanOrEqual(thresholdsFor(TEST_EMBEDDING_MODEL).policy);
       // The text tells the model how to cite.
-      expect(reply.result?.content[0]?.text).toContain("Harbor Foods: Discount policy, line 5");
+      // Step 16: the title is stored text, so it arrives quoted (src/untrusted.ts).
+      expect(reply.result?.content[0]?.text).toContain('"Harbor Foods: Discount policy", line 5');
     });
 
     it("finds the right document for returns and credit questions", async () => {

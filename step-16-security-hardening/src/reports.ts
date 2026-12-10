@@ -8,6 +8,7 @@ import { env } from "cloudflare:workers";
 import { forTenant } from "./db";
 import { APPROVAL_EVENT, CONFIRMATION_EVENT, REPORT_REASONS, type ReportApproval, type ReportConfirmation, type ReportContent } from "./report-workflow";
 import { type TenantContext, tenantEnvelope } from "./tenant";
+import { q } from "./untrusted";
 
 const TOP_SHOWN = 5;
 
@@ -364,8 +365,8 @@ export function reportText(s: ReportStatus): string {
     const { orders, revenue, best_month, top_products, top_customers } = s.summary;
     lines.push(`${orders} order(s), revenue ${revenue.toFixed(2)}.`);
     if (best_month) lines.push(`Best month: ${best_month.month} (${best_month.revenue.toFixed(2)}).`);
-    if (top_products.length > 0) lines.push(`Top products: ${top_products.map((p) => `${p.product} (${p.revenue.toFixed(2)})`).join("; ")}.`);
-    if (top_customers.length > 0) lines.push(`Top customers: ${top_customers.map((c) => `${c.customer} (${c.revenue.toFixed(2)})`).join("; ")}.`);
+    if (top_products.length > 0) lines.push(`Top products: ${top_products.map((p) => `${q(p.product)} (${p.revenue.toFixed(2)})`).join("; ")}.`);
+    if (top_customers.length > 0) lines.push(`Top customers: ${top_customers.map((c) => `${q(c.customer)} (${c.revenue.toFixed(2)})`).join("; ")}.`);
   }
   return lines.join("\n");
 }

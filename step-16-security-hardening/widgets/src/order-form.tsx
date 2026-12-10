@@ -155,7 +155,9 @@ function OrderForm({ app, choices, onCreated }: { app: App; choices: OrderFormOu
           content: [
             {
               type: "text",
-              text: `The user recorded order ${order.order_no} in the order form: ${order.customer}, ${order.order_date}, ${order.lines.length} line(s), total ${order.total.toFixed(2)}.`,
+              // The customer's name is stored data, so it goes to the model
+              // quoted, as data (step 16, src/untrusted.ts).
+              text: `The user recorded order ${order.order_no} in the order form: customer ${JSON.stringify(order.customer)}, ${order.order_date}, ${order.lines.length} line(s), total ${order.total.toFixed(2)}.`,
             },
           ],
         })

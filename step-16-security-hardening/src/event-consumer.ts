@@ -38,6 +38,7 @@ import {
   type StoredEvent,
   unpublished,
 } from "./outbox";
+import { OUTBOX_SWEEPER } from "./service-identity";
 import { tenantForJob } from "./tenant";
 import { controlId, type Network, postSigned, REAL_NETWORK, webhookId } from "./webhooks";
 
@@ -238,14 +239,18 @@ function secretsOf(sub: Subscription): string[] {
 // --- The sweeper (every 5 minutes, by cron) ----------------------------------------------
 //
 // Runs with no person behind it, so it acts under its own service identity
-// (book lesson 20.14) and does only two things, company by company, each
-// inside that company's own transaction under row-level security:
+// (book lesson 20.14, src/service-identity.ts) and does only two things,
+// company by company, each inside that company's own transaction under
+// row-level security:
 //   - re-kicks events whose kick was lost (committed over a minute ago and
 //     still unpublished), with the envelope stored on the row;
 //   - deletes events past the retention period.
-// It never delivers anything itself and never decides who may receive an
-// event: publish and deliver do that, as for any other event.
-export const SWEEPER = "service:outbox-sweeper";
+// Step 16: its transactions run as the stockroom_sweeper database role
+// (migration 0017), which can read only those outbox columns and delete old
+// rows, so the label is enforced, not just logged. It never delivers anything
+// itself and never decides who may receive an event: publish and deliver do
+// that, re-checking the subscriber, as for any other event.
+export const SWEEPER = OUTBOX_SWEEPER.id;
 
 export async function sweepOutbox(): Promise<void> {
   const started = Date.now();
@@ -255,10 +260,14 @@ export async function sweepOutbox(): Promise<void> {
     try {
       const company = await tenantForJob(env.AUTH_DB, orgId);
       if (!company) continue;
-      const { lost, removed } = await forTenant(company, async (db) => ({
-        lost: await unpublished(db, orgId),
-        removed: await deleteExpired(db, orgId),
-      }));
+      const { lost, removed } = await forTenant(
+        company,
+        async (db) => ({
+          lost: await unpublished(db, orgId),
+          removed: await deleteExpired(db, orgId),
+        }),
+        { as: OUTBOX_SWEEPER },
+      );
       for (const { seq, envelope } of lost) await kickPublish(envelope, [seq]);
       kicked += lost.length;
       deleted += removed;

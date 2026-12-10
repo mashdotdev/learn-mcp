@@ -42,6 +42,7 @@
 // pointing at the dev branches (see scripts/tenant-databases.ts).
 import { env } from "cloudflare:workers";
 import { Client } from "pg";
+import type { ServiceIdentity } from "./service-identity";
 import type { TenantContext as FullTenantContext } from "./tenant";
 
 export type Db = Client;
@@ -106,7 +107,10 @@ function connectionStringFor(dbBinding: string): string {
 export async function forTenant<T>(
   ctx: TenantContext,
   fn: (db: Db) => Promise<T>,
-  options: { readOnly?: boolean } = {},
+  // `as`: a service identity (src/service-identity.ts) for work with no person
+  // behind it. The transaction then runs as that identity's own database
+  // role, which can do only what the job needs.
+  options: { readOnly?: boolean; as?: ServiceIdentity } = {},
 ): Promise<T> {
   if (!ctx.orgId) throw new Error("forTenant needs the caller's company.");
   // The router: this company's database, chosen before any connection opens.
@@ -120,6 +124,9 @@ export async function forTenant<T>(
   return withDb(connectionString, ctx.orgId, async (db) => {
     await db.query(options.readOnly ? "BEGIN READ ONLY" : "BEGIN");
     try {
+      // LOCAL: back to the connector role when this transaction ends, so the
+      // pooled connection never keeps it. The name is a fixed constant.
+      if (options.as) await db.query(`SET LOCAL ROLE ${options.as.dbRole}`);
       await db.query(
         "SELECT set_config('app.tenant_id', $1, true), set_config('statement_timeout', '5000', true), set_config('hnsw.iterative_scan', 'strict_order', true)",
         [ctx.orgId],

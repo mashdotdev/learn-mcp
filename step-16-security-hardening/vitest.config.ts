@@ -63,6 +63,13 @@ export default defineConfig({
               .filter((f) => f.endsWith(".ts"))
               .map((f) => [f, readFileSync(`src/${f}`, "utf8")]),
           ),
+          // Step 16: the widgets' source, for test/untrusted.test.ts (they
+          // must show data as text, never as HTML).
+          WIDGET_FILES: Object.fromEntries(
+            readdirSync("widgets/src", { recursive: true, encoding: "utf8" })
+              .filter((f) => f.endsWith(".tsx") || f.endsWith(".ts"))
+              .map((f) => [f.replace(/\\/g, "/"), readFileSync(`widgets/src/${f}`, "utf8")]),
+          ),
           // The sample policies, "<set>/<file>.md" -> text, for the splitter
           // tests (and later the retrieval tests).
           POLICY_FILES: Object.fromEntries(

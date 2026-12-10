@@ -86,10 +86,28 @@ describe.skipIf(!env.DATABASE_URL)("role check", () => {
        FROM pg_policies WHERE schemaname = 'public' AND tablename = ANY($1)`,
       [BUSINESS_TABLES],
     );
+    // Step 16: the outbox sweeper's service role (migration 0017) has its own
+    // policy on event_outbox, the same company rule, and none anywhere else.
+    // It can't widen the connector's access: the connector doesn't inherit
+    // that role (checked below).
+    const sweeper = policies.filter((p) => p.roles === "{stockroom_sweeper}");
+    expect(sweeper.map((p) => p.tablename)).toEqual(BUSINESS_TABLES.includes("event_outbox") ? ["event_outbox"] : []);
+    for (const p of sweeper) {
+      expect(p.qual).toMatch(COMPANY_RULE);
+      expect(p.with_check).toMatch(COMPANY_RULE);
+    }
+    const inherits = await query<{ inherit_option: boolean }>(
+      `SELECT a.inherit_option FROM pg_auth_members a
+       WHERE a.roleid = (SELECT oid FROM pg_roles WHERE rolname = 'stockroom_sweeper')
+         AND a.member = (SELECT oid FROM pg_roles WHERE rolname = $1)`,
+      [CONNECTOR],
+    );
+    expect(inherits).toEqual([{ inherit_option: false }]);
+
     for (const table of BUSINESS_TABLES) {
-      const mine = policies.filter((p) => p.tablename === table);
+      const mine = policies.filter((p) => p.tablename === table && p.roles !== "{stockroom_sweeper}");
       // Policies are OR-ed together: a second, wider policy would undo the
-      // first. Exactly one per table.
+      // first. Exactly one per table for the connector.
       expect(mine, table).toHaveLength(1);
       const [p] = mine;
       expect(p!.roles, table).toBe(`{${CONNECTOR}}`);
