@@ -180,7 +180,9 @@ describe.skipIf(!env.DATABASE_URL)("the sales report tools", () => {
     await sql("UPDATE reports SET status = 'expired', reason = 'x', published_at = NULL WHERE report_id = $1", [id]);
     expect((await approve(id)).content[0]!.text).toContain("'expired'");
     expect(sendEvent).toHaveBeenCalledTimes(2);
-  });
+    // Step 16: an approval now asks the user to confirm first, so each one is
+    // two calls and an extra report lookup on Neon.
+  }, 90_000);
 
   it("shows a colleague's report to admins, and to members only once it is published", async () => {
     const user = await newUser("Cole League");

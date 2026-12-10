@@ -7,6 +7,7 @@ import { createInsufficientScopeError } from "better-auth/oauth2";
 import { z } from "zod";
 import { type Auth, createAuth, ORG_CLAIM } from "./auth";
 import { inviteMember, listMyCompanies, removeMember } from "./company";
+import { confirmationInput, confirmFirst } from "./confirm";
 import { COMPARISONS, compareDesigns, comparisonHelp } from "./compare";
 import { CSV_COLUMNS, CSV_LIMITS, readOrdersCsv } from "./csv";
 import { forTenant } from "./db";
@@ -15,8 +16,8 @@ import { EmbeddingError } from "./embeddings";
 import { handleQueue } from "./import-consumer";
 import { getImportStatus, type ImportStatus, type StartOutcome, startImport } from "./imports";
 import { LIMITS, PassageError, splitIntoPassages } from "./passages";
-import { replacePolicyDocument } from "./policy-documents";
-import { listCompanyMembers } from "./members";
+import { findPolicyDocument, replacePolicyDocument } from "./policy-documents";
+import { findCompanyMember, listCompanyMembers } from "./members";
 import { renderPage } from "./pages";
 import { type CreatedOrder, createOrder, type CreateOrderResult, decodeCursor, listOrders, type NewOrderInput } from "./orders";
 import {
@@ -48,7 +49,7 @@ import { describeSchema, TABLES } from "./schema-info";
 import { CONNECT_SCOPES, requiredScopeFor, SCOPE, scopesToRequest, withToolScopes } from "./scopes";
 import { getSettings, type Settings, updateSettings } from "./settings";
 import { registerSkills } from "./skills";
-import { PLAYBOOK_LIMITS, Playbook, playbookChange, updatePlaybook } from "./playbook";
+import { getPlaybook, PLAYBOOK_LIMITS, Playbook, playbookChange, updatePlaybook } from "./playbook";
 import { resolveTenant, type TenantContext, tenantAuthExtra, tenantEnvelope, tenantFrom } from "./tenant";
 import { handleEventsQueue, isEventsQueue, sweepOutbox } from "./event-consumer";
 import { registerEventMethods } from "./event-methods";
@@ -109,7 +110,8 @@ function toolError(text: string) {
 //    took. Never the inputs, the results, SQL or a token: logs are read by
 //    people and systems that must not see one company's data.
 //    Outcomes: "ok", "refused" (the tool answered with a recoverable error,
-//    such as a 403 or a bad date range) and "failed" (it threw).
+//    such as a 403 or a bad date range), "input_required" (it asked the user
+//    to confirm first, step 16) and "failed" (it threw).
 //
 // 2. Turns an unexpected failure (a database that can't be reached, a query
 //    that breaks) into a safe, recoverable error instead of a thrown one. The
@@ -125,7 +127,7 @@ function safely<Args extends unknown[], Result extends object>(
 ): (...args: Args) => Promise<Result | ReturnType<typeof toolError>> {
   return async (...args) => {
     const started = Date.now();
-    const line = (outcome: "ok" | "refused" | "failed", extra: Record<string, unknown> = {}) =>
+    const line = (outcome: "ok" | "refused" | "input_required" | "failed", extra: Record<string, unknown> = {}) =>
       JSON.stringify({
         event: "tool_call",
         orgId: ctx.orgId,
@@ -138,7 +140,15 @@ function safely<Args extends unknown[], Result extends object>(
       });
     try {
       const result = await handler(...args);
-      console.log(line("isError" in result && result.isError === true ? "refused" : "ok"));
+      console.log(
+        line(
+          "resultType" in result && result.resultType === "input_required"
+            ? "input_required"
+            : "isError" in result && result.isError === true
+              ? "refused"
+              : "ok",
+        ),
+      );
       return result;
     } catch (err) {
       const e = err as { name?: string; code?: string; constraint?: string };
@@ -464,6 +474,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           .max(9_999_999_999.99, { error: "sales_threshold can be at most 9999999999.99." })
           .optional()
           .describe("Orders at or above this amount, in the company's currency, count as large sales."),
+        ...confirmationInput,
       }),
       outputSchema: z.object({ settings: settingsShape }),
       annotations: {
@@ -475,11 +486,28 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safelyWrite("update_company_settings", ctx, async (change) => {
+    safelyWrite("update_company_settings", ctx, async (args, request) => {
       if (ctx.role !== "admin") return forbiddenForMembers("change company settings");
+      const { confirmation_token: _token, confirm: _confirm, ...change } = args;
       if (change.currency === undefined && change.fiscal_year_start_month === undefined && change.sales_threshold === undefined) {
         return toolError("Nothing to change: pass at least one of currency, fiscal_year_start_month and sales_threshold.");
       }
+      // Step 16: the user confirms the exact change (src/confirm.ts).
+      const { settings: now } = await getSettings(ctx);
+      const changes = [
+        change.currency !== undefined && `currency ${now?.currency ?? "(not set)"} -> ${change.currency}`,
+        change.fiscal_year_start_month !== undefined &&
+          `fiscal year start month ${now?.fiscal_year_start_month ?? "(not set)"} -> ${change.fiscal_year_start_month}`,
+        change.sales_threshold !== undefined && `large-sale threshold ${now?.sales_threshold ?? "(not set)"} -> ${change.sales_threshold}`,
+      ].filter(Boolean);
+      const confirmed = await confirmFirst(ctx, request, {
+        tool: "update_company_settings",
+        args,
+        summary: `Change this company's settings, for everyone in it: ${changes.join("; ")}.`,
+        word: "UPDATE",
+        label: "Type UPDATE to save these settings",
+      });
+      if (!confirmed.ok) return confirmed.result;
       const result = await updateSettings(ctx, change);
       if (!result.ok) {
         return toolError(
@@ -501,7 +529,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Update company playbook",
       description: `Set the user's company's sales playbook: its monthly revenue target, its product terms and its sign-off steps. Company admins only; members get a permission error. Stockroom serves these to everyone in the company as the company-playbook skill. Pass only what changes; the first time, all three are required. Each term or step is one short line of plain text (no line breaks or backticks): at most ${PLAYBOOK_LIMITS.termsItems} terms of ${PLAYBOOK_LIMITS.termLength} characters and ${PLAYBOOK_LIMITS.stepsItems} steps of ${PLAYBOOK_LIMITS.stepLength} characters, and a list you pass replaces the current one. Confirm the new values with the user before calling. After a change, AI apps may ask each user to approve the updated skill again.`,
-      inputSchema: playbookChange,
+      inputSchema: playbookChange.extend(confirmationInput),
       outputSchema: z.object({ playbook: Playbook }),
       annotations: {
         readOnlyHint: false,
@@ -512,8 +540,9 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safelyWrite("update_company_playbook", ctx, async (change) => {
+    safelyWrite("update_company_playbook", ctx, async (args, request) => {
       if (ctx.role !== "admin") return forbiddenForMembers("change the company playbook");
+      const { confirmation_token: _token, confirm: _confirm, ...change } = args;
       if (
         change.monthly_revenue_target === undefined &&
         change.product_terms === undefined &&
@@ -521,6 +550,23 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       ) {
         return toolError("Nothing to change: pass at least one of monthly_revenue_target, product_terms and sign_off_steps.");
       }
+      // Step 16: the user confirms what is replaced (src/confirm.ts). Counts,
+      // not the admin's text, so the form can't be filled with injected words.
+      const now = await getPlaybook(ctx);
+      const changes = [
+        change.monthly_revenue_target !== undefined &&
+          `monthly revenue target ${now ? now.monthly_revenue_target.toFixed(2) : "(not set)"} -> ${change.monthly_revenue_target.toFixed(2)}`,
+        change.product_terms !== undefined && `replace the ${now?.product_terms.length ?? 0} product term(s) with ${change.product_terms.length}`,
+        change.sign_off_steps !== undefined && `replace the ${now?.sign_off_steps.length ?? 0} sign-off step(s) with ${change.sign_off_steps.length}`,
+      ].filter(Boolean);
+      const confirmed = await confirmFirst(ctx, request, {
+        tool: "update_company_playbook",
+        args,
+        summary: `Change the company playbook that everyone in this company gets as a skill: ${changes.join("; ")}. The previous values are overwritten.`,
+        word: "UPDATE",
+        label: "Type UPDATE to save the playbook",
+      });
+      if (!confirmed.ok) return confirmed.result;
       const result = await updatePlaybook(ctx, change);
       if (!result.ok) {
         return toolError(
@@ -613,6 +659,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           .email({ error: "email must be an email address like sam@example.com." })
           .max(254, { error: "email can be at most 254 characters." })
           .describe("The email address of the member to remove."),
+        ...confirmationInput,
       }),
       outputSchema: z.object({ email: z.string(), role: z.string() }),
       annotations: {
@@ -623,8 +670,22 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safelyWrite("remove_member", ctx, async ({ email }) => {
+    safelyWrite("remove_member", ctx, async (args, request) => {
       if (ctx.role !== "admin") return forbiddenForMembers("remove people");
+      const { email } = args;
+      // Step 16: the user confirms by typing the exact email (src/confirm.ts).
+      // Only the email and role are shown, never the person's display name,
+      // which anyone can set and so could carry injected text.
+      const target = await findCompanyMember(env.AUTH_DB, ctx.orgId, email);
+      if (!target) return toolError(`No member of this company has the email ${email}. Check the address with list_company_members.`);
+      const confirmed = await confirmFirst(ctx, request, {
+        tool: "remove_member",
+        args,
+        summary: `Remove ${target.email} (${target.role}) from this company. They lose access to its data on their next request, from every app, and their connections to it are revoked. Only inviting them again undoes it.`,
+        word: target.email,
+        label: "Type the member's email address to remove them",
+      });
+      if (!confirmed.ok) return confirmed.result;
       const result = await removeMember(getAuth(), ctx, email);
       if (!result.ok) {
         return toolError(
@@ -1015,7 +1076,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       title: "Clear the draft order",
       description:
         "Throw away the user's whole draft order. It can't be undone, so only call this when the user asks to discard it or start over, or has agreed to rebuild it to correct a line: confirm with them first. It never changes a recorded order. submit_draft clears the draft by itself, so don't call this after it.",
-      inputSchema: z.object({}),
+      inputSchema: z.object({ ...confirmationInput }),
       outputSchema: z.object({ cleared: z.boolean() }),
       annotations: {
         readOnlyHint: false,
@@ -1026,7 +1087,21 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safelyWrite("clear_draft", ctx, async () => {
+    safelyWrite("clear_draft", ctx, async (args, request) => {
+      // Step 16: the user confirms before the draft is thrown away
+      // (src/confirm.ts). No draft, nothing to lose, nothing to confirm.
+      const draft = await userState(ctx).getDraft();
+      if (draft) {
+        const units = draft.items.reduce((sum, i) => sum + i.quantity, 0);
+        const confirmed = await confirmFirst(ctx, request, {
+          tool: "clear_draft",
+          args,
+          summary: `Throw away the draft order for ${draft.customerEmail ?? "no customer yet"}: ${draft.items.length} line(s), ${units} unit(s) in all. It can't be recovered. Recorded orders aren't touched.`,
+          word: "CLEAR",
+          label: "Type CLEAR to throw the draft away",
+        });
+        if (!confirmed.ok) return confirmed.result;
+      }
       const cleared = await userState(ctx).clearDraft();
       const text = !cleared
         ? "There was no draft order to clear."
@@ -1109,6 +1184,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           .min(1, { error: "csv is empty." })
           .max(CSV_LIMITS.maxBytes, { error: `csv can be at most ${CSV_LIMITS.maxBytes} characters. Split it into smaller files.` })
           .describe("The CSV text, header line first. Put values that contain a comma in double quotes."),
+        ...confirmationInput,
       }),
       outputSchema: z.object({
         import_id: z.string(),
@@ -1118,18 +1194,32 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       annotations: {
         // It writes, so hosts should ask before running it.
         readOnlyHint: false,
-        // It only adds orders.
-        destructiveHint: false,
+        // It only adds orders, but they can't be removed with any tool and
+        // their prices come from the file, so hosts should treat it as
+        // destructive (step 16; it also asks the user to confirm).
+        destructiveHint: true,
         // The same file twice is one import.
         idempotentHint: true,
         // It only touches this server's own queue and database.
         openWorldHint: false,
       },
     },
-    safelyWrite("bulk_import_orders", ctx, async ({ csv }) => {
+    safelyWrite("bulk_import_orders", ctx, async (args, request) => {
       if (ctx.role !== "admin") return forbiddenForMembers("import orders");
-      const file = readOrdersCsv(csv);
+      const file = readOrdersCsv(args.csv);
       if (!file.ok) return toolError(`${file.reason} Nothing was imported.`);
+      // Step 16: the user confirms the import (src/confirm.ts). The seal is
+      // bound to a hash of this exact CSV, so a confirmed file can't be
+      // swapped for another.
+      const dates = file.rows.flatMap((r) => ("values" in r ? [r.values.order_date] : [])).sort();
+      const confirmed = await confirmFirst(ctx, request, {
+        tool: "bulk_import_orders",
+        args,
+        summary: `Import ${file.rows.length} order row(s)${dates.length > 0 ? `, dated ${dates[0]} to ${dates[dates.length - 1]},` : ""} into this company's sales records, at the unit prices in the file. Imported orders can't be removed with any Stockroom tool.`,
+        word: "IMPORT",
+        label: "Type IMPORT to import these orders",
+      });
+      if (!confirmed.ok) return confirmed.result;
       const started = await startImport(ctx, file.rows);
       if (!started.ok) {
         return toolError(
@@ -1385,6 +1475,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         run_id: z
           .uuid({ error: "run_id must be a run ID from start_sales_report or get_report_status." })
           .describe("The run ID of the report to approve."),
+        ...confirmationInput,
       }),
       outputSchema: z.object({
         run_id: z.string(),
@@ -1400,8 +1491,23 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safelyWrite("approve_report", ctx, async ({ run_id }) => {
+    safelyWrite("approve_report", ctx, async (args, request) => {
       if (ctx.role !== "admin") return forbiddenForMembers("approve sales reports");
+      const { run_id } = args;
+      // Step 16: the user confirms before a report goes to everyone
+      // (src/confirm.ts). Only a report that is waiting for approval asks;
+      // approveReport answers every other case below, changing nothing.
+      const report = await getReportStatus(ctx, run_id);
+      if (report?.status === "awaiting_approval") {
+        const confirmed = await confirmFirst(ctx, request, {
+          tool: "approve_report",
+          args,
+          summary: `Publish the sales report for ${report.period.from} to ${report.period.to} to everyone in this company. Publishing can't be undone.`,
+          word: "PUBLISH",
+          label: "Type PUBLISH to publish the report",
+        });
+        if (!confirmed.ok) return confirmed.result;
+      }
       const result = await approveReport(ctx, run_id);
       if (!result.ok) {
         return toolError(
@@ -1669,6 +1775,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
             error: `text can be at most ${LIMITS.maxChars} characters. Split the policy into several smaller documents (for example discounts, returns, credit-terms) and add each one.`,
           })
           .describe("The document: one numbered rule per line."),
+        ...confirmationInput,
       }),
       outputSchema: z.object({
         document: z.string(),
@@ -1687,14 +1794,30 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safelyWrite("add_policy_document", ctx, async ({ document, title, text }) => {
+    safelyWrite("add_policy_document", ctx, async (args, request) => {
       if (ctx.role !== "admin") return forbiddenForMembers("add or replace policy documents");
+      const { document, title, text } = args;
       let passages;
       try {
         passages = splitIntoPassages(text);
       } catch (err) {
         if (err instanceof PassageError) return toolError(`${err.message} Nothing was changed.`);
         throw err;
+      }
+      // Step 16: replacing deletes the current rules, so the user confirms by
+      // typing the document's name (src/confirm.ts). A new document only adds,
+      // so it doesn't ask. (Checked before embedding, so a refused or
+      // unanswered confirmation costs no Workers AI calls.)
+      const current = await forTenant(ctx, (db) => findPolicyDocument(db, ctx.orgId, document));
+      if (current) {
+        const confirmed = await confirmFirst(ctx, request, {
+          tool: "add_policy_document",
+          args,
+          summary: `Replace the policy document "${document}" (version ${current.version}, ${current.rules} rule(s)) with this text's ${passages.length} rule(s). Its current rules are deleted, and search_sales_policy will no longer cite them.`,
+          word: document,
+          label: "Type the document's name to replace it",
+        });
+        if (!confirmed.ok) return confirmed.result;
       }
       // Embed every rule before the transaction opens, so no transaction
       // waits on Workers AI, and a failed embedding changes nothing.

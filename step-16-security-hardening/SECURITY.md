@@ -2,7 +2,7 @@
 
 This document is for Stockroom and its customers' security reviewers. It lists what this MCP server protects, who might attack it, every way into it, and the risks that matter most, ranked. Every claim points to the code (`file:line`), so a reviewer can check it.
 
-Status: **threat model written; risk 2 (tokens and scopes) fixed, the rest in progress.** The **Fix** and **Test** columns in [section 7](#7-top-risks-ranked) say which hardening prompt will deal with each risk. [Section 11](#11-fix-log) records each fix and the test that proves it as the work lands.
+Status: **threat model written; risk 2 (tokens and scopes) fixed; risk 1's confirmations in place (its injected-text half is prompt 5); the rest in progress.** The **Fix** and **Test** columns in [section 7](#7-top-risks-ranked) say which hardening prompt will deal with each risk. [Section 11](#11-fix-log) records each fix and the test that proves it as the work lands.
 
 ## 1. Scope and method
 
@@ -129,7 +129,7 @@ L = likelihood, I = impact. The prompt numbers refer to this step's README: 3 to
 
 | # | Risk | Attacker → path | L | I | Fix (planned) | Test (planned) |
 |---|---|---|---|---|---|---|
-| 1 | Prompt injection turns into an unconfirmed, consequential write | A7 → text the model reads → a destructive tool | High | High | Prompts 4 and 5 | Injected name doesn't cause a write; a changed, expired or cross-company confirmation is refused |
+| 1 | Prompt injection turns into an unconfirmed, consequential write | A7 → text the model reads → a destructive tool | High | High | **Confirmations done** (prompt 4, [fix log](#11-fix-log)); injected text: prompt 5 | `test/confirmations.test.ts`; injected name doesn't cause a write (prompt 5) |
 | 2 | Every token has full power: no scopes per tool, no step-up | A9, A6 → a stolen or over-shared admin token | Medium | High | **Fixed** (prompt 3): three scopes, per-tool checks, admin by step-up ([fix log](#11-fix-log)) | `test/scopes.test.ts` |
 | 3 | Outbound webhooks can be abused (SSRF, amplification, memory) | A2, A8 → `events/subscribe` | Medium | Medium-High | Prompts 5 and 6 | Subscribe is rate-limited; a large response body isn't read; the cursor reveals no IDs |
 | 4 | Admins have too much power, with no lasting audit trail | A5, A9 → `remove_member`, `invite_member`, Better Auth org endpoints | Medium | High | Prompts 4 and 6 | A last-admin or founder removal needs confirmation; every write leaves an audit record |
@@ -153,6 +153,8 @@ A model can be steered by text inside tool results (OWASP LLM01, book lesson 17.
 - **`invite_member`** with role `admin` (`src/index.ts:538`), and `clear_draft`, `submit_draft`, `create_order`.
 
 The only confirmation in the server is the size check for reports over 12 months (`src/report-tasks.ts:222-251`). There is **no sealed `requestState`** anywhere.
+
+**Update (prompt 4):** seven tools now ask the person before acting, through `confirmFirst` in `src/confirm.ts`: `remove_member` (type the member's email), `bulk_import_orders` (IMPORT), `approve_report` (PUBLISH, only when the report is waiting for approval), `add_policy_document` (the document's name, only when it replaces one), `update_company_settings` and `update_company_playbook` (UPDATE), and `clear_draft` (CLEAR, only when there is a draft). `bulk_import_orders` is now annotated `destructiveHint: true`. See the fix log for how the seal works. Not confirmed, by choice: `create_order` and `submit_draft` (they only add an order, and the order form's button is the person's own confirmation) and `invite_member` (an invitation does nothing until the invitee accepts it, and admin invites need the admin scope).
 
 Text other people wrote reaches the model **unquoted** in several places. Any of it can carry an instruction:
 
@@ -272,7 +274,7 @@ Mostly handled and tested (section 6). The gaps:
 | **Stale authority: removed user** | Membership re-read on every request; re-checked before each background write. | `cross-tenant.test.ts:999`, `auth.test.ts:86`, `import-consumer.test.ts:160`, `report-workflow.test.ts:200,259,379`, `event-outbox.test.ts:375` |
 | **Stale authority: demoted admin** | Role re-read on every request; import and publish re-check admin. | `import-consumer.test.ts:160`, `report-workflow.test.ts:246`, `isolation.test.ts:69` |
 | **Stale authority through `events/*`, `tasks/*`, drafts and subscriptions** | Request gate only; leftovers stay until their time-to-live (risk 8). | Planned (prompt 5) |
-| **Confirmation replayed by another company's user** | No confirmations yet. | Planned (prompt 4) |
+| **Confirmation replayed by another company's user** | Every seal is bound to the company, the user, the tool and a hash of the arguments (`confirmationBinding` in `src/confirm.ts`). | `confirmations.test.ts`: "refuses a confirmation replayed by a user from another company" (form and token), plus a colleague in the same company and the same user in their other company |
 
 ## 9. Mapping to the MCP security documents
 
@@ -291,6 +293,8 @@ Mostly handled and tested (section 6). The gaps:
 | **State handle hijacking:** a handle is never authentication; bind it to the user | Done for reports, imports, tasks and drafts; cursors are bound but not signed | Section 8 |
 | **Scope minimisation and step-up** | Done: connect with read and write, admin by a 403 `insufficient_scope` challenge; admin isn't advertised | `src/scopes.ts`, `test/scopes.test.ts` |
 | **Mix-up attacks** (`iss` in the response) | Client-side concern; our authorization server is the only one for this resource | — |
+| **`requestState` is attacker-controlled:** integrity-protect it, bind it to the principal, short TTL, digest of the request (MRTR) | Done: SDK v2 `createRequestStateCodec` (HMAC-SHA256, constant-time check) under the `REQUEST_STATE_KEY` secret, 5-minute expiry, bound to company, user, tool and an argument hash | `src/confirm.ts`, `test/confirmations.test.ts` |
+| **Elicitation form mode never asks for passwords, tokens or payment details** (MUST NOT) | Done: the only field is a word or name to type | `src/confirm.ts`, `test/confirmations.test.ts` |
 | **Short-lived tokens, refresh rotation** | Access tokens last 1 h (Better Auth default, not set in our code); the provider rotates refresh tokens on use | Risk 2 |
 | **No protocol sessions** (2026-07-28) | Done: stateless handler, state in explicit handles | `createMcpHandler` in `src/index.ts` |
 
@@ -308,6 +312,7 @@ Mostly handled and tested (section 6). The gaps:
 - **Timing differences.** "Not found" for another company's ID versus your own expired one may differ in timing (TENANCY.md). The IDs are random UUIDs, so guessing is impractical.
 - **The DNS-rebinding race on webhooks,** until egress pinning is available on Workers. Cloudflare's own egress is the second guard (`src/webhooks.ts:19-22`).
 - **Shared sample staging table.** It holds no customer data.
+- **A confirmation can be used more than once within its 5 minutes,** by the same person, for the very same call. The spec says single use needs server-side storage, and the server is stateless. Every confirmed tool is idempotent (the same import, removal, approval or settings twice change nothing more), so a replay repeats nothing.
 
 ## 11. Fix log
 
@@ -318,3 +323,4 @@ Filled in as each hardening prompt lands. A risk counts as fixed only when its t
 | 2 | Three OAuth scopes; one table gives every tool its scope, enforced by SDK v2 `requireScopes` before the handler; gate requires `stockroom:read` for every request and `stockroom:write` for `events/subscribe`, `events/unsubscribe`, `tasks/update`, `tasks/cancel`; 403 challenges name the whole scope set to ask for; admin by step-up (not advertised, not in the connect challenge); consent page lists permissions in plain English | `src/scopes.ts`, `src/index.ts` (gate), `src/auth.ts`, `src/pages.ts` | `test/scopes.test.ts`: every tool has a scope; read-only and read-write tokens refused (403) for each higher tool; a member with the admin scope still refused by role; discovery hides admin | Fixed |
 | 2 | Token checks proven: wrong audience, our own server's non-`/mcp` audience, wrong issuer and expired token all 401 `invalid_token`; a missing token's 401 names the scopes to ask for | `src/index.ts` (gate comments) | `test/scopes.test.ts` "the token" | Fixed |
 | 2 | No passthrough: the raw token isn't handed past the gate (`authInfo.token` is empty); source checks that nothing reads the Authorization header or sends one | `src/index.ts` | `test/scopes.test.ts` "no token passthrough" | Fixed |
+| 1, 4 | Seven destructive tools ask the person first: a form-mode elicitation (`input_required`) saying exactly what will happen and asking them to type a word, email or document name, or, for clients without forms, a two-call fallback (summary plus sealed `confirmation_token`, then the token and the typed word). Seals come from SDK v2 `createRequestStateCodec` under the `REQUEST_STATE_KEY` secret, expire after 5 minutes and are bound to `stockroom.confirm.v1`, `org:<orgId>`, `user:<userId>`, `tool:<name>` and `args:<SHA-256 of the canonical arguments>`. A missing, altered, expired, mismatched or wrong-path seal is refused and nothing changes. The form never asks for a secret. `bulk_import_orders` is marked destructive | `src/confirm.ts`, `src/index.ts`, `src/members.ts`, `src/policy-documents.ts` | `test/confirmations.test.ts`: missing, altered, expired, changed arguments, colleague, other company (form and token), wrong path, wrong word, decline and cancel; the binding's exact contents; the state hides the IDs | Fixed |

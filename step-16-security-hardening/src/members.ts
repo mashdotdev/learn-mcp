@@ -49,6 +49,23 @@ export async function listCompanyMembers(
   return results;
 }
 
+// One member of a company by email, or null. For remove_member's
+// confirmation, so it can say exactly whom it will remove, and their role.
+export async function findCompanyMember(
+  db: D1Database,
+  organizationId: string,
+  email: string,
+): Promise<{ email: string; role: string } | null> {
+  return db
+    .prepare(
+      `select u."email", m."role"
+         from "member" m join "user" u on u."id" = m."userId"
+        where m."organizationId" = ? and u."email" = ?`,
+    )
+    .bind(organizationId, email.trim().toLowerCase())
+    .first<{ email: string; role: string }>();
+}
+
 // The user's membership in one company, or null if they aren't a member.
 export async function getMembership(
   db: D1Database,

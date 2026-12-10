@@ -15,6 +15,22 @@ export interface LoadedDocument {
   replaced: number; // passages of the previous version that were removed
 }
 
+// The company's current version of a document, or null if it has none. For
+// add_policy_document's confirmation: only a replacement needs one.
+export async function findPolicyDocument(
+  db: Db,
+  orgId: string,
+  slug: string,
+): Promise<{ title: string; version: number; rules: number } | null> {
+  const { rows } = await db.query<{ title: string; version: number; rules: number }>(
+    `SELECT d.title, d.version,
+            (SELECT count(*)::int FROM policy_passages p WHERE p.org_id = d.org_id AND p.document_id = d.document_id) AS rules
+     FROM policy_documents d WHERE d.org_id = $1 AND d.slug = $2`,
+    [orgId, slug],
+  );
+  return rows[0] ?? null;
+}
+
 // Creates the document, or bumps its version if the company already has one
 // with this slug, then replaces its passages: the old rules are deleted, never
 // merged, so a rule removed from the text can no longer be cited. Runs in the

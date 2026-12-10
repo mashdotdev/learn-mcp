@@ -40,6 +40,8 @@ export default defineConfig({
           // .dev.vars.
           BETTER_AUTH_URL: "http://localhost:8787",
           BETTER_AUTH_SECRET: "test-only-secret-not-used-anywhere-else-0123456789",
+          // Step 16: seals confirmations (src/confirm.ts). Test-only too.
+          REQUEST_STATE_KEY: "test-only-request-state-key-not-used-anywhere-else",
           // Step 8: always the deterministic test embedder (src/embed.ts).
           EMBEDDINGS: "test",
           // A real database can't be faked here, so this one is your dev

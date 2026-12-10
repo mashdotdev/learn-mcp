@@ -5,6 +5,12 @@ BETTER_AUTH_URL=http://localhost:8787
 #   node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 # In production set it with: npx wrangler secret put BETTER_AUTH_SECRET
 BETTER_AUTH_SECRET=replace-with-a-long-random-value
+# Step 16: the HMAC key that seals confirmations of destructive tools
+# (src/confirm.ts). At least 32 bytes, and a different value from
+# BETTER_AUTH_SECRET, so one leaked secret doesn't give away the other.
+# Generate it the same way. In production:
+#   npx wrangler secret put REQUEST_STATE_KEY
+REQUEST_STATE_KEY=replace-with-another-long-random-value
 # Embeddings (step 8). Leave this out to embed with bge-m3 on Workers AI, which
 # `wrangler dev` calls for real (you must be logged in; it uses your daily free
 # allowance). Set it to `test` to use the deterministic test embedder instead,

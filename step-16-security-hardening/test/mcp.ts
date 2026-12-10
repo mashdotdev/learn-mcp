@@ -23,11 +23,30 @@ export interface ToolReply {
   error?: { code: number; message: string; data?: unknown };
 }
 
+// Calls a tool. If the tool asks the user to confirm with the two-call
+// fallback (step 16, src/confirm.ts), this plays a user who says yes: it
+// calls again with the confirmation token and the word they were asked to
+// type. Most tests are about what a tool does once confirmed; the
+// confirmations themselves are tested in test/confirmations.test.ts, which
+// passes { confirm: false } or sends raw requests.
 export async function callTool(
   token: string,
   name: string,
   args: Record<string, unknown>,
   clientCapabilities: Record<string, unknown> = PLAIN_CLIENT,
+  { confirm = true }: { confirm?: boolean } = {},
+): Promise<ToolReply> {
+  const reply = await callToolOnce(token, name, args, clientCapabilities);
+  const asked = reply.result?.structuredContent;
+  if (!confirm || asked?.confirmation_required !== true) return reply;
+  return callToolOnce(token, name, { ...args, confirmation_token: asked.confirmation_token, confirm: asked.confirm_word }, clientCapabilities);
+}
+
+async function callToolOnce(
+  token: string,
+  name: string,
+  args: Record<string, unknown>,
+  clientCapabilities: Record<string, unknown>,
 ): Promise<ToolReply> {
   const response = await exports.default.fetch("http://example.com/mcp", {
     method: "POST",
