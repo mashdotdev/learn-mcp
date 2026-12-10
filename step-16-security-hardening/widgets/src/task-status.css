@@ -1,0 +1,190 @@
+/* TaskStatus layout. Colours and fonts come from theme.css; the totals and
+   bars match the sales chart so the two read as one app. */
+.task-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.task-title {
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.task-period {
+  margin: 2px 0 12px;
+}
+
+.task-note {
+  margin: 8px 0;
+}
+
+/* The status badge: muted for most statuses, the accent while it works, the
+   danger colour when it stopped. Text always says the status too. */
+.badge {
+  padding: 2px 8px;
+  border: 1px solid var(--sr-border);
+  border-radius: 999px;
+  background: var(--sr-bg-muted);
+  font-size: var(--font-text-xs-size, 12px);
+  white-space: nowrap;
+}
+.badge-queued,
+.badge-running,
+.badge-awaiting_confirmation {
+  border-color: var(--sr-accent);
+  color: var(--sr-accent);
+}
+.badge-failed {
+  border-color: var(--sr-danger);
+  color: var(--sr-danger);
+}
+
+.progress p {
+  margin: 6px 0 0;
+}
+
+.progress-track {
+  height: 10px;
+  background: var(--sr-bg-muted);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.progress-bar {
+  display: block;
+  height: 100%;
+  background: var(--sr-accent);
+  border-radius: 999px;
+  transition: width 0.4s ease;
+}
+
+/* Before the pages are counted: a short bar sliding across. */
+.progress-unknown .progress-bar {
+  width: 30%;
+  animation: slide 1.4s ease-in-out infinite;
+}
+@keyframes slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress-unknown .progress-bar {
+    animation: none;
+    width: 100%;
+    opacity: 0.4;
+  }
+  .progress-bar {
+    transition: none;
+  }
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--sr-accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.report h3 {
+  margin: 14px 0 8px;
+  font-size: inherit;
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.totals {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin: 8px 0 0;
+}
+.totals div {
+  padding: 8px 10px;
+  background: var(--sr-bg-muted);
+  border: 1px solid var(--sr-border);
+  border-radius: var(--sr-radius);
+}
+.totals dt {
+  color: var(--sr-text-muted);
+  font-size: var(--font-text-xs-size, 12px);
+}
+.totals dd {
+  margin: 2px 0 0;
+  font-weight: var(--font-weight-semibold, 600);
+  font-variant-numeric: tabular-nums;
+}
+
+.bars {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.bars li {
+  display: grid;
+  grid-template-columns: 80px 1fr auto;
+  align-items: center;
+  gap: 10px;
+}
+.bar-label {
+  white-space: nowrap;
+}
+.bar-track {
+  height: 12px;
+  background: var(--sr-bg-muted);
+  border-radius: 999px;
+  overflow: hidden;
+}
+.bar {
+  display: block;
+  height: 100%;
+  background: var(--sr-accent);
+  border-radius: 999px;
+}
+.bar-value {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Top products and customers side by side, stacked on a narrow screen. */
+.tops {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+.top-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.top-table caption {
+  text-align: left;
+  font-weight: var(--font-weight-semibold, 600);
+  margin-bottom: 6px;
+}
+.top-table th,
+.top-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--sr-border);
+  text-align: left;
+  font-weight: normal;
+}
+.top-table thead th {
+  color: var(--sr-text-muted);
+  font-size: var(--font-text-xs-size, 12px);
+}
+.top-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

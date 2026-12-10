@@ -1,0 +1,59 @@
+﻿{
+  "name": "learn-mcp-step-16",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:widgets": "node scripts/build-widgets.ts",
+    "dev:widgets": "node scripts/build-widgets.ts --watch",
+    "dev": "npm run build:widgets && node --env-file-if-exists=.dev.vars node_modules/wrangler/bin/wrangler.js dev",
+    "test": "npm run build:widgets && vitest run",
+    "deploy": "npm run build:widgets && wrangler deploy",
+    "typecheck": "wrangler types && tsc && tsc -p test && tsc -p scripts && tsc -p widgets",
+    "typecheck:ci": "wrangler types --env-file .dev.vars.example && tsc && tsc -p test && tsc -p scripts && tsc -p widgets",
+    "db:migrate": "node --env-file-if-exists=.dev.vars scripts/migrate.ts",
+    "db:status": "node --env-file-if-exists=.dev.vars scripts/migrate.ts --status",
+    "db:migrate:all": "node --env-file-if-exists=.dev.vars scripts/migrate-all.ts",
+    "db:migrate:all:prod": "node --env-file=.dev.vars.prod scripts/migrate-all.ts",
+    "db:seed": "node --env-file-if-exists=.dev.vars scripts/seed-my-company.ts",
+    "embed": "node --env-file-if-exists=.env.workers-ai --env-file-if-exists=.dev.vars scripts/embed.ts",
+    "eval:retrieval": "node --env-file-if-exists=.env.workers-ai --env-file-if-exists=.dev.vars scripts/eval-retrieval.ts",
+    "eval:products": "node --env-file-if-exists=.env.workers-ai --env-file-if-exists=.dev.vars scripts/eval-products.ts",
+    "db:connector": "node --env-file-if-exists=.dev.vars scripts/connector-password.ts",
+    "auth:verify-email": "node scripts/verify-email.ts",
+    "skills:check": "node scripts/check-skills.ts",
+    "tenant:set-tier": "node --env-file-if-exists=.dev.vars scripts/set-tier.ts"
+  },
+  "dependencies": {
+    "@better-auth/cimd": "1.7.29",
+    "@better-auth/mcp": "1.7.29",
+    "@modelcontextprotocol/ext-apps": "2.0.4",
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.34.1",
+    "better-auth": "1.7.29",
+    "pg": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.10.3",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/ext-tasks": "0.2.3",
+    "@types/node": "26.6.11",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "auth": "1.7.29",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.1",
+    "vite-plugin-singlefile": "2.3.4",
+    "vitest": "5.1.2",
+    "wrangler": "4.171.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261201.1": true
+  }
+}
