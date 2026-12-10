@@ -9,6 +9,7 @@
 // in the query string. The page sends that back unchanged as oauth_query, and
 // Better Auth checks the signature and answers with the next URL to go to.
 // Plain HTML and a small script, so there's nothing to build or bundle.
+import { SCOPE_DESCRIPTIONS } from "./scopes";
 
 const PAGES: Record<string, { title: string; body: string; script: string }> = {
   "/sign-in": {
@@ -72,15 +73,24 @@ const PAGES: Record<string, { title: string; body: string; script: string }> = {
     title: "Allow access?",
     body: `
       <h1>Allow <span id="client">this app</span> to use Stockroom?</h1>
-      <p class="muted">It will be able to read your company's Stockroom sales data and member list, in the company you chose, until you disconnect it.</p>
+      <p class="muted">In the company you chose, until you disconnect it, it will be able to:</p>
+      <ul id="scopes"></ul>
       <p id="identity"></p>
       <p class="muted">After you answer, you'll be sent to <strong id="return-to"></strong>. Only allow access if that's the AI app you're connecting.</p>
-      <p class="muted">Requested permissions: <span id="scopes"></span></p>
       <button id="allow">Allow</button>
       <button id="deny" class="secondary">Deny</button>`,
     script: `
       const params = new URLSearchParams(location.search);
-      document.getElementById("scopes").textContent = params.get("scope") || "none";
+      // Each requested scope in plain English (src/scopes.ts), and an unknown
+      // one by its own name, so nothing asked for is hidden from the person.
+      const SCOPE_NAMES = ${JSON.stringify(SCOPE_DESCRIPTIONS)};
+      const scopeList = document.getElementById("scopes");
+      for (const scope of (params.get("scope") || "").split(" ").filter(Boolean)) {
+        const item = document.createElement("li");
+        item.textContent = SCOPE_NAMES[scope] || scope;
+        scopeList.append(item);
+      }
+      if (!scopeList.children.length) scopeList.textContent = "Nothing beyond knowing who you are.";
       // Anyone can register an app (open DCR) and call it "Claude", so the
       // name alone proves nothing. A client ID that is an https URL (CIMD) was
       // fetched from that domain, which does tell you who it is. These values

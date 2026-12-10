@@ -1,0 +1,320 @@
+# Security: threat model for the Stockroom sales server (step 16)
+
+This document is for Stockroom and its customers' security reviewers. It lists what this MCP server protects, who might attack it, every way into it, and the risks that matter most, ranked. Every claim points to the code (`file:line`), so a reviewer can check it.
+
+Status: **threat model written; risk 2 (tokens and scopes) fixed, the rest in progress.** The **Fix** and **Test** columns in [section 7](#7-top-risks-ranked) say which hardening prompt will deal with each risk. [Section 11](#11-fix-log) records each fix and the test that proves it as the work lands.
+
+## 1. Scope and method
+
+- **What was reviewed:** the whole server in this folder as copied from step 15 on 2026-12-10. That covers 29 tools, 4 widgets, 2 skills, no prompts, the `tasks/*` and `events/*` methods, 2 Durable Objects, 4 queues, 1 Workflow, the cron sweeper and the sign-in pages. The step 16 test suite passes: 31 files, 417 tests.
+- **Checked against:**
+  - The MCP [security best practices](https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices) and [authorization security considerations](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations) for the 2026-07-28 spec.
+  - [OWASP LLM01 Prompt injection](https://genai.owasp.org/llmrisk/llm01-prompt-injection/).
+  - Book lessons 17.7, 17.8, 18.4, 18.6, 18.7, 19.10, 20.5 and 20.7.
+- **How risks are ranked:** by likelihood × impact *after* today's controls. A risk with strong controls ranks lower even when its impact is severe, so the cross-tenant leak is rank 7. Likelihood and impact are High, Medium or Low.
+
+## 2. The system at a glance
+
+One Cloudflare Worker (`learn-mcp-step-16`) serves everything:
+
+- **`/mcp`**: the MCP endpoint (Streamable HTTP, stateless `createMcpHandler`). Every request needs a bearer token (the `fetch` router in `src/index.ts`).
+- **`/api/auth/*` and `/.well-known/*`**: Better Auth, which acts as the OAuth 2.1 authorization server, plus the discovery documents (the `fetch` router in `src/index.ts`). It also serves the `/sign-in`, `/choose-company`, `/consent` and `/accept-invitation` pages (`src/pages.ts`).
+- **D1 `learn-mcp-step-16-auth`**: accounts, sessions, OAuth clients, tokens, consent, signing keys, companies, memberships and the `tenants` routing table. Auth data only.
+- **Neon Postgres**: all business data, with row-level security forced on every business table. The Worker connects as `stockroom_app` (no `BYPASSRLS`). There are two databases: the shared tier in `learn-mcp-2` and an enterprise company's own in `learn-mcp-ent-retailer-2`. The router picks one per request (`src/db.ts:63-76`).
+- **KV `CACHE`**: per-company settings cache, keys `org:<orgId>:...`.
+- **Durable Objects:**
+  - `UserState`: one per user per company, holding the draft order and the write rate limit.
+  - `CompanyEvents`: one per company, holding webhook subscriptions.
+- **Queues:** `order-imports` (CSV import rows) and `events` (publish and webhook delivery), each with a dead-letter queue.
+- **Workflow `generate-sales-report`:** builds a report, waits for an optional size confirmation, then waits for an admin's approval.
+- **Cron every 5 minutes:** the outbox sweeper.
+- **Widgets:** 4 React MCP Apps (`ui://stockroom/*.html`).
+- **Skills over MCP:** a shared `monthly-sales-review` skill and a per-company `company-playbook` skill rendered from the database.
+
+## 3. Assets
+
+| Asset | Why it matters |
+|---|---|
+| **Each company's business data:** orders, customers, products and prices, reports, policy documents, playbook, settings | It's a customer's commercial data. A leak to another company or to the internet ends the client relationship. |
+| **Identities and authority:** accounts, memberships and roles (`admin`, `member`), OAuth access and refresh tokens, consent records, the JWKS signing keys | Whoever controls these acts as that person inside a company. |
+| **Secrets:** `BETTER_AUTH_SECRET`, the connector strings `HYPERDRIVE_URL` and `HYPERDRIVE_ENT_RETAILER_URL` (Worker secrets), the owner strings in `.dev.vars` / `.dev.vars.prod` (build machine only, git-ignored), webhook signing secrets in `CompanyEvents` | The owner strings bypass row-level security. The auth secret protects sessions and keys. |
+| **What the model is told:** tool results, the playbook skill, policy passages, event data | Prompt injection works through this. If it is wrong, the model takes wrong actions for a real user. |
+| **Availability and cost:** Neon compute, Workers AI embeddings, queue and Workflow quotas, free-plan limits | Abuse can run up costs or exhaust quotas for every company at once. |
+| **The audit trail** | Without it we can't tell a customer who did what, or prove a fix worked. |
+
+## 4. Attackers
+
+| # | Attacker | What they start with |
+|---|---|---|
+| A1 | **Anonymous internet user** | The public URL. They can reach `/api/auth/*`, sign up and register an OAuth client. |
+| A2 | **Any signed-up user** | Their own personal company, in which they are admin (`src/auth.ts:73-80`, `creatorRole: "admin"` at `src/auth.ts:97`). |
+| A3 | **Member of company A aiming at company B** | A valid token for A. They want B's data or want to act in B. |
+| A4 | **Low-privilege member** of the same company | A `member` role. They want admin actions, or other members' private work (drafts, imports, tasks). |
+| A5 | **Rogue or compromised admin** | Full admin power in one company. |
+| A6 | **Malicious or impersonating MCP client** | Open client registration (DCR). They can name themselves "Claude" and try to phish consent. |
+| A7 | **Injected text** (prompt injection) | Text that other people wrote, read by the model: display names, company names, policy text and titles, customer and product names, event data. |
+| A8 | **Hostile webhook receiver or DNS owner** | A URL they control, given to `events/subscribe`. |
+| A9 | **Token thief** | An access token taken from logs, a client or a screenshot. |
+| A10 | **Someone with platform or build-machine access** (insider, supply chain) | Cloudflare or Neon dashboards, or the laptop holding `.dev.vars.prod`. Mostly out of scope ([section 10](#10-out-of-scope-and-accepted-risks)), listed so the boundary is clear. |
+
+## 5. Entry points
+
+| Entry point | Who can reach it | Guard today |
+|---|---|---|
+| `POST /api/auth/sign-up/email`, `sign-in/email` | A1 | Better Auth rate limits in D1, keyed on `cf-connecting-ip` (`src/auth.ts:51-66`). CSRF origin check (test `auth.test.ts:113`). **No email verification** (`src/auth.ts:40`). |
+| `/api/auth/oauth2/register` (DCR) | A1, A6 | Open and unauthenticated (`src/auth.ts:126-127`), 10 per minute per IP (`src/auth.ts:56`). No `client_credentials` grant (`src/auth.ts:122`). |
+| `/api/auth/oauth2/authorize`, `token`, `consent` | A1, A6 | PKCE `S256` required by default, exact redirect URI match, consent stored per company (`src/auth.ts:146-156`), `org_id` claim set only after a membership check (`src/auth.ts:161-172`). |
+| CIMD metadata fetch | A6 | Only `https://claude.ai` and `https://chatgpt.com` (`src/cimd-transport.ts:18-41`), GET only, no redirects, 5 s timeout, 5 KB cap. |
+| `/api/auth/organization/*` (Better Auth's company endpoints) | A2, A4, A5 with a browser session | Better Auth's default role rules. **This is a second route, outside MCP, for creating companies and changing roles, and nothing audits it.** |
+| `/.well-known/*` | A1 | Read-only metadata. |
+| `/sign-in`, `/choose-company`, `/consent`, `/accept-invitation` | A1 | Static pages with CSP `default-src 'none'; frame-ancestors 'none'; form-action 'self'` and `no-store` (`src/pages.ts:246-255`). |
+| `OPTIONS /mcp`, any other path | A1 | No auth. A CORS preflight or a 404 from `createMcpHandler`. No MCP method runs (test `auth.test.ts:60`). |
+| `POST /mcp` | A2 to A6, A9 | `requireMcpAuth` checks signature, issuer, audience and expiry (`getMcpGate` in `src/index.ts`). Then `resolveTenant` re-reads membership and role from D1 on every request (`src/tenant.ts:50-71`). |
+| MCP tools: 15 reads | Any member | Read-only transactions under row-level security. Fixed SQL only. Output capped or paged. |
+| MCP tools: 6 member writes (`create_order`, `add_to_draft`, `clear_draft`, `submit_draft`, `start_sales_report`, `generate_sales_report`) | Any member | `safelyWrite`: 20 writes a minute per user (`src/index.ts:155-170`). |
+| MCP tools: 8 admin tools (`list_company_members`, `update_company_settings`, `update_company_playbook`, `invite_member`, `remove_member`, `bulk_import_orders`, `approve_report`, `add_policy_document`) | Admins | `ctx.role !== "admin"` check inside each handler, using the role read on this request. |
+| App-only tool `get_report_details` | Any member (hiding it isn't protection) | The same `findReport` access rules as `get_report_status` (`src/reports.ts:159-201`). |
+| `skill://` resources (`skills/list`, `skills/get`, `resources/read`) | Any member | The playbook is per company, with `cacheScope: "private"` (`src/skills.ts:50`). Test `cross-tenant.test.ts:857`. |
+| `ui://` widgets | Any member | Static HTML, the same for every company. React text rendering only. |
+| `tasks/get`, `tasks/update`, `tasks/cancel` | Any member | Only the starter's own report (`src/report-tasks.ts:178-181`). **Not rate-limited.** |
+| `events/list`, `poll`, `subscribe`, `unsubscribe` | Any member | Company and user come from the token. URL checks (`src/webhooks.ts`). **Not rate-limited.** The verification POST happens before the subscription cap (`src/event-methods.ts:222-266`). |
+| **Outbound:** webhook POSTs, DNS-over-HTTPS lookups, CIMD fetches | Triggered by A2 to A6, A8 | Public-address checks on every delivery, no redirects followed, 5 s timeout, HMAC signing. |
+| **Background:** queue consumers and DLQs, Workflow events, cron, Durable Object RPC | Only this Worker's bindings (or A10) | A tenant envelope on every message, checked against D1. Authority is re-checked before each write (table in [section 8](#8-tenant-isolation)). |
+
+## 6. Controls already in place
+
+Some important rules are already enforced in two independent places (book lesson 18.4):
+
+- **Tokens.**
+  - Issuer, audience (`<BETTER_AUTH_URL>/mcp`), expiry and signature are checked on every `/mcp` request (`getMcpGate` in `src/index.ts`, `src/auth.ts:111-114`).
+  - **No token passthrough.** `authInfo.token` is never read again. The Worker makes outbound requests only to webhooks, DNS-over-HTTPS and CIMD hosts, and none of them carries a user token.
+  - Tests: `auth.test.ts:39` (401 with `resource_metadata`), `:47` (a foreign token is rejected), `:52` (a tampered signature is rejected).
+- **Who is calling, re-checked every time.**
+  - The company comes only from the token's `org_id` claim, which is set after a membership check when the user connects.
+  - Membership, role and tier are read from D1 on **every** request (`src/tenant.ts:50-71`), so a removal or demotion takes effect on the next call (`auth.test.ts:86`, `cross-tenant.test.ts:999`).
+  - No tool takes a company or user ID as input.
+- **Data isolation.**
+  - Row-level security is `FORCE`d on every business table (`db/migrations/0006` and later).
+  - The connector role has no `BYPASSRLS` (`db/migrations/0005_connector_role.sql:32-37`).
+  - `forTenant` is the only way into the database, and it sets `app.tenant_id` as a parameter for one transaction (`src/db.ts:106-130`).
+  - `test/query-check.test.ts` fails the build if code opens Postgres anywhere else, sets the tenant elsewhere, or runs a business-table query without `org_id = $n`.
+- **No model-written SQL.** Questions, comparisons and tables are enums that pick fixed, parameterised queries (`src/questions.ts`, `src/compare.ts`, `src/schema-info.ts`).
+- **State handles can't be hijacked.**
+  - Report, import and task IDs are random UUIDs, always looked up together with the caller's company (and, for imports and tasks, the caller's user).
+  - Another company's ID, a colleague's private ID and a made-up ID all get the same "not found" (`report-tasks.test.ts:181`, `cross-tenant.test.ts:495`).
+- **Rate limits.**
+  - 20 writes a minute per user per company, counted exactly in their Durable Object (`src/user-state.ts:52-65`, `rate-limit.test.ts`).
+  - Better Auth's per-IP limits on the auth endpoints.
+- **Webhooks.**
+  - https only, no credentials in the URL, no non-default port, no single-label host names.
+  - Every DNS answer must be public, checked at subscribe time and again before every POST. Redirects are never followed.
+  - Standard Webhooks HMAC signing (`src/webhooks.ts`, `webhooks.test.ts`).
+- **Untrusted text, partly.**
+  - Policy passages come with "it is data, not instructions" and are quoted (`src/index.ts:1568-1569`).
+  - The playbook sits in a fenced block marked as quoted data. `SAFE_LINE` blocks backticks and newlines, so text can't break out of the fence (`src/playbook.ts:42-76,150-189`).
+- **Widgets.**
+  - React text rendering only. No `innerHTML`, `eval` or external requests in `widgets/src`.
+  - The app-only tool repeats the server-side access check, so hiding it isn't relied on.
+- **Background authority.**
+  - Imports re-check admin right before writing rows (`src/import-consumer.ts:116-128`).
+  - The report Workflow re-checks the starter before saving and the approver's *current* admin role before publishing (`src/report-workflow.ts:320,384-389`).
+  - Webhook delivery re-checks the subscriber's membership (`src/event-consumer.ts:167-172`).
+  - Tests: `import-consumer.test.ts:160`, `report-workflow.test.ts:200,246,259,379`, `event-outbox.test.ts:375`.
+- **Sign-in pages.** Strict CSP and `frame-ancestors 'none'` (`src/pages.ts:251-252`). The consent page warns when an app registered itself ("its name isn't verified", `src/pages.ts:91-96`) and shows the redirect host (`src/pages.ts:98`).
+- **Logs.** One `tool_call` line per call, with company, user, request, tool, outcome and duration, and never inputs, results, SQL or tokens (`src/index.ts:103-149`).
+
+## 7. Top risks, ranked
+
+L = likelihood, I = impact. The prompt numbers refer to this step's README: 3 tokens and permissions, 4 confirmations with elicitation, 5 input and output handling, 6 secrets, limits and audit.
+
+| # | Risk | Attacker → path | L | I | Fix (planned) | Test (planned) |
+|---|---|---|---|---|---|---|
+| 1 | Prompt injection turns into an unconfirmed, consequential write | A7 → text the model reads → a destructive tool | High | High | Prompts 4 and 5 | Injected name doesn't cause a write; a changed, expired or cross-company confirmation is refused |
+| 2 | Every token has full power: no scopes per tool, no step-up | A9, A6 → a stolen or over-shared admin token | Medium | High | **Fixed** (prompt 3): three scopes, per-tool checks, admin by step-up ([fix log](#11-fix-log)) | `test/scopes.test.ts` |
+| 3 | Outbound webhooks can be abused (SSRF, amplification, memory) | A2, A8 → `events/subscribe` | Medium | Medium-High | Prompts 5 and 6 | Subscribe is rate-limited; a large response body isn't read; the cursor reveals no IDs |
+| 4 | Admins have too much power, with no lasting audit trail | A5, A9 → `remove_member`, `invite_member`, Better Auth org endpoints | Medium | High | Prompts 4 and 6 | A last-admin or founder removal needs confirmation; every write leaves an audit record |
+| 5 | Open sign-up and client registration allow impersonation | A1, A6 → sign-up, DCR, consent | Medium | Medium | Prompts 3 and 6 | Self-registered and localhost clients are flagged; company creation is capped |
+| 6 | Cost and denial of service on reads, `tasks/*` and `events/*` | A2 → unlimited calls | Medium | Medium | Prompt 6 | Read, task and event limits; per-IP limit on `/mcp` |
+| 7 | Cross-tenant leak | A3 → guessed IDs, forged cursors, shared caches | Low | Critical | Keep and extend (prompts 4 and 5) | The existing `test/tenancy/cross-tenant.test.ts` plus a replayed confirmation from another company |
+| 8 | Stale authority in background work | A4, A5 removed or demoted mid-run | Low | High | Prompt 5 | Removal and demotion mid-run for `events/*`, `tasks/*`, the draft and subscriptions |
+| 9 | Information disclosure in errors, logs and webhooks | A2, A8 | Medium | Low | Prompts 5 and 6 | No constraint names, raw messages or IDs reach clients or logs |
+| 10 | Secret handling and rotation | A9, A10 | Low | High | Prompt 6 | Secrets never appear in logs or tool results; a rotation runbook |
+| 11 | Widgets and on-screen text | A7 → widget text, `updateModelContext` | Low | Medium | Prompt 5 | Text with HTML or script is shown as text; the order form confirms |
+
+### Risk 1: Prompt injection turns into an unconfirmed, consequential write
+
+A model can be steered by text inside tool results (OWASP LLM01, book lesson 17.7). Today **no destructive or irreversible tool asks the user for confirmation**. They rely on the host's own approval prompt and on wording in their descriptions:
+
+- **`remove_member`** (`src/index.ts:600`) deletes a membership and the user's tokens and consent (`src/company.ts:164-171`).
+- **`bulk_import_orders`** (`src/index.ts:1095`) records up to 500 orders, and **the CSV sets each line's price** (`src/import-consumer.ts:212,277`). It is annotated `destructiveHint: false` (`src/index.ts:1117`).
+- **`approve_report`** (`src/index.ts:1373`) publishes a report to the whole company, irreversibly. It is annotated `destructiveHint: false` (`src/index.ts:1392`).
+- **`add_policy_document`** (`src/index.ts:1642`) replaces a document and deletes its old rules.
+- **`update_company_settings`** and **`update_company_playbook`** (`src/index.ts:436,494`) overwrite company-wide values, and the playbook becomes **skill instructions** for every member's model.
+- **`invite_member`** with role `admin` (`src/index.ts:538`), and `clear_draft`, `submit_draft`, `create_order`.
+
+The only confirmation in the server is the size check for reports over 12 months (`src/report-tasks.ts:222-251`). There is **no sealed `requestState`** anywhere.
+
+Text other people wrote reaches the model **unquoted** in several places. Any of it can carry an instruction:
+
+- **Display names**, chosen by anyone at sign-up. They appear in `list_company_members` (`src/index.ts:352`), and as `"<name>'s company"` (`src/auth.ts:76`) in `list_my_companies` (`src/index.ts:396`).
+- **Customer and product names and descriptions** in `list_orders`, `open_order_form`, `find_products`, `answer_business_question` and report text.
+- **Policy document titles** (passage text is quoted, but quote marks inside it aren't escaped).
+- **Event data**, including customer names, in `list_recent_events`.
+
+### Risk 2: Every token has full power
+
+- The token's scopes are copied into `authInfo` (before step 16) but **never checked**. `requireMcpAuth` is called without required scopes (`getMcpGate`), and no tool checks a scope.
+- So any token, from any client the user approved, can do everything the user's role allows, including every admin action.
+- There is no step-up challenge (`WWW-Authenticate: ... scope="..."`) for sensitive tools. The MCP guidance on scope minimisation asks for one.
+- Access tokens are JWTs checked locally and live for an hour. `remove_member` deletes the stored token rows (`src/company.ts:169-171`), but an issued JWT stays valid until it expires.
+- The per-request membership check stops a *removed* user. It doesn't stop a *stolen* token from a user who is still a member.
+- **Missing test:** no test sends a correctly signed token issued for a **different audience** (`auth.test.ts:47` uses a token that isn't ours at all).
+
+**Fixed in prompt 3.**
+- **Three scopes.** `stockroom:read`, `stockroom:write` and `stockroom:admin` (`src/scopes.ts`).
+- **Every tool is mapped.** One table, `TOOL_SCOPES`, gives every tool its scope, and SDK v2's `requireScopes` enforces it before the handler runs (`withToolScopes`). The extension methods that change something need `stockroom:write` at the gate, and every request needs `stockroom:read`.
+- **Admin by step-up.** Clients connect with read and write only. Admin is asked for, and approved by the person, the first time an admin tool needs it.
+- **The role check still runs.** A scope never replaces the role check in D1.
+- **No passthrough.** The gate no longer hands the raw token to the MCP server at all.
+- **Audience, issuer and expiry tested.** Tests now cover a token for another audience, another issuer and an expired one, each signed with our real key. The remaining limit is the one-hour life of an issued JWT; removal is still enforced per request through membership.
+
+### Risk 3: Outbound webhooks can be abused
+
+- **No rate limit or cost gate before outbound traffic.** `events/*` isn't wrapped in `safelyWrite`, so it isn't rate-limited. The endpoint verification POST and the DNS-over-HTTPS lookups run **before** the 20-subscription cap is checked (`src/event-methods.ts:209-228` vs `:252-266`). Any member can make the server send signed POSTs to any public URL, repeatedly (amplification, reputation, cost).
+- **Whole body read into memory.** `res.text()` reads the entire response before keeping 4,096 characters (`src/webhooks.ts:291`), so a receiver can return a huge body.
+- **DNS rebinding race.** `fetch()` resolves the name again and can't be pinned to the address that was checked. The code says so (`src/webhooks.ts:19-22`).
+- **Caps are per user only.** The limit is 20 subscriptions per user (`src/company-events.ts:74,146`), with no cap per company.
+- **IDs leak to receivers.** Each webhook body includes a `cursor` that is readable base64 JSON holding the company ID and the subscriber's user ID (`src/event-consumer.ts:191`, `src/outbox.ts:313-316`). This contradicts the payload rule in `src/events.ts:24`.
+- **Secrets stored in plaintext.** Webhook secrets are chosen by the client and stored unencrypted in the `CompanyEvents` object.
+
+### Risk 4: Admins have too much power, and there is no lasting audit trail
+
+- **Removal.** Any admin can remove any other admin, including the person who founded the company. The only rule is "not yourself" (`src/company.ts:160-162`).
+- **Invitations.** Any admin can invite more admins (`src/index.ts:549-552`).
+- **Second route.** Better Auth's `/api/auth/organization/*` endpoints can change roles and create companies with only a browser session, outside every MCP check and log.
+- **Self-approval.** An admin can approve their own report (`src/report-workflow.ts:387-389` checks the approver's role, not that they differ from the starter).
+- **No audit table.**
+  - Tool calls produce `console` lines only, and `wrangler.jsonc` sets no `observability` or Logpush, so whether they are kept depends on platform defaults.
+  - Some rows carry who changed them (`company_settings.updated_by`, `imports.started_by`, `reports.started_by`), but nothing records removals, invitations, approvals or failed attempts in one place.
+  - So we can't answer "who removed Dana, and when?"
+
+### Risk 5: Open sign-up and client registration allow impersonation
+
+- **No email check.** Sign-up doesn't verify email addresses (`src/auth.ts:40`). Invitations do require a verified address (`src/auth.ts:98`), but no verification sender is configured, so nobody can be verified yet.
+- **Open DCR.** Client registration is open and unauthenticated (`src/auth.ts:126-127`), limited only to 10 per minute per IP (`src/auth.ts:56`).
+- **Fake names on the consent page.** A self-registered client can call itself "Claude". The consent page does warn "its name isn't verified" (`src/pages.ts:94`), but the name is shown in large type (`src/pages.ts:105`).
+- **Localhost redirects.** Redirect URIs on `localhost` are allowed. The MCP guidance asks for an extra warning on localhost-only clients, because a metadata document can't prove which local process is listening.
+- **Unlimited companies.** Every sign-up creates a company and a `tenants` row (`src/auth.ts:73-80,104-106`), and Better Auth lets a signed-in user create more. Nothing caps this.
+
+### Risk 6: Cost and denial of service
+
+- **Writes only.** The only per-user limit covers write tools.
+- **Unlimited reads**, including the ones that call Workers AI:
+  - `find_products` and `search_sales_policy` embed the query on every call.
+  - `compare_designs` returns the company's whole product catalogue (`src/compare.ts:82-87`).
+- **Other gaps:** `tasks/*` and `events/*` aren't limited. There is no per-IP limit on `/mcp`, no Cloudflare rate-limiting binding, no quota per company, and no explicit request body limit.
+- **Shared exposure:** one busy or hostile company can use up the shared Neon compute and the account's free Workers AI allowance for everyone.
+
+### Risk 7: Cross-tenant leak
+
+The controls are strong and tested (section 6, and the suite at `test/tenancy/cross-tenant.test.ts`, which covers every tool, guessed IDs, forged cursors, events, skills, cache keys and row-level security in both databases). What remains:
+
+- **Unsigned cursors.** The `list_orders` and events cursors are readable base64 JSON (`src/orders.ts:68-90`). They are checked against the caller's company and user, so forging one only moves through your own data (`cross-tenant.test.ts:756`). Accepted for now ([section 10](#10-out-of-scope-and-accepted-risks)).
+- **Shared staging table.** `staging.flat_sales` is shared sample data with no `org_id` (`db/migrations/0005_connector_role.sql:51-56`). It must never receive real customer rows.
+- **`cacheScope` set in one place only.** Only skills set `cacheScope: "private"` (`src/skills.ts:50`). Tool results and the `tasks/*` / `events/*` results set none. They aren't cacheable today, but a future list result that depends on the caller must set it.
+- **Routing depends on D1.** Enterprise routing follows the D1 `tenants` row. A wrong row sends a company to the wrong database. It is checked twice (`src/tenant.ts:73-83` and the D1 CHECK in `migrations/0003_tenants.sql`), and changing it is an operator step.
+- **Planned test:** a confirmation sealed for company A and replayed by a user of company B must be refused. Confirmations come with prompt 4.
+
+### Risk 8: Stale authority in background work
+
+Mostly handled and tested (section 6). The gaps:
+
+- **Leftovers after removal.** `remove_member` doesn't clear the removed user's draft in `UserState` (it lasts up to 24 hours, `src/user-state.ts:48`) or their webhook subscriptions. The subscriptions end only at the next delivery attempt (`src/event-consumer.ts:168-172`) or after at most 7 days. A request-time call is still refused, so this is clean-up, not access.
+- **Workflow events aren't signed.** The approval event's `approverId` is trusted as named, and only that person's current role is checked. Only this Worker's binding (or A10) can send events.
+- **Import rows aren't tied to the file.** The consumer never compares a message's rows with the import's `file_hash` or `total_rows`.
+- **Sweeper identity is only a label.** The sweeper's service identity is just a log string (`src/event-consumer.ts:248`). It runs with the same connector role and reaches every company (`src/event-consumer.ts:254`). Its scope is small (it re-queues and deletes old outbox rows only), but that scope isn't enforced by a separate role.
+- **Missing tests.** No test covers a removed or demoted member calling `events/*` or `tasks/*`.
+
+### Risk 9: Information disclosure
+
+- **Constraint names.** Database constraint names are returned to the model (`src/index.ts:238-243`). They reveal schema details, though never row values.
+- **Raw error message in logs.** `src/embed.ts:54` logs the Workers AI error's raw `message`.
+- **IDs in webhooks.** Webhook bodies leak company and user IDs (risk 3).
+- **Sign-in page errors.** `/accept-invitation` shows Better Auth's error message and the signed-in email (`src/pages.ts:151-152`).
+
+### Risk 10: Secret handling and rotation
+
+- **No rotation plan.**
+  - `BETTER_AUTH_SECRET` signs sessions and protects the signing keys. Rotating it signs everyone out.
+  - The connector passwords (`npm run db:connector`) and webhook secrets have no rotation plan either.
+- **Owner strings on the build machine.** The owner strings bypass row-level security. They live in `.dev.vars` and `.dev.vars.prod` on the build machine. Both are git-ignored (`.gitignore`), and `test/query-check.test.ts:110` checks that the Worker never reads them. Even so, the machine itself is a risk (AGENTS.md asks for production credentials to be kept off it).
+- **What's missing:** no test checks that a secret never appears in a log line or tool result.
+
+### Risk 11: Widgets and on-screen text
+
+- **The click is the confirmation.** The order form's button press is the only confirmation for `create_order`, which it calls through `app.callServerTool` (`widgets/src/order-form.tsx:134-141`).
+- **No CSP declared.** The widgets set no `_meta.ui.csp`, so the host's default (no network) applies. Nothing breaks today, but it isn't stated.
+- **Names reach the model.** After an order is saved, the order form's `updateModelContext` sends the customer's name to the model unquoted (`widgets/src/order-form.tsx:154-161`). The orders table sends only counts (`widgets/src/orders-table.tsx:112-119`).
+- **What's safe:** rendering is React text only, so HTML in a name shows as text (book lesson 20.7).
+- **What's missing:** no test shows that.
+
+## 8. Tenant isolation
+
+| Attack | Guard today | Test |
+|---|---|---|
+| **Guessed IDs:** another company's report, import or task ID | Every lookup includes `org_id` under row-level security, plus `started_by` for private items. Workflow and Cloudflare calls happen only after the row is found. | `cross-tenant.test.ts:495`, `:539`, `report-tasks.test.ts:181`, `report-workflow.test.ts:313` |
+| **Forged cursor** naming company B | The cursor's company and user must equal the caller's. | `cross-tenant.test.ts:756`, `event-outbox.test.ts:202`, `:233` |
+| **Arguments that name another company** | No tool takes a company or user ID; the company comes from the token. | `cross-tenant.test.ts:248` (every tool), `:594` (no tool can skip the suite) |
+| **Injected company names:** `"<name>'s company"`, display names, customer names with instructions | Not yet: shown unquoted (risk 1). | Planned (prompt 5): an injected name can't cause a write |
+| **Shared caches:** KV, skills, staging | KV keys `org:<orgId>:...`; skills served `cacheScope: "private"`; staging holds sample data only. | `cross-tenant.test.ts:919`, `:857`, `:894`, `:773` |
+| **Row-level security as the second guard** | `FORCE` row-level security; connector role without `BYPASSRLS`; one entry point. | `cross-tenant.test.ts:945`, `:957`, `query-check.test.ts` |
+| **Switching company** | No tool switches; the company is chosen when connecting and re-checked when the token is issued. | `cross-tenant.test.ts:979`, `:992` |
+| **Stale authority: removed user** | Membership re-read on every request; re-checked before each background write. | `cross-tenant.test.ts:999`, `auth.test.ts:86`, `import-consumer.test.ts:160`, `report-workflow.test.ts:200,259,379`, `event-outbox.test.ts:375` |
+| **Stale authority: demoted admin** | Role re-read on every request; import and publish re-check admin. | `import-consumer.test.ts:160`, `report-workflow.test.ts:246`, `isolation.test.ts:69` |
+| **Stale authority through `events/*`, `tasks/*`, drafts and subscriptions** | Request gate only; leftovers stay until their time-to-live (risk 8). | Planned (prompt 5) |
+| **Confirmation replayed by another company's user** | No confirmations yet. | Planned (prompt 4) |
+
+## 9. Mapping to the MCP security documents
+
+| MCP guidance | Status here | Where |
+|---|---|---|
+| **Token audience:** accept only tokens issued for this server (MUST) | Done (audience = `/mcp`), tested with another audience, another issuer and an expired token | `src/index.ts` gate, `test/scopes.test.ts` |
+| **No token passthrough** (MUST NOT) | Done: no user token leaves the Worker | Section 6 |
+| **Validate tokens before processing** | Done: signature, issuer, expiry and `azp` | `getMcpGate` in `src/index.ts` |
+| **PKCE S256**; `code_challenge_methods_supported` | Done (Better Auth default, `S256` only) | Better Auth provider |
+| **Exact redirect URI match** | Done | Better Auth provider |
+| **Consent page:** client name, scopes, redirect URI, CSRF, no framing | Done: unverified clients are flagged; localhost redirects not yet warned (risk 5) | `src/pages.ts:71-109,251-252` |
+| **Confused deputy** (proxies with static client IDs) | Not applicable: no third-party authorization server is proxied | — |
+| **CIMD:** SSRF when fetching metadata; trust policy | Done: allow-list of `claude.ai` and `chatgpt.com`, no redirects, size and time caps | `src/cimd-transport.ts` |
+| **Localhost redirect impersonation** | Partial (risk 5) | — |
+| **SSRF in server-made requests** (applied to our webhooks) | Partial: public-address checks and no redirects; DNS race and amplification remain (risk 3) | `src/webhooks.ts` |
+| **State handle hijacking:** a handle is never authentication; bind it to the user | Done for reports, imports, tasks and drafts; cursors are bound but not signed | Section 8 |
+| **Scope minimisation and step-up** | Done: connect with read and write, admin by a 403 `insufficient_scope` challenge; admin isn't advertised | `src/scopes.ts`, `test/scopes.test.ts` |
+| **Mix-up attacks** (`iss` in the response) | Client-side concern; our authorization server is the only one for this resource | — |
+| **Short-lived tokens, refresh rotation** | Access tokens last 1 h (Better Auth default, not set in our code); the provider rotates refresh tokens on use | Risk 2 |
+| **No protocol sessions** (2026-07-28) | Done: stateless handler, state in explicit handles | `createMcpHandler` in `src/index.ts` |
+
+## 10. Out of scope and accepted risks
+
+**Out of scope:**
+- Compromise of the Cloudflare, Neon or GitHub accounts themselves (protected by their own sign-in and two-factor authentication).
+- Bugs in Claude's or ChatGPT's clients.
+- Physical access to the build machine.
+- Local stdio MCP servers (this server is remote only).
+- Supply-chain attacks on pinned npm packages beyond pinning and reviewing lockfile changes.
+
+**Accepted risks**, each with its reason:
+- **Unsigned cursors.** They are bound to the caller, so forging one only moves within your own data (risk 7).
+- **Timing differences.** "Not found" for another company's ID versus your own expired one may differ in timing (TENANCY.md). The IDs are random UUIDs, so guessing is impractical.
+- **The DNS-rebinding race on webhooks,** until egress pinning is available on Workers. Cloudflare's own egress is the second guard (`src/webhooks.ts:19-22`).
+- **Shared sample staging table.** It holds no customer data.
+
+## 11. Fix log
+
+Filled in as each hardening prompt lands. A risk counts as fixed only when its test passes.
+
+| Risk # | Change | Files | Test that proves it | Status |
+|---|---|---|---|---|
+| 2 | Three OAuth scopes; one table gives every tool its scope, enforced by SDK v2 `requireScopes` before the handler; gate requires `stockroom:read` for every request and `stockroom:write` for `events/subscribe`, `events/unsubscribe`, `tasks/update`, `tasks/cancel`; 403 challenges name the whole scope set to ask for; admin by step-up (not advertised, not in the connect challenge); consent page lists permissions in plain English | `src/scopes.ts`, `src/index.ts` (gate), `src/auth.ts`, `src/pages.ts` | `test/scopes.test.ts`: every tool has a scope; read-only and read-write tokens refused (403) for each higher tool; a member with the admin scope still refused by role; discovery hides admin | Fixed |
+| 2 | Token checks proven: wrong audience, our own server's non-`/mcp` audience, wrong issuer and expired token all 401 `invalid_token`; a missing token's 401 names the scopes to ask for | `src/index.ts` (gate comments) | `test/scopes.test.ts` "the token" | Fixed |
+| 2 | No passthrough: the raw token isn't handed past the gate (`authInfo.token` is empty); source checks that nothing reads the Authorization header or sends one | `src/index.ts` | `test/scopes.test.ts` "no token passthrough" | Fixed |

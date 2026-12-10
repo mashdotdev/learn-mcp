@@ -83,9 +83,14 @@ const queryOf = (url: string) => new URL(url, BASE).search.slice(1);
 
 let userCount = 0;
 
+// Every scope a client can hold (src/scopes.ts), as a client that has stepped
+// up to admin holds them. Most tests connect this way, so they test the tools
+// rather than the scope checks; test/scopes.test.ts passes fewer.
+export const ALL_SCOPES = "openid offline_access stockroom:read stockroom:write stockroom:admin";
+
 // Signs up a brand-new user (which also creates their personal company) and
 // connects a client, returning the access token and who it is for.
-export async function connectNewUser(name = "Test User"): Promise<Connection> {
+export async function connectNewUser(name = "Test User", scope = ALL_SCOPES): Promise<Connection> {
   const call = browser();
   const reg = await call("/api/auth/oauth2/register", {
     json: {
@@ -109,7 +114,7 @@ export async function connectNewUser(name = "Test User"): Promise<Connection> {
         response_type: "code",
         client_id: clientId,
         redirect_uri: REDIRECT_URI,
-        scope: "openid offline_access",
+        scope,
         state: "test",
         code_challenge: challenge,
         code_challenge_method: "S256",

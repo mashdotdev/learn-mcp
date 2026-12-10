@@ -1,0 +1,164 @@
+// OAuth scopes (step 16): what a connection, not a person, may do.
+//
+// Two separate checks guard every tool, and both must pass (book lesson 18.7):
+//   1. The token's SCOPES: what the user allowed this app to do when they
+//      connected it. Checked here, before any handler runs, from the verified
+//      token alone. A missing scope is a 403 insufficient_scope with a
+//      WWW-Authenticate challenge, which tells the client to ask the user for
+//      more access (step-up) and try again.
+//   2. The user's ROLE in the company: what the person may do. Checked by
+//      the tool itself, from the membership row read on this request
+//      (src/tenant.ts), so a demotion takes effect on the next call. A missing
+//      role is a tool error, because asking for more scopes can't fix it.
+// A scope never grants a role: a member's token with stockroom:admin still
+// can't remove anyone. And a role never widens a token: an admin's read-only
+// connection can't write.
+//
+// The three scopes are nested by what they risk, not by what they include:
+//   stockroom:read   every read: sales data, reports, policies, skills, events
+//   stockroom:write  changes any member may make: orders, drafts, reports,
+//                    webhook subscriptions, answering or cancelling a task
+//   stockroom:admin  the admin tools: members, settings, playbook, imports,
+//                    policies, report approval
+// Every request needs stockroom:read (checked at the /mcp gate). A write or
+// admin tool needs only its own scope on top, so the table below is the
+// whole policy in one place.
+import { type McpServer, requireScopes, type ScopeChallenge, type ScopeChallengeHandler } from "@modelcontextprotocol/server";
+
+export const SCOPE = {
+  read: "stockroom:read",
+  write: "stockroom:write",
+  admin: "stockroom:admin",
+} as const;
+export type Scope = (typeof SCOPE)[keyof typeof SCOPE];
+
+// Every scope the authorization server knows: Better Auth's OIDC ones (who
+// you are, and offline_access for a refresh token) plus ours.
+export const OAUTH_SCOPES = ["openid", "profile", "email", "offline_access", SCOPE.read, SCOPE.write, SCOPE.admin];
+
+// What a client asks for when it first connects: the 401 challenge names
+// these, and the protected-resource metadata lists our two. Admin is left
+// out on purpose (scope minimisation): the first admin tool a user calls
+// answers 403 insufficient_scope, and the client asks them to approve admin
+// access then (step-up). offline_access keeps the connection alive past the
+// one-hour access token, as before.
+export const CONNECT_SCOPES = ["offline_access", SCOPE.read, SCOPE.write];
+
+// The scope each tool needs. tools/call is refused before the handler runs
+// if the token lacks it. A tool missing from this table can't be registered
+// (scopeFor throws), and test/scopes.test.ts checks the table against
+// tools/list, so a new tool can't ship without a scope.
+export const TOOL_SCOPES: Readonly<Record<string, Scope>> = {
+  // Reads.
+  list_my_companies: SCOPE.read,
+  get_company_settings: SCOPE.read,
+  describe_schema: SCOPE.read,
+  answer_business_question: SCOPE.read,
+  list_orders: SCOPE.read,
+  get_sales_summary: SCOPE.read,
+  view_draft: SCOPE.read,
+  get_import_status: SCOPE.read,
+  get_report_status: SCOPE.read,
+  get_report_details: SCOPE.read,
+  open_order_form: SCOPE.read,
+  compare_designs: SCOPE.read,
+  search_sales_policy: SCOPE.read,
+  find_products: SCOPE.read,
+  list_recent_events: SCOPE.read,
+  // Changes any member may make.
+  create_order: SCOPE.write,
+  add_to_draft: SCOPE.write,
+  clear_draft: SCOPE.write,
+  submit_draft: SCOPE.write,
+  start_sales_report: SCOPE.write,
+  generate_sales_report: SCOPE.write,
+  // Admin tools. Each also checks the admin ROLE itself.
+  list_company_members: SCOPE.admin,
+  update_company_settings: SCOPE.admin,
+  update_company_playbook: SCOPE.admin,
+  invite_member: SCOPE.admin,
+  remove_member: SCOPE.admin,
+  bulk_import_orders: SCOPE.admin,
+  approve_report: SCOPE.admin,
+  add_policy_document: SCOPE.admin,
+};
+
+// The extension methods that change something. The SDK's per-tool check
+// covers tools/call, resources/read and prompts/get only, so these are
+// checked at the /mcp gate (requiredScopeFor below). Every other method,
+// tasks/get, events/poll and skills/get among them, needs stockroom:read.
+export const METHOD_SCOPES: Readonly<Record<string, Scope>> = {
+  "events/subscribe": SCOPE.write,
+  "events/unsubscribe": SCOPE.write,
+  "tasks/update": SCOPE.write,
+  "tasks/cancel": SCOPE.write,
+};
+
+// The scopes a client should ask for next: everything the token already
+// holds plus what is missing. The spec asks clients to add a challenge's
+// scopes to the ones they have, but one that replaces them instead would
+// lose stockroom:read and fail on the next call, so the challenge names the
+// whole set itself.
+export function scopesToRequest(held: readonly string[], missing: readonly string[]): [string, ...string[]] {
+  const all = [...new Set([...held, ...missing])];
+  return all as [string, ...string[]];
+}
+
+// The SDK's per-tool check for one scope. requireScopes(scope) answers
+// "does the verified token's scope claim include this exact scope?" and, if
+// not, returns a challenge naming it; the SDK then replies 403 with
+// WWW-Authenticate: Bearer error="insufficient_scope", scope="...",
+// resource_metadata="..." before the tool runs. We keep its check and widen
+// only the scopes it asks for (see scopesToRequest).
+function needs(scope: Scope): ScopeChallengeHandler {
+  const check = requireScopes(scope);
+  return async (context): Promise<ScopeChallenge | undefined> => {
+    const challenge = await check(context);
+    if (!challenge) return undefined;
+    return {
+      scopes: scopesToRequest(context.authInfo?.scopes ?? [], challenge.scopes),
+      errorDescription: `This needs the ${scope} permission. Ask the user to approve it when the app asks, then try again.`,
+    };
+  };
+}
+
+// The scopeChallenge for a tool, from the table. Throws for a tool the table
+// doesn't list, so forgetting one fails the first test run, not production.
+export function scopeFor(tool: string): ScopeChallengeHandler {
+  const scope = TOOL_SCOPES[tool];
+  if (!scope) throw new Error(`No OAuth scope is set for tool ${tool}: add it to TOOL_SCOPES in src/scopes.ts.`);
+  return needs(scope);
+}
+
+// Gives every tool registered on this server the scopeChallenge from
+// TOOL_SCOPES, so the table is the only place a tool's scope is set. It wraps
+// registerTool once, which also covers the widget tools: ext-apps'
+// registerAppTool calls server.registerTool with the same config. Anything a
+// tool's own config says about scopeChallenge is replaced by the table's.
+export function withToolScopes<S extends Pick<McpServer, "registerTool">>(server: S): S {
+  // The casts: registerTool has two overloads (a zod object or a raw shape)
+  // that TypeScript can't forward through one wrapper. Every argument passes
+  // through unchanged except scopeChallenge.
+  const register = server.registerTool.bind(server) as (name: string, config: object, cb: unknown) => unknown;
+  (server as { registerTool: unknown }).registerTool = (name: string, config: object, cb: unknown) =>
+    register(name, { ...config, scopeChallenge: scopeFor(name) }, cb);
+  return server;
+}
+
+// The scope a JSON-RPC request needs at the /mcp gate: the method's own
+// (METHOD_SCOPES) or stockroom:read. tools/call needs only stockroom:read
+// here; the tool's own scope is checked by the SDK, from TOOL_SCOPES.
+export function requiredScopeFor(method: unknown): Scope {
+  return (typeof method === "string" && METHOD_SCOPES[method]) || SCOPE.read;
+}
+
+// Plain-English names for the consent page (src/pages.ts).
+export const SCOPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  openid: "Know who you are",
+  profile: "See your name",
+  email: "See your email address",
+  offline_access: "Stay connected without signing in again",
+  [SCOPE.read]: "Read your company's sales data, reports and policies",
+  [SCOPE.write]: "Create orders, drafts and reports for you",
+  [SCOPE.admin]: "Use admin tools (members, settings, imports, approvals) if you are a company admin",
+};

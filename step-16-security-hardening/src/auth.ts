@@ -11,6 +11,7 @@ import { APIError } from "better-auth/api";
 import { jwt, organization } from "better-auth/plugins";
 import { isTrustedClientUrl, workersCimdTransport } from "./cimd-transport";
 import { createTenantRow, getMembership, listMemberships } from "./members";
+import { CONNECT_SCOPES, OAUTH_SCOPES } from "./scopes";
 
 export interface AuthEnv {
   AUTH_DB: D1Database;
@@ -112,6 +113,20 @@ export function createAuth(env: AuthEnv) {
         // The protected resource. Tokens are bound to it (their aud claim),
         // so a token issued for another server is rejected here.
         resource: `${env.BETTER_AUTH_URL}/mcp`,
+        // Step 16: the scopes a token can carry (src/scopes.ts). Without our
+        // own, every token had only the OIDC defaults and /mcp couldn't tell
+        // a read-only connection from a full one.
+        scopes: OAUTH_SCOPES,
+        // Better Auth stores a self-registered client's scopes as the most it
+        // may ever ask for, so a client registered with fewer could never
+        // step up to stockroom:admin later. They are all allowed here; what
+        // a token actually gets is what the client asks for and the user
+        // approves on the consent page.
+        clientRegistrationDefaultScopes: OAUTH_SCOPES,
+        // What the discovery documents list: read and write, not admin.
+        // Clients ask for admin only when an admin tool challenges for it
+        // (MCP's scope-minimisation guidance: don't advertise everything).
+        advertisedMetadata: { scopes_supported: ["openid", ...CONNECT_SCOPES] },
         // Our pages (src/pages.ts). Better Auth redirects to them with a
         // signed copy of the authorization request in the query string.
         loginPage: "/sign-in",

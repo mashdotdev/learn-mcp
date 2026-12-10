@@ -3,6 +3,7 @@ import { requireMcpAuth } from "@better-auth/mcp";
 import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { type AuthInfo, type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
+import { createInsufficientScopeError } from "better-auth/oauth2";
 import { z } from "zod";
 import { type Auth, createAuth, ORG_CLAIM } from "./auth";
 import { inviteMember, listMyCompanies, removeMember } from "./company";
@@ -44,6 +45,7 @@ import { clientSupportsFormElicitation, clientSupportsTasks, getReportTask, regi
 import { MONTHS_WITHOUT_CONFIRMATION } from "./report-workflow";
 import { approveReport, getReportDetails, getReportStatus, REPORT_STATUSES, reportPeriod, reportText, startReport, startReportReply } from "./reports";
 import { describeSchema, TABLES } from "./schema-info";
+import { CONNECT_SCOPES, requiredScopeFor, SCOPE, scopesToRequest, withToolScopes } from "./scopes";
 import { getSettings, type Settings, updateSettings } from "./settings";
 import { registerSkills } from "./skills";
 import { PLAYBOOK_LIMITS, Playbook, playbookChange, updatePlaybook } from "./playbook";
@@ -315,7 +317,10 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
   // request, and the company's tier. Every handler below closes over it and
   // takes the company from here, never from its arguments.
   const ctx = tenantFrom(authInfo);
-  const server = new McpServer({ name: "learn-mcp-step-16", version: "0.16.0" });
+  // withToolScopes (src/scopes.ts): every tool registered below gets its
+  // OAuth scope check from the TOOL_SCOPES table, enforced by the SDK before
+  // the tool's handler runs. The handler's own role check still follows.
+  const server = withToolScopes(new McpServer({ name: "learn-mcp-step-16", version: "0.16.0" }));
 
   server.registerTool(
     "list_company_members",
@@ -1828,17 +1833,57 @@ function forbidden(message: string): Response {
   );
 }
 
-// The /mcp gate. requireMcpAuth checks the bearer token's signature (against
-// our JWKS, in-process), issuer, audience (it must be MCP_RESOURCE) and
-// expiry. With no token, or a bad one, it answers 401 with
-// WWW-Authenticate: Bearer resource_metadata="<host>/.well-known/oauth-protected-resource",
-// which is how Claude and ChatGPT find out where to sign in.
+// The JSON-RPC methods in a request body, for the gate's scope check. The
+// body is read from a copy, so the MCP handler still gets the original. A
+// body that isn't JSON yields no methods: the MCP handler rejects it.
+async function methodsIn(request: Request): Promise<unknown[]> {
+  if (request.method !== "POST") return [];
+  try {
+    const body: unknown = await request.clone().json();
+    const messages = Array.isArray(body) ? body : [body];
+    return messages.map((m) => (m && typeof m === "object" ? (m as { method?: unknown }).method : undefined));
+  } catch {
+    return [];
+  }
+}
+
+// The /mcp gate. requireMcpAuth checks, with jose's jwtVerify:
+//   - the signature, against our own JWKS, in-process (no network call);
+//   - the issuer (iss) is this Worker's Better Auth, <BETTER_AUTH_URL>/api/auth;
+//   - the audience (aud) is MCP_RESOURCE, this server's /mcp and nothing
+//     else, so a token Better Auth issued for any other resource, or with no
+//     resource at all, is refused (MCP: "MUST NOT accept any tokens that were
+//     not explicitly issued for the MCP server");
+//   - the expiry (exp): an expired token is refused, with no grace period;
+//   - an azp claim (the client it was issued to) is present.
+// Any failure is a 401 with WWW-Authenticate: Bearer error="invalid_token",
+// error_description, resource_metadata and scope, which tells Claude and
+// ChatGPT where to sign in and which scopes to ask for (CONNECT_SCOPES).
+// No token at all is the same 401 without the error.
+// The token itself goes no further than this function: it is never handed
+// to the MCP server, logged, or sent to another service (no passthrough).
 // Created on first use, for the same reason as getAuth.
 let mcpGate: ((request: Request) => Promise<Response>) | undefined;
 const getMcpGate = () =>
   (mcpGate ??= requireMcpAuth(
     getAuth(),
     async (request, claims) => {
+      // Scopes first (src/scopes.ts): every request needs stockroom:read, and
+      // the extension methods that change something (events/subscribe,
+      // tasks/cancel ...) need stockroom:write. Thrown as insufficient_scope,
+      // requireMcpAuth answers 403 with a challenge naming the scopes to ask
+      // for, so the client can get the user's approval and retry. A tool's
+      // own scope is checked by the SDK from TOOL_SCOPES, after this.
+      const held = typeof claims.scope === "string" ? claims.scope.split(" ").filter(Boolean) : [];
+      for (const method of [undefined, ...(await methodsIn(request))]) {
+        const needed = requiredScopeFor(method);
+        if (!held.includes(needed)) {
+          throw createInsufficientScopeError(
+            scopesToRequest(held, [SCOPE.read, needed]),
+            `This needs the ${needed} permission. Ask the user to reconnect and approve it.`,
+          );
+        }
+      }
       // Resolve the tenant context once for this request (src/tenant.ts):
       // the user and company from the verified token, membership and the
       // current role from D1, so removing or demoting someone takes effect
@@ -1868,16 +1913,21 @@ const getMcpGate = () =>
       // createServer as ctx.authInfo; nothing from the request body can set it.
       return handler.fetch(request, {
         authInfo: {
-          token: request.headers.get("authorization")?.replace(/^Bearer /i, "") ?? "",
+          // Deliberately empty: nothing past this gate needs the raw token,
+          // and code that never holds it can't pass it on to another service
+          // (test/scopes.test.ts checks the source for that).
+          token: "",
           clientId: typeof claims.azp === "string" ? claims.azp : "",
-          scopes: typeof claims.scope === "string" ? claims.scope.split(" ") : [],
+          // The SDK's per-tool scope check (src/scopes.ts) reads these.
+          scopes: held,
           expiresAt: claims.exp,
           resource: new URL(MCP_RESOURCE),
           extra: tenantAuthExtra(ctx),
         },
       });
     },
-    { resource: MCP_RESOURCE },
+    // challengeScopes: the scopes a 401 tells the client to ask for.
+    { resource: MCP_RESOURCE, challengeScopes: CONNECT_SCOPES },
   ));
 
 // The Durable Object classes (steps 11 and 15). Cloudflare finds them by
