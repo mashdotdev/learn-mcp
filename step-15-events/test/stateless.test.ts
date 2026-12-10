@@ -140,6 +140,7 @@ describe("tool metadata", () => {
       "list_company_members",
       "list_my_companies",
       "list_orders",
+      "list_recent_events",
       "open_order_form",
       "remove_member",
       "search_sales_policy",

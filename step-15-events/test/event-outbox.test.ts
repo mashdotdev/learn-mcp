@@ -14,6 +14,7 @@
 import { env } from "cloudflare:workers";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { copyDemoData } from "../src/demo-data";
+import { companyEvents } from "../src/company-events";
 import { handleEventsQueue, useNetworkForTests } from "../src/event-consumer";
 import { EVENTS_EXTENSION } from "../src/events";
 import { sign, type Network } from "../src/webhooks";
@@ -146,8 +147,10 @@ describe.skipIf(!env.DATABASE_URL)("events", () => {
   });
 
   it("advertises the Events extension and lists both event types", async () => {
-    const discover = await callMethod<{ capabilities: { extensions?: Record<string, unknown> } }>(alice.token, "server/discover");
+    const discover = await callMethod<{ capabilities: { extensions?: Record<string, unknown>; events?: unknown } }>(alice.token, "server/discover");
     expect(discover.result?.capabilities.extensions?.[EVENTS_EXTENSION]).toEqual({});
+    // ChatGPT's draft-era client looks for a top-level `events` key instead.
+    expect(discover.result?.capabilities.events).toEqual({});
 
     const list = await callMethod<{ events: { name: string; delivery: string[] }[] }>(alice.token, "events/list");
     expect(list.result?.events.map((e) => e.name).sort()).toEqual(["order.created", "sales.threshold_reached"]);
@@ -227,6 +230,39 @@ describe.skipIf(!env.DATABASE_URL)("events", () => {
     // Many round trips to Neon from a laptop.
   }, 120_000);
 
+  it("list_recent_events: newest first, with follow-ups, a page at a time, and only the caller's own cursor", async () => {
+    type Recent = { events: { name: string; data: Record<string, unknown>; follow_ups: { tool: string; needs_user_ok: boolean }[] }[]; next_cursor: string | null };
+    await publishAll(alice);
+    const reply = await callTool(alice.token, "list_recent_events", { limit: 2 });
+    expect(reply.result?.isError).toBeFalsy();
+    const first = reply.result?.structuredContent as Recent;
+    expect(first.events).toHaveLength(2);
+    expect(first.next_cursor).not.toBeNull();
+    for (const e of first.events) {
+      expect(e.follow_ups.length).toBeGreaterThan(0);
+      if (e.name === "order.created") expect(e.follow_ups[0]).toMatchObject({ tool: "list_orders", needs_user_ok: false });
+    }
+    // The text quotes the data, so a customer name reads as data.
+    expect(reply.result?.content[0]?.text).toContain('"order_no":');
+
+    const next = await callTool(alice.token, "list_recent_events", { limit: 2, cursor: first.next_cursor });
+    const second = next.result?.structuredContent as Recent;
+    expect(second.events.length).toBeGreaterThan(0);
+    // No overlap between pages.
+    const ids = (r: Recent) => r.events.map((e) => JSON.stringify(e.data));
+    expect(ids(second).some((id) => ids(first).includes(id))).toBe(false);
+
+    // Only order.created, when asked.
+    const orders = (await callTool(alice.token, "list_recent_events", { name: "order.created" })).result?.structuredContent as Recent;
+    expect(orders.events.every((e) => e.name === "order.created")).toBe(true);
+
+    // Alice's cursor is no use to Bob; his own list has none of her events.
+    const stolen = await callTool(bob.token, "list_recent_events", { limit: 2, cursor: first.next_cursor });
+    expect(stolen.result?.isError).toBe(true);
+    const bobs = (await callTool(bob.token, "list_recent_events", {})).result?.structuredContent as Recent;
+    for (const e of first.events) expect(JSON.stringify(bobs.events)).not.toContain(e.data.order_no as string);
+  }, 120_000);
+
   it("refuses a bad subscription: another mode, plain http, a private address", async () => {
     const posted: Posted[] = [];
     restore = useNetworkForTests(fakeNetwork(posted));
@@ -269,15 +305,23 @@ describe.skipIf(!env.DATABASE_URL)("events", () => {
     await runEventsMessage({ v: 1, kind: "publish", tenant, seq: Number(row.seq) });
     const pubSeq = Number((await outboxOf(alice.orgId)).find((r) => r.seq === row.seq)!.pub_seq);
 
-    // The same delivery twice, as an at-least-once queue may do.
+    // The same delivery message twice, as an at-least-once queue may do.
     const deliver = { v: 1, kind: "deliver", tenant, subscriptionId: sub.result!.id, pubSeq };
     await runEventsMessage(deliver);
-    await runEventsMessage(deliver);
-
     const deliveries = posted.filter((p) => p.body.eventId === row.event_id);
-    expect(deliveries.length).toBeGreaterThanOrEqual(2);
-    // Every copy is the same message to the receiver: same webhook-id, same
-    // eventId, so it keeps the first and ignores the rest.
+    expect(deliveries.length).toBeGreaterThanOrEqual(1);
+    // Once delivered, a duplicate message sends nothing more...
+    await runEventsMessage(deliver);
+    await runEventsMessage(deliver);
+    expect(posted.filter((p) => p.body.eventId === row.event_id)).toHaveLength(deliveries.length);
+    // ...and a duplicate publish (the sweeper and the kick both, say) keeps
+    // the event's place and queues no delivery for it again.
+    await runEventsMessage({ v: 1, kind: "publish", tenant, seq: Number(row.seq) });
+    expect(Number((await outboxOf(alice.orgId)).find((r) => r.seq === row.seq)!.pub_seq)).toBe(pubSeq);
+    expect(await companyEvents(alice.orgId).addPending([sub.result!.id], pubSeq)).toEqual([]);
+    // Any copy that did go out (two at the very same moment, say) is the
+    // same message to the receiver: same webhook-id and eventId, so it keeps
+    // the first and ignores the rest.
     expect(new Set(deliveries.map((p) => p.headers["webhook-id"])).size).toBe(1);
     for (const p of deliveries) {
       expect(p.url).toBe(HOOK);

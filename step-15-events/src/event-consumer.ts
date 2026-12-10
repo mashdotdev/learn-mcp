@@ -61,7 +61,7 @@ const DeliverMessage = z.object({
 type DeliverMessage = z.infer<typeof DeliverMessage>;
 const Message = z.discriminatedUnion("kind", [PublishMessage, DeliverMessage]);
 
-type Outcome = "published" | "delivered" | "abandoned" | "terminated" | "no_subscription" | "not_found" | "retry";
+type Outcome = "published" | "delivered" | "abandoned" | "terminated" | "no_subscription" | "not_found" | "duplicate" | "retry";
 
 // The network, replaceable by tests. events/subscribe uses it too (its URL
 // check and handshake), through currentNetwork().
@@ -170,6 +170,12 @@ async function deliver(m: DeliverMessage): Promise<Outcome> {
     await terminate(stub, sub, "The subscriber is no longer a member of this company.");
     return "terminated";
   }
+
+  // A duplicate message (queues deliver at least once): this place was
+  // already delivered or given up on, so it is no longer pending. Skipped,
+  // not sent again. Two copies running at the very same moment can still
+  // both send; they carry the same webhook-id, so the receiver keeps one.
+  if (!sub.pending.includes(m.pubSeq)) return "duplicate";
 
   const company = await tenantForJob(env.AUTH_DB, orgId);
   if (!company) return "not_found";

@@ -315,9 +315,24 @@ export function encodeEventCursor(owner: TenantEnvelope | { orgId: string; userI
   return Buffer.from(JSON.stringify(cursor)).toString("base64url");
 }
 
+// list_recent_events' page cursor: the same kind of cursor, read backwards,
+// keyed "recent:<event name or all>" so it can't be used as a poll cursor.
+export function encodeRecentCursor(owner: { orgId: string; userId: string }, name: EventName | undefined, before: number): string {
+  const cursor: z.infer<typeof EventCursor> = { v: 1, o: owner.orgId, u: owner.userId, n: `recent:${name ?? "all"}`, s: before };
+  return Buffer.from(JSON.stringify(cursor)).toString("base64url");
+}
+
+export function decodeRecentCursor(owner: { orgId: string; userId: string }, name: EventName | undefined, cursor: string): number | null {
+  return decodeKeyed(owner, `recent:${name ?? "all"}`, cursor);
+}
+
 // The place, or null for a cursor that isn't ours, isn't this person's or is
 // for another event type.
 export function decodeEventCursor(owner: { orgId: string; userId: string }, name: EventName, cursor: string): number | null {
+  return decodeKeyed(owner, name, cursor);
+}
+
+function decodeKeyed(owner: { orgId: string; userId: string }, name: string, cursor: string): number | null {
   let parsed;
   try {
     parsed = EventCursor.safeParse(JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")));

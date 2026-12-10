@@ -70,7 +70,9 @@ function orderCreated(data: OrderCreatedPayload): FollowUp[] {
       tool: "list_orders",
       arguments: { customer: data.customer.slice(0, CUSTOMER_FILTER_MAX), from: data.order_date, to: data.order_date },
       shows: "orders_table",
-      purpose: `Show order ${data.order_no} with ${data.customer}'s other orders that day.`,
+      // No customer name in the sentence: this is text the model reads as
+      // guidance, and the name is user-entered data.
+      purpose: `Show order ${data.order_no} with the customer's other orders that day.`,
       needs_user_ok: false,
     },
   ];

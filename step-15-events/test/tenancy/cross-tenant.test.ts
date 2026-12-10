@@ -27,6 +27,8 @@ import { copyDemoData } from "../../src/demo-data";
 import { TEST_EMBEDDING_MODEL, testEmbed } from "../../src/embeddings";
 import worker from "../../src/index";
 import { encodeCursor } from "../../src/orders";
+import { handleEventsQueue, useNetworkForTests } from "../../src/event-consumer";
+import { encodeEventCursor } from "../../src/outbox";
 import { QUESTIONS, SUMMARY_GROUPS } from "../../src/questions";
 import { POLICY_SEARCH_SQL } from "../../src/retrieval";
 import { resolveTenant, tenantKey } from "../../src/tenant";
@@ -120,6 +122,14 @@ async function seed(side: Side) {
     );
     // Step 8: the marker policy, and test-embedder vectors for every product
     // description (the demo copy's and the marker's).
+    // Step 15: one published order.created event, with the marker order and
+    // customer, at place 1 of the company's stream. Both companies have a
+    // place 1, each in its own database: what a mix-up would confuse.
+    await db.query(
+      `INSERT INTO event_outbox (org_id, name, data, user_id, request_id, dedupe_key, pub_seq, published_at)
+       VALUES ($1, 'order.created', $2, $3, 'seed', $4, 1, now())`,
+      [c.orgId, JSON.stringify({ order_no: m.orderNo, order_date: "2026-11-20", total: 13.68, currency: m.currency, customer: m.customer }), c.userId, `order:${m.orderNo}`],
+    );
     await loadPolicy(db, c.orgId, `${side === "A" ? "alpha" : "bravo"}-only`, `# ${m.policyTitle}\n\n1. ${m.rule}\n`);
     await embedProducts(db, c.orgId);
     await db.query("COMMIT");
@@ -166,6 +176,12 @@ async function rpc(token: string, method: string, params: Record<string, unknown
   return { status: res.status, body: JSON.parse(json ?? "{}") as { result?: Record<string, unknown>; error?: { message: string } } };
 }
 
+// One events-queue message, handed straight to the consumer (step 15).
+async function deliverNow(body: unknown) {
+  const message = { id: crypto.randomUUID(), timestamp: new Date(), attempts: 1, body, ack() {}, retry() {} };
+  await handleEventsQueue({ queue: "learn-mcp-step-15-events", messages: [message], ackAll() {}, retryAll() {} } as unknown as MessageBatch);
+}
+
 // A third company that lives only in the shared database, beside A: its one
 // rule is A's own question, word for word, so for A's search it is a perfect
 // match (similarity 1), closer than anything of A's. Only row-level security
@@ -208,7 +224,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       if (!c) continue;
       await withOwnerDb(async (db) => {
         // Passages go with their documents (ON DELETE CASCADE).
-        for (const t of ["policy_documents", "orders", "products", "customers", "categories", "company_settings", "company_playbook", "imports", "reports"]) {
+        for (const t of ["policy_documents", "orders", "products", "customers", "categories", "company_settings", "company_playbook", "imports", "reports", "event_outbox"]) {
           await db.query(`DELETE FROM ${t} WHERE org_id = $1`, [c.orgId]);
         }
       }, ownerUrl(side));
@@ -269,6 +285,9 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
         ["submit_draft", {}],
         ["list_company_members", {}],
         ["list_my_companies", {}],
+        // Step 15: recent events, all and by name.
+        ["list_recent_events", {}],
+        ["list_recent_events", { name: "order.created", limit: 20 }],
         ["get_company_settings", {}],
         ["update_company_settings", { sales_threshold: 123 }],
         // Step 10: changes my playbook's target only, so my marker term and
@@ -596,6 +615,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "list_company_members",
       "list_my_companies",
       "list_orders",
+      "list_recent_events",
       "open_order_form",
       "remove_member",
       "search_sales_policy",
@@ -605,6 +625,77 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "update_company_settings",
       "view_draft",
     ]);
+  });
+
+  // --- 1c. Events (step 15) ------------------------------------------------------
+  // Each company has one event at place 1 of its own stream, in its own
+  // database. Through list_recent_events, events/poll and webhook delivery,
+  // each must see its own and never the other's, even when a message names
+  // the other's subscription.
+  it("each company receives only its own events: list_recent_events, events/poll and webhooks", async () => {
+    type Poll = { events: { data: { order_no: string } }[]; cursor: string; truncated: boolean };
+    const posted: { body: string; subscription: string | null }[] = [];
+    const restore = useNetworkForTests({
+      resolve: async () => ["93.184.215.14"],
+      fetch: async (_url, init) => {
+        const body = String(init?.body ?? "");
+        posted.push({ body, subscription: new Headers(init?.headers).get("x-mcp-subscription-id") });
+        const parsed = JSON.parse(body) as { type?: string; challenge?: string };
+        return parsed.type === "verification" ? Response.json({ challenge: parsed.challenge }) : new Response("ok");
+      },
+    });
+    try {
+      // Each subscribes from the start of its own stream, so its place 1 (its
+      // marker event) is replayed to it.
+      const subs: Record<Side, string> = { A: "", B: "" };
+      for (const side of ["A", "B"] as const) {
+        const reply = await rpc(conn(side).token, "events/subscribe", {
+          name: "order.created",
+          delivery: { mode: "webhook", url: `https://hooks.tenancy.example/${side}`, secret: `whsec_${btoa("x".repeat(32))}` },
+          cursor: encodeEventCursor(conn(side), "order.created", 0),
+        });
+        expect(reply.body.error, side).toBeUndefined();
+        subs[side] = reply.body.result!.id as string;
+      }
+
+      for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+        const self = conn(me);
+        const them = conn(other);
+        // The fallback tool: my event, nothing of theirs.
+        const recent = await callTool(self.token, "list_recent_events", {});
+        expect(JSON.stringify(recent.result?.structuredContent), me).toContain(MARK[me].orderNo);
+        expect(leaks(recent, other), me).toEqual([]);
+
+        // Poll from my stream's start: my event only. Their cursor gets nothing.
+        const mine = await callMethod<Poll>(self.token, "events/poll", { name: "order.created", cursor: encodeEventCursor(self, "order.created", 0) });
+        expect(mine.result?.events.map((e) => e.data.order_no), me).toEqual([MARK[me].orderNo]);
+        const borrowed = await callMethod<Poll>(self.token, "events/poll", { name: "order.created", cursor: encodeEventCursor(them, "order.created", 0) });
+        expect(borrowed.result, me).toMatchObject({ events: [], truncated: true });
+
+        // A delivery message for my company that names THEIR subscription
+        // (my company's object has no such subscription), and my own.
+        const tenant = { orgId: self.orgId, userId: self.userId, requestId: "t" };
+        await deliverNow({ v: 1, kind: "deliver", tenant, subscriptionId: subs[other], pubSeq: 1 });
+        await deliverNow({ v: 1, kind: "deliver", tenant, subscriptionId: subs[me], pubSeq: 1 });
+      }
+
+      // Every event POST to a company's subscription carries that company's
+      // own event and nothing of the other's. (The local queue may deliver
+      // the replays as well; the rule holds for every copy.)
+      const events = posted.filter((p) => !p.body.includes('"type"'));
+      for (const side of ["A", "B"] as const) {
+        const other = side === "A" ? "B" : "A";
+        const to = events.filter((p) => p.subscription === subs[side]);
+        expect(to.length, side).toBeGreaterThan(0);
+        for (const p of to) {
+          expect(p.body, side).toContain(MARK[side].orderNo);
+          expect(leaks(p, other), side).toEqual([]);
+        }
+      }
+      expect(events.every((p) => p.subscription === subs.A || p.subscription === subs.B)).toBe(true);
+    } finally {
+      restore();
+    }
   });
 
   // --- 1b. Search by meaning (step 8) -----------------------------------------

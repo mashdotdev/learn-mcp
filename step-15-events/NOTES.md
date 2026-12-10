@@ -1,4 +1,4 @@
-Live `/mcp` URL: _not deployed yet (prompt 6)_
+Live `/mcp` URL: <https://learn-mcp-step-15.mashhoodhussaincr.workers.dev/mcp>
 
 # Step 15 notes: Events
 
@@ -157,7 +157,7 @@ ChatGPT's Events support was built on a draft of the spec. I followed the final 
 
 | | Final spec (what I built) | ChatGPT's page |
 | --- | --- | --- |
-| Capability | `extensions["io.modelcontextprotocol/events"]` | a top-level `events` key. I add that too, but the SDK may drop unknown top-level keys; to check after deploying. |
+| Capability | `extensions["io.modelcontextprotocol/events"]` | a top-level `events` key. I send it too; a test confirms `server/discover` keeps it. |
 | Callback failure error | `-32027` (CallbackEndpointError) | `-32015` |
 | `webhook-id` | must not be the `eventId`. I use a hash of subscription ID and event ID, the same on every retry. | says to use the `eventId` |
 | Unsubscribing an unknown subscription | the spec allows NotFound | "idempotent": I return `{}`, which tells nothing about other subscriptions |
@@ -180,6 +180,62 @@ Only poll and webhook are offered (both event types list `delivery: ["poll", "we
 - Cron trigger: `*/5 * * * *`, for the sweeper.
 - Migration `0016_event_outbox.sql`, applied to both tenant databases on the dev and production branches.
 
+## The fallback: `list_recent_events`
+
+For apps without Events support (Claude today), a read-only tool returns the same events:
+
+- **What it returns:** the company's events from the last 7 days, newest first, optionally only one kind (`name`), 1 to 20 per page, with a `next_cursor`.
+- **Follow-ups:** each event carries its follow-ups from `src/event-actions.ts`.
+- **Untrusted text:** values in the text reply are JSON-quoted, so a customer name reads as data.
+- **Cursors:** a page cursor is bound to the company, the user and the filter, so a cursor from anyone else gets a plain error.
+
+## Duplicates, at every stage
+
+| Stage | What could repeat | What stops it |
+| --- | --- | --- |
+| Writing | The same order recorded twice (a resubmitted draft) | `createOrder` returns `alreadyRecorded`, and the outbox's unique `(org_id, dedupe_key)` (`order:<order_no>`, `threshold:<month>`) adds no second row |
+| Publishing | The kick and the sweeper both publish the same row | `publishEvent` keeps the place the row already has |
+| Fan-out | A retried publish | `addPending` returns only subscriptions still waiting for that place, so nothing already delivered is queued again |
+| Delivery | The queue delivers a message twice (at least once) | `deliver` skips a place that is no longer pending (already delivered or given up on) |
+| Receiver | Two copies sent at the very same moment | both carry the same `webhook-id` and `eventId`, so the receiver keeps the first |
+
+## Deploy (2026-12-10)
+
+- Migration `0016_event_outbox.sql` was applied to the deployed `step-15` branches in both projects (`learn-mcp-2` and `learn-mcp-ent-retailer-2`).
+- Deployed as `learn-mcp-step-15` on the second Cloudflare account. The cron trigger, both events queues and the `CompanyEvents` Durable Object came with the deploy.
+- Its own `BETTER_AUTH_SECRET`, and new connector passwords for both databases (Worker secrets `HYPERDRIVE_URL` and `HYPERDRIVE_ENT_RETAILER_URL`).
+- Its D1 is new, so I signed up again: two accounts, each in its own company on the shared tier. Both companies were seeded with the demo data (167 orders each). Seeding copies rows directly, so it creates no events.
+
+## How to trigger each event and confirm it arrived
+
+Before you start, sign up through Claude (or ChatGPT) and have your company seeded. Signing up makes you your company's admin.
+
+### `order.created`
+
+1. **Trigger:** in Claude, say "Record an order for Blue Bay Deli: 2 Saffron 1g". `create_order` saves it.
+2. **Confirm in Claude** (no Events support): "Any new events?" Claude calls `list_recent_events`. The order is at the top, with its order number. Its follow-up opens the order in the orders table.
+3. **Confirm in ChatGPT** (webhook):
+   - Connect the server in ChatGPT's developer mode (Plugins) and let it subscribe to "New order".
+   - Record another order in Claude.
+   - ChatGPT is told within seconds, and can show the order with `list_orders`.
+
+### `sales.threshold_reached`
+
+It fires once per company per month, when the month's revenue reaches the playbook target.
+
+1. **Trigger:**
+   - Say "Set our monthly revenue target to 10, with product term 'Olive oil: minimum order 12 bottles' and sign-off step 'Orders over 20000: finance lead'". That runs `update_company_playbook`.
+   - Then record any order. December's total is now over 10, so the event fires.
+2. **Confirm:** ask "Did we hit our target?" `list_recent_events` shows `sales.threshold_reached` for 2026-12, with the total and the target. Its follow-ups chart the month's products and offer the December report from 1 January.
+3. **Again in another month:** December has now fired, so it won't fire again in December. To see it once more, record an order with an earlier `order_date` (for example "dated 2026-11-15"). November's total is far over 10, so `sales.threshold_reached` fires for 2026-11. That's a finished month, so its report can start now.
+
+### Behind the scenes
+
+`npx wrangler tail learn-mcp-step-15` (with `CLOUDFLARE_ACCOUNT_ID` set to the second account) shows one JSON line per queue message. The line holds IDs and outcomes only, never a payload or URL:
+
+- `"kind":"publish"` with `"outcome":"published"`;
+- for each webhook delivery, `"kind":"deliver"` with `"outcome":"delivered"`. A repeat shows `"duplicate"`.
+
 ## Automated tests
 
 - `test/events.test.ts`: the event schemas and descriptors.
@@ -199,8 +255,53 @@ Only poll and webhook are offered (both event types list `delivery: ["poll", "we
   - verification, signed delivery, the same `webhook-id` on a duplicate delivery, unsubscribe;
   - no delivery to another company's subscriber;
   - termination when the owner leaves.
+- `test/tenancy/cross-tenant.test.ts`: `list_recent_events` is in the every-tool probe. A new test covers a shared company and a dedicated one, each with an event at place 1 of its own stream:
+  - `list_recent_events`, `events/poll` and webhook delivery each give a company only its own event;
+  - the other company's cursor gets nothing;
+  - a delivery message naming the other company's subscription sends nothing.
+- Full run on 2026-12-10: 417 of 417 passed.
 - `test/event-actions.test.ts` (7 tests): the follow-ups for each event, and each suggested call made through `/mcp`.
 - `test/query-check.test.ts` now also checks that every `event_outbox` query names the company.
+
+## Client tests (2026-12-10)
+
+Both apps were signed in with the same account, `technologistpro7@gmail.com` (Mashal's company, shared tier, seeded), so both saw the same company's events. I watched the deployed Worker's log with `wrangler tail` throughout.
+
+### Claude (no Events support): the fallback works
+
+- **Recording an order:** `create_order` succeeded. Within a second the log showed the event published from the outbox (`"kind":"publish"`, `"outcome":"published"`).
+- **Seeing it:** `list_recent_events` returned it, with its follow-ups.
+
+### ChatGPT (webhook only): it found the events but never subscribed
+
+- **Discovery worked.** ChatGPT's client called `events/list` when it connected (16:41) and again after the app was refreshed (16:49). Both calls were answered.
+- **In a normal chat,** asked to subscribe to new orders, the model said the app had no subscribe action and offered a daily check instead.
+- **In a Work chat** (where OpenAI says Events subscriptions are made), it said it was "watching for new Stockroom order events". All it actually did was call `list_recent_events` once.
+- **Then I recorded an order in Claude.** It was published, but ChatGPT never called `events/subscribe`. With no subscription, the server had no webhook address, so nothing was delivered. When asked again, the model said Stockroom "doesn't expose a subscribe control" and offered to poll every 15 minutes or hourly. I declined, because that would be the fallback tool on a timer, not Events.
+
+### What I checked on the server side
+
+- `server/discover` sends both `extensions["io.modelcontextprotocol/events"]` (the final spec) and the top-level `events: {}` that ChatGPT's page asks for. An automated test now checks both.
+- Each `events/list` descriptor has the fields OpenAI's page lists (`name`, `description`, `delivery`, `inputSchema`, `payloadSchema`), with `additionalProperties: false`.
+- The subscribe, verification, signed delivery, unsubscribe and duplicate paths all pass the automated tests with a fake receiver. They haven't been exercised by a real ChatGPT subscription.
+
+### Why ChatGPT didn't subscribe: open
+
+The subscription never started, so the decision was ChatGPT's. Possible causes, in order:
+
+1. **Our `delivery: ["poll", "webhook"]`.** OpenAI's example lists `["webhook"]` only, and ChatGPT supports only webhook. It might skip an event that lists a mode it doesn't support.
+   - **The check:** see whether "New order" and "Monthly sales target reached" appear on the app's page in ChatGPT, next to its tools.
+   - **If they don't,** advertise webhook-only descriptors to ChatGPT and test again. That's a server change, so it needs a decision first.
+2. **Account or workspace limits.** OpenAI says workspace controls for event-triggered tasks apply, but doesn't say which plans include Events.
+3. **A developer-mode app** may not be allowed to subscribe, while a published plugin is. OpenAI doesn't say either way.
+
+**Plugin page check:** _to record: are the two events listed on the app's page? (yes / no, with a screenshot)_
+
+### What this shows for the step
+
+- **The transactional outbox and the queue work in production.** A real order produced a real event, published without slowing the tool call.
+- **The fallback carries the feature in both apps today,** as the step's client-support note expects.
+- **Webhook delivery to a real client is still unproven.** It is tested only against a fake receiver, and depends on ChatGPT creating a subscription.
 
 ## Practice questions
 
