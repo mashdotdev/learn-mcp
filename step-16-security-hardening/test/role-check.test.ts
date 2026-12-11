@@ -29,6 +29,8 @@ const BUSINESS_TABLES = [
   "reports",
   // Step 15: the events outbox.
   "event_outbox",
+  // Step 16: the audit log of tool calls.
+  "audit_log",
 ];
 // The policy condition every business table must have, in both clauses.
 const COMPANY_RULE = /org_id = current_setting\('app\.tenant_id'::text, true\)/;

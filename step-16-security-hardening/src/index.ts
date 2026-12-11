@@ -68,7 +68,8 @@ import {
   salesSummaryOutput,
   reportDetailsOutput,
 } from "./tool-shapes";
-import { type Draft, userState, WRITE_LIMIT } from "./user-state";
+import { type Draft, RATE_LIMITS, type RateBucket, userState, WRITE_LIMIT } from "./user-state";
+import { type AuditOutcome, recordToolCall } from "./audit";
 import { ORDER_FORM_URI, ORDERS_TABLE_URI, registerWidgets, SALES_CHART_URI, TASK_STATUS_URI } from "./widgets";
 
 // Read-only tools only read, and only from the caller's own company.
@@ -141,39 +142,51 @@ function markUntrusted<Result extends object>(tool: string, result: Result): Res
 //    the log line adds only the error's name, Postgres code and constraint,
 //    never its message or detail, which can quote row values ("Key (org_id,
 //    email)=(..., ...) already exists", lesson 19.10).
+//
+// 3. Step 16: takes one call from the user's rate limit for the tool's kind
+//    (`bucket`, src/user-state.ts) before the tool runs, and writes the call
+//    to the audit log (src/audit.ts) after, whatever the outcome.
 function safely<Args extends unknown[], Result extends object>(
   tool: string,
   ctx: TenantContext,
   handler: (...args: Args) => Promise<Result>,
+  bucket: RateBucket = "read",
 ): (...args: Args) => Promise<Result | ReturnType<typeof toolError>> {
   return async (...args) => {
     const started = Date.now();
-    const line = (outcome: "ok" | "refused" | "input_required" | "failed", extra: Record<string, unknown> = {}) =>
-      JSON.stringify({
-        event: "tool_call",
-        orgId: ctx.orgId,
-        userId: ctx.userId,
-        requestId: ctx.requestId,
-        tool,
-        outcome,
-        durationMs: Date.now() - started,
-        ...extra,
-      });
+    const finish = (outcome: AuditOutcome, extra: { error?: string; code?: string | null; constraint?: string | null } = {}) => {
+      const durationMs = Date.now() - started;
+      const line = JSON.stringify({ event: "tool_call", orgId: ctx.orgId, userId: ctx.userId, requestId: ctx.requestId, tool, outcome, durationMs, ...extra });
+      if (outcome === "failed") console.error(line);
+      else console.log(line);
+      recordToolCall(ctx, { tool, outcome, durationMs, errorCode: extra.code ?? extra.error ?? null });
+    };
     try {
+      // The user's own Durable Object counts the call, exactly. A refused
+      // call does nothing. If the object can't be reached this throws, and
+      // the catch below answers, so no tool ever runs uncounted.
+      const limit = await userState(ctx).take(bucket);
+      if (!limit.ok) {
+        finish("rate_limited");
+        return rateLimited(tool, bucket, limit.retryAfterSeconds);
+      }
       const result = markUntrusted(tool, await handler(...args));
-      console.log(
-        line(
-          "resultType" in result && result.resultType === "input_required"
-            ? "input_required"
-            : "isError" in result && result.isError === true
-              ? "refused"
-              : "ok",
-        ),
+      // A confirmation request is "input_required" by either path: the
+      // elicitation, or the two-call fallback's first reply.
+      const asked =
+        ("resultType" in result && result.resultType === "input_required") ||
+        ("structuredContent" in result && (result.structuredContent as { confirmation_required?: unknown } | undefined)?.confirmation_required === true);
+      finish(
+        asked
+          ? "input_required"
+          : "isError" in result && result.isError === true
+            ? "refused"
+            : "ok",
       );
       return result;
     } catch (err) {
       const e = err as { name?: string; code?: string; constraint?: string };
-      console.error(line("failed", { error: e.name ?? "Error", code: e.code ?? null, constraint: e.constraint ?? null }));
+      finish("failed", { error: e.name ?? "Error", code: e.code ?? null, constraint: e.constraint ?? null });
       return toolError(
         `${tool} failed because of a temporary server problem, not a problem with your input. Try once more, and if it fails again, tell the user the Stockroom data service is unavailable.`,
       );
@@ -181,25 +194,29 @@ function safely<Args extends unknown[], Result extends object>(
   };
 }
 
-// Wraps the handler of every tool that writes (step 11): first the user's rate
-// limit, exact because it is counted in their own Durable Object, then the tool.
-// A refused call does nothing. If the object can't be reached, safely() turns
-// that into its usual error, so a write never runs uncounted.
+// The rate limit's answer: what happened, which calls are still open, and
+// when to try again, so the model can tell the user instead of retrying.
+function rateLimited(tool: string, bucket: RateBucket, retryAfterSeconds: number) {
+  const at = new Date(Date.now() + retryAfterSeconds * 1000).toISOString().slice(11, 19);
+  const when = `try again in ${retryAfterSeconds} second(s), at ${at} UTC. If you can't wait, tell the user what is done, what isn't, and when to ask again.`;
+  if (bucket === "write") {
+    return toolError(
+      `Rate limit reached: this user has made ${WRITE_LIMIT} changes in the last minute, the most allowed. ${tool} did nothing. Don't retry yet, because every tool that makes changes is refused until then: ${when} Tools that only read still work.`,
+    );
+  }
+  const what = bucket === "ai" ? "searches by meaning (search_sales_policy, find_products)" : "reads";
+  return toolError(
+    `Rate limit reached: this user has made ${RATE_LIMITS[bucket]} ${what} in the last minute, the most allowed. ${tool} did nothing. Don't retry yet: ${when}`,
+  );
+}
+
+// Every tool that writes (step 11) is counted in the "write" bucket.
 function safelyWrite<Args extends unknown[], Result extends object>(
   tool: string,
   ctx: TenantContext,
   handler: (...args: Args) => Promise<Result>,
 ) {
-  return safely(tool, ctx, async (...args: Args): Promise<Result | ReturnType<typeof toolError>> => {
-    const limit = await userState(ctx).takeWrite();
-    if (!limit.ok) {
-      const at = new Date(Date.now() + limit.retryAfterSeconds * 1000).toISOString().slice(11, 19);
-      return toolError(
-        `Rate limit reached: this user has made ${WRITE_LIMIT} changes in the last minute, the most allowed. ${tool} did nothing. Don't retry yet, because every tool that makes changes is refused until then: try again in ${limit.retryAfterSeconds} second(s), at ${at} UTC. If you can't wait, tell the user what is done, what isn't, and when to ask again. Tools that only read still work.`,
-      );
-    }
-    return handler(...args);
-  });
+  return safely(tool, ctx, handler, "write");
 }
 
 // --- Orders: what create_order and the draft tools share ----------------------
@@ -1704,7 +1721,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         ...passages.map((p) => `- ${quoted(p.title)}, line ${p.line} (similarity ${p.similarity}): ${quoted(p.text)}`),
       ].join("\n");
       return { content: [{ type: "text", text }], structuredContent: { abstained: false, passages } };
-    }),
+    }, "ai"),
   );
 
   server.registerTool(
@@ -1771,7 +1788,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         ...products.map((p) => `- ${quoted(p.name)} (${quoted(p.category)}, list price ${p.list_price.toFixed(2)}, matched by ${p.matched_by}${p.similarity === null ? "" : `, similarity ${p.similarity}`}): ${quoted(p.description)}`),
       ].join("\n");
       return { content: [{ type: "text", text }], structuredContent: { abstained: false, products } };
-    }),
+    }, "ai"),
   );
 
   server.registerTool(
@@ -1981,6 +1998,15 @@ function forbidden(message: string): Response {
   );
 }
 
+// A 429 for a method over the user's rate limit: the same JSON-RPC error
+// shape, and Retry-After, which HTTP clients honour without reading it.
+function tooManyRequests(message: string, retryAfterSeconds: number): Response {
+  return Response.json(
+    { jsonrpc: "2.0", error: { code: -32029, message }, id: null },
+    { status: 429, headers: { "Retry-After": String(retryAfterSeconds) } },
+  );
+}
+
 // The JSON-RPC methods in a request body, for the gate's scope check. The
 // body is read from a copy, so the MCP handler still gets the original. A
 // body that isn't JSON yields no methods: the MCP handler rejects it.
@@ -2057,6 +2083,24 @@ const getMcpGate = () =>
         );
       }
       const ctx = resolved.ctx;
+      // Step 16: every MCP request counts against the user's rate limit, not
+      // only tool calls. tools/call is counted by safely(), per tool kind;
+      // everything else is counted here: the extension methods that change
+      // something (METHOD_SCOPES: events/subscribe, tasks/cancel ...) as
+      // writes, the rest (tools/list, tasks/get, events/poll, skills ...) as
+      // reads. A batch counts each of its messages.
+      for (const method of await methodsIn(request)) {
+        if (typeof method !== "string" || method === "tools/call") continue;
+        const bucket: RateBucket = requiredScopeFor(method) === SCOPE.write ? "write" : "read";
+        const limit = await userState(ctx).take(bucket);
+        if (!limit.ok) {
+          console.log(JSON.stringify({ event: "mcp_rate_limited", orgId: ctx.orgId, userId: ctx.userId, requestId: ctx.requestId, method: method.slice(0, 64), bucket }));
+          return tooManyRequests(
+            `Rate limit reached: this user has made ${RATE_LIMITS[bucket]} ${bucket === "write" ? "changes" : "requests"} in the last minute, the most allowed. Nothing was done. Try again in ${limit.retryAfterSeconds} second(s).`,
+            limit.retryAfterSeconds,
+          );
+        }
+      }
       // Hand the verified identity to the MCP server. It reaches
       // createServer as ctx.authInfo; nothing from the request body can set it.
       return handler.fetch(request, {

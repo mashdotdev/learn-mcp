@@ -17,6 +17,24 @@ export interface AuthEnv {
   AUTH_DB: D1Database;
   BETTER_AUTH_URL: string;
   BETTER_AUTH_SECRET: string;
+  // Step 16, only while rotating (SECURITY.md "Secrets and how to rotate
+  // them"): "2:<newest>,1:<older>". Optional, so it isn't in the generated Env.
+  BETTER_AUTH_SECRETS?: string;
+}
+
+// "2:abc,1:def" -> [{ version: 2, value: "abc" }, ...], newest first, the
+// format Better Auth's own BETTER_AUTH_SECRETS uses. A malformed entry throws
+// at startup rather than run with the wrong keys.
+export function parseSecrets(list: string): { version: number; value: string }[] {
+  return list.split(",").map((entry) => {
+    const at = entry.indexOf(":");
+    const version = Number(entry.slice(0, at));
+    const value = entry.slice(at + 1).trim();
+    if (at < 1 || !Number.isInteger(version) || version < 0 || value.length < 32) {
+      throw new Error("BETTER_AUTH_SECRETS must be '<version>:<secret of 32+ characters>', comma-separated, newest first.");
+    }
+    return { version, value };
+  });
 }
 
 // The access-token claim that carries the company the user chose when they
@@ -31,8 +49,14 @@ export function createAuth(env: AuthEnv) {
     // The Worker's public URL. With basePath it forms the OAuth issuer,
     // http(s)://<host>/api/auth, which every token's iss claim must match.
     baseURL: env.BETTER_AUTH_URL,
-    // Signs session cookies and the signed OAuth query passed between pages.
+    // Signs session cookies and the signed OAuth query passed between pages,
+    // and encrypts the JWT signing keys stored in D1.
     secret: env.BETTER_AUTH_SECRET,
+    // Step 16, rotation: with BETTER_AUTH_SECRETS set, its first key signs
+    // and encrypts from now on, every listed key still decrypts, and
+    // BETTER_AUTH_SECRET is kept only to read what was encrypted before
+    // versioning (the signing keys in D1). Nobody is signed out.
+    ...(env.BETTER_AUTH_SECRETS ? { secrets: parseSecrets(env.BETTER_AUTH_SECRETS) } : {}),
     // Better Auth's own endpoints (sign-in, /oauth2/authorize, /oauth2/token,
     // /oauth2/register, /jwks ...) all live under /api/auth.
     basePath: "/api/auth",

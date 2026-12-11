@@ -52,25 +52,48 @@ export const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 export const WRITE_LIMIT = 20;
 const WINDOW_MS = 60_000;
 
+// Step 16: every kind of call has a per-user limit now, each counted in its
+// own sliding minute, so running out of one never blocks the others:
+//   write  tools that change something, and events/subscribe, unsubscribe,
+//          tasks/cancel, tasks/update
+//   ai     read tools that call Workers AI on every use (search_sales_policy,
+//          find_products): the costly reads
+//   read   every other tool, and every other MCP request (tools/list,
+//          tasks/get, events/poll, skills ...)
+// Generous for a person working through an AI app, tight enough that a
+// runaway loop or a stolen token can't run up costs or crowd out others.
+export const RATE_LIMITS = { write: WRITE_LIMIT, ai: 20, read: 120 } as const;
+export type RateBucket = keyof typeof RATE_LIMITS;
+
 // The rate limit's rule, kept apart from storage so tests can pick the time.
 // `times` are the calls allowed so far. It is a sliding window, not a count
 // per clock minute, which would let 20 calls at 10:00:59 and 20 more at
 // 10:01:00 through. A refused call isn't recorded, so retrying too soon never
 // makes the wait longer.
-export function checkWrites(times: number[], now: number): { result: WriteResult; times: number[] } {
+export function checkLimit(times: number[], now: number, limit: number): { result: WriteResult; times: number[] } {
   const recent = times.filter((t) => t > now - WINDOW_MS);
-  if (recent.length < WRITE_LIMIT) return { result: { ok: true }, times: [...recent, now] };
+  if (recent.length < limit) return { result: { ok: true }, times: [...recent, now] };
   // A place opens when the oldest of these calls is a minute old.
   return { result: { ok: false, retryAfterSeconds: Math.ceil((recent[0]! + WINDOW_MS - now) / 1000) }, times: recent };
 }
+export const checkWrites = (times: number[], now: number) => checkLimit(times, now, WRITE_LIMIT);
+
+// Where each bucket's times are kept. "writes" is the step 11 key, unchanged.
+const bucketKey = (bucket: RateBucket) => (bucket === "write" ? WRITES_KEY : `rate:${bucket}`);
 
 export class UserState extends DurableObject<Env> {
   // Counts one write-tool call, or refuses it. Reading, checking and saving
   // happen with no await between them, so the user's other calls can't get in
   // half-way: of 25 calls at the same moment, exactly 20 pass.
   async takeWrite(): Promise<WriteResult> {
-    const { result, times } = checkWrites(this.ctx.storage.kv.get<number[]>(WRITES_KEY) ?? [], Date.now());
-    if (result.ok) this.ctx.storage.kv.put(WRITES_KEY, times);
+    return this.take("write");
+  }
+
+  // Step 16: the same for any bucket.
+  async take(bucket: RateBucket): Promise<WriteResult> {
+    const key = bucketKey(bucket);
+    const { result, times } = checkLimit(this.ctx.storage.kv.get<number[]>(key) ?? [], Date.now(), RATE_LIMITS[bucket]);
+    if (result.ok) this.ctx.storage.kv.put(key, times);
     return result;
   }
 

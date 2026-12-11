@@ -1,7 +1,8 @@
 // The write rate limit (step 11): 20 write-tool calls per user per minute.
 // Every test uses a new user, so none uses up another's calls. Needs no Neon.
 import { describe, expect, it } from "vitest";
-import { checkWrites, userState, WRITE_LIMIT } from "../src/user-state";
+import { exports } from "cloudflare:workers";
+import { checkWrites, RATE_LIMITS, type RateBucket, userState, WRITE_LIMIT } from "../src/user-state";
 import { callMethod, callTool } from "./mcp";
 import { connectNewUser } from "./oauth";
 
@@ -82,6 +83,10 @@ describe("the limit on write tools", () => {
     }
   });
 
+  it("keeps the step 11 rule for writes", () => {
+    expect(RATE_LIMITS.write).toBe(WRITE_LIMIT);
+  });
+
   it("counts each user, and each of a user's companies, separately", async () => {
     const id = () => crypto.randomUUID();
     const me = { orgId: id(), userId: id() };
@@ -89,5 +94,69 @@ describe("the limit on write tools", () => {
     expect((await userState(me).takeWrite()).ok).toBe(false);
     expect((await userState({ orgId: me.orgId, userId: id() }).takeWrite()).ok).toBe(true);
     expect((await userState({ orgId: id(), userId: me.userId }).takeWrite()).ok).toBe(true);
+  });
+});
+
+// Step 16: limits on everything else, each kind counted on its own.
+describe("the limits on reads, searches and the other MCP methods", () => {
+  const fill = (who: { orgId: string; userId: string }, bucket: RateBucket, n: number = RATE_LIMITS[bucket]) =>
+    Promise.all(Array.from({ length: n }, () => userState(who).take(bucket)));
+
+  // A raw request, to see the HTTP status and headers.
+  const post = (token: string, method: string, params: Record<string, unknown> = {}) =>
+    exports.default.fetch("http://example.com/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method, Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method,
+        params: { ...params, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } },
+      }),
+    });
+
+  it("counts a tool call once, and refuses reads past the limit while writes still work", async () => {
+    const user = await connectNewUser("Reed Reader");
+    await fill(user, "read", RATE_LIMITS.read - 1);
+    // The last place: one call, counted once (not again at the gate).
+    expect((await callTool(user.token, "view_draft", {})).result?.isError).toBeFalsy();
+    const refused = await callTool(user.token, "view_draft", {});
+    expect(refused.result?.isError).toBe(true);
+    expect(refused.result?.content[0]?.text).toMatch(/^Rate limit reached: this user has made 120 reads in the last minute.*view_draft did nothing.*try again in \d+ second\(s\)/);
+    // The write limit is separate.
+    expect((await callTool(user.token, "add_to_draft", { items: [ITEM] })).result?.isError).toBeFalsy();
+  });
+
+  it("limits the searches that call Workers AI on their own, before they reach the database or the model", async () => {
+    const user = await connectNewUser("Ada Asker");
+    await fill(user, "ai");
+    for (const [tool, args] of [["search_sales_policy", { question: "What is the returns window?" }], ["find_products", { looking_for: "tea" }]] as const) {
+      const reply = await callTool(user.token, tool, args);
+      expect(reply.result?.isError, tool).toBe(true);
+      expect(reply.result?.content[0]?.text, tool).toMatch(/^Rate limit reached: this user has made 20 searches by meaning/);
+    }
+    expect((await callTool(user.token, "view_draft", {})).result?.isError).toBeFalsy();
+  });
+
+  it("answers other methods past the limit with a 429 and Retry-After", async () => {
+    const user = await connectNewUser("Lister Lou");
+    await fill(user, "read");
+    const res = await post(user.token, "tools/list");
+    expect(res.status).toBe(429);
+    expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(0);
+    const body = (await res.json()) as { error: { code: number; message: string } };
+    expect(body.error.message).toMatch(/^Rate limit reached: .*120 requests/);
+  });
+
+  it("counts the extension methods that change something as writes", async () => {
+    const user = await connectNewUser("Subby Scriber");
+    await useUp(user);
+    for (const method of ["events/subscribe", "events/unsubscribe", "tasks/cancel", "tasks/update"]) {
+      const res = await post(user.token, method, {});
+      expect(res.status, method).toBe(429);
+      expect(((await res.json()) as { error: { message: string } }).error.message, method).toContain(`${WRITE_LIMIT} changes`);
+    }
+    // Reads still work.
+    expect((await post(user.token, "tools/list")).status).toBe(200);
   });
 });

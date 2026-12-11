@@ -70,6 +70,11 @@ export default defineConfig({
               .filter((f) => f.endsWith(".tsx") || f.endsWith(".ts"))
               .map((f) => [f.replace(/\\/g, "/"), readFileSync(`widgets/src/${f}`, "utf8")]),
           ),
+          // Step 16: the committed config files, for test/secrets.test.ts
+          // (they may hold placeholders, never a real secret).
+          CONFIG_FILES: Object.fromEntries(
+            ["wrangler.jsonc", ".dev.vars.example", "package.json"].map((f) => [f, readFileSync(f, "utf8")]),
+          ),
           // The sample policies, "<set>/<file>.md" -> text, for the splitter
           // tests (and later the retrieval tests).
           POLICY_FILES: Object.fromEntries(

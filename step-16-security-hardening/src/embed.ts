@@ -50,8 +50,10 @@ export async function embed(texts: string[]): Promise<Embedded> {
       output = await env.AI.run(EMBEDDING_MODEL, { text: batch });
     } catch (err) {
       // Usually the daily free allowance is used up, or Workers AI is down.
-      // The cause goes to the logs; the caller gets a clear, retryable error.
-      console.error(JSON.stringify({ event: "embed_failed", model: EMBEDDING_MODEL, error: (err as Error).message }));
+      // The caller gets a clear, retryable error. The log gets the error's
+      // name only (step 16): a message can quote the text being embedded,
+      // which is a company's data.
+      console.error(JSON.stringify({ event: "embed_failed", model: EMBEDDING_MODEL, error: (err as Error).name }));
       throw new EmbeddingError(`Workers AI couldn't embed the text right now (${EMBEDDING_MODEL}). Try again in a minute.`);
     }
     vectors.push(...checkEmbeddings(output, batch.length));

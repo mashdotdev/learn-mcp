@@ -356,3 +356,80 @@ Filled in as each hardening prompt lands. A risk counts as fixed only when its t
 | 1, 6 | Every tool input is bounded: every string has a maximum length, a fixed set of values or a fixed-length format; every number a range; every list a maximum size. Four regex-only strings (`currency`, `last_month` twice, `document`) got an explicit `.max()`. Unknown arguments are dropped, never used (the company and user still come only from the token) | `src/index.ts` | `test/input-schemas.test.ts`: walks every tool's schema from `tools/list` | Fixed |
 | 1, 11 | Text from the database, imports and events is data: values quoted with `q()`; 13 tools end with a data notice and `_meta["app.stockroom/untrusted"]`; report text in task results quoted too; the order form's `updateModelContext` quotes the customer; widgets never render HTML | `src/untrusted.ts`, `src/index.ts`, `src/reports.ts`, `src/report-tasks.ts`, `widgets/src/order-form.tsx` | `test/untrusted.test.ts`: an injected display name and an injected CSV value reach the model quoted and marked and can't cause a write; the field table matches the output schemas; widget sources have no HTML sinks | Fixed |
 | 8 | Authority at run time reviewed for every piece of background work (table under risk 8). The outbox sweeper now runs as service identity `service:outbox-sweeper` under its own database role `stockroom_sweeper` (migration 0017: SELECT on the outbox's envelope columns and DELETE only; its own company policy; the connector may SET it but doesn't inherit it) | `db/migrations/0017_service_roles.sql`, `src/service-identity.ts`, `src/db.ts`, `src/event-consumer.ts` | `test/service-identity.test.ts`: runs as the role, does its two jobs, refused on orders, customers, event data, inserts and updates; `test/role-check.test.ts`: one connector policy per table, the sweeper's only on `event_outbox`, no inheritance; `test/confirmations.test.ts`: demoted or removed between asking and confirming, a removed member's `tasks/*` and `events/*` | Fixed |
+| 9, 10 | No secret in code, logs, errors or tool results: the source, widgets and committed config scanned for real secrets; `.dev.vars.example` holds placeholders only; no secret is a `var`; logs carry an error's name and code, never its message (`src/embed.ts` was the last one logging a raw message). A thrown error that quotes a connection string reaches neither the reply nor the log | `src/embed.ts`, `vitest.config.ts` (`CONFIG_FILES`) | `test/secrets.test.ts`: the scans; a run of good and bad calls (bad arguments, unknown tool, forged confirmation, bad and tampered tokens) whose every log line and reply is searched for each secret the Worker holds, each connection-string password, the caller's token and emails; an error carrying a secret | Fixed |
+| 10 | Every secret has a rotation runbook (section 12). `BETTER_AUTH_SECRET` can now rotate without breaking the signing keys: `BETTER_AUTH_SECRETS` (versioned, newest first) with the old value kept as the legacy secret | `src/auth.ts` (`parseSecrets`), `.dev.vars.example` | `test/secrets.test.ts` checks the secrets stay out of `vars`. The rotation itself is a runbook, not an automated test: rehearse it on a dev branch first | Fixed (runbook) |
+| 6 | Per-user rate limits on everything, each counted in its own sliding minute in the user's Durable Object: writes 20 (unchanged), searches that call Workers AI 20, every other tool and MCP method 120. Tool calls are counted once, in `safely()`; other methods at the gate, where `events/subscribe`, `events/unsubscribe`, `tasks/update` and `tasks/cancel` count as writes. Over the limit: a tool error saying when to retry, or HTTP 429 with `Retry-After` and a JSON-RPC error | `src/user-state.ts`, `src/index.ts` | `test/rate-limit.test.ts`: the window; 20 of 25 simultaneous writes; every write tool limited; reads limited while writes still work; a tool call counted once; AI searches refused before the database; 429 and `Retry-After` for other methods; extension writes counted as writes | Fixed for one user. Per-IP and per-company limits remain open |
+| 4, 9 | An audit log of tool calls: one row per call in the company's own database (migration 0018) with the user's ID, the tool, the time, the outcome (`ok`, `refused`, `input_required`, `rate_limited`, `failed`), the duration and, for a failure, an error code. No arguments, results, names, emails or messages, and CHECKs refuse values of any other shape. Append-only for the connector (no UPDATE, DELETE or TRUNCATE), under row-level security | `db/migrations/0018_audit_log.sql`, `src/audit.ts`, `src/index.ts` | `test/audit.test.ts`: rows for ok, refused, input_required and rate_limited calls; no email, name, token or secret stored; codes kept, messages dropped; the connector can't change or delete rows; another company sees none and can't write one; an email-shaped tool name refused. `test/role-check.test.ts` now covers `audit_log` | Fixed for MCP tool calls. Better Auth's `/api/auth/organization/*` endpoints are still outside it (risk 4) |
+
+## 12. Secrets: where each one lives and how to rotate it
+
+**The rules.**
+
+- A secret lives in exactly two places: the system that checks it, and a Wrangler secret (production) or a git-ignored file (`.dev.vars`, `.dev.vars.prod`) on the build machine.
+- None is in the code, in `wrangler.jsonc` `vars`, in a log line, in an error or in a tool result. `test/secrets.test.ts` checks all of this on every run.
+- Production and development never share a value. Each value is random, 32 bytes or more, made with `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`.
+- Rotate a secret at once if it may have leaked: a pasted log, a lost laptop, someone leaving. Otherwise rotate it once a year.
+
+Every `wrangler` command below runs from the step folder, against the account the Worker is deployed to. The row's last column says what users notice.
+
+| Secret | Where it lives | What it protects | How to rotate it | What users notice |
+|---|---|---|---|---|
+| `BETTER_AUTH_SECRET` | Wrangler secret; `.dev.vars` | Signs browser sessions and cookies; encrypts the JWT signing keys stored in D1 | See "Rotating `BETTER_AUTH_SECRET`" below. Never just replace it: the signing keys in D1 were encrypted with it, and Better Auth can no longer issue tokens if it changes on its own | Browser sign-ins may need to sign in again. MCP tokens keep working |
+| JWT signing keys | D1 `jwks` (private key encrypted) | Sign every MCP access token | See "Rotating the signing key" below | Nothing: old tokens verify until they expire |
+| `REQUEST_STATE_KEY` | Wrangler secret; `.dev.vars` | Seals confirmations of destructive tools (`src/confirm.ts`) | `npx wrangler secret put REQUEST_STATE_KEY` with a new value. No versioning is needed: a seal lives 5 minutes | A confirmation asked for in the last 5 minutes is refused; the user asks again |
+| Connector password (`HYPERDRIVE_URL`, `HYPERDRIVE_ENT_RETAILER_URL`) | Neon role `stockroom_app`; Wrangler secret; `.dev.vars` | The Worker's only way into Neon (row-level security applies) | `npm run db:connector -- --prod` (add `--tenant HYPERDRIVE_ENT_RETAILER` for the enterprise database). It sets a new password, checks the new login is the limited role, then updates the Worker secret. Rotate one database at a time | For the few seconds between the password change and the new secret, tool calls fail with "temporary server problem" and succeed on retry. Do it at a quiet hour |
+| Owner strings (`DATABASE_URL`, `DATABASE_URL_ENT_RETAILER`) | `.dev.vars` and `.dev.vars.prod` on the build machine only; never in the Worker | Migrations, seeding, the connector script. They bypass row-level security | In the Neon console, reset `neondb_owner`'s password (or run `npx neonctl roles reset-password`), then write the new string into the file straight from the command, never through a chat or a terminal log | Nothing |
+| Webhook signing secrets (`whsec_...`) | Each subscription in the company's `CompanyEvents` Durable Object | Let a client's receiver check that a delivery came from us | The client subscribes again with the same URL and a new secret. For 10 minutes every delivery is signed with both, so the receiver can switch without missing one | Nothing, if the receiver accepts either signature during the switch |
+| Cloudflare login (Wrangler) and Neon API key | The build machine (`wrangler login`, `neonctl auth`) | Deploys, secrets and databases | `wrangler logout` and log in again; in the Neon console revoke the API key and create a new one. Use bootcamp-only accounts, and keep production credentials off the build machine | Nothing |
+
+**Rotating `BETTER_AUTH_SECRET`.** Better Auth 1.7 supports versioned secrets. The first entry of `BETTER_AUTH_SECRETS` encrypts and signs everything new. Data encrypted before versioning was turned on is still read with `BETTER_AUTH_SECRET`, the legacy secret. `src/auth.ts` (`parseSecrets`) passes the list to Better Auth and refuses a badly formed one.
+
+1. Make a new value. Set it as the newest version, and keep the current value as `BETTER_AUTH_SECRET`: `npx wrangler secret put BETTER_AUTH_SECRETS` with the value `1:<new value>`.
+2. Deploy, then connect from Claude and call one tool to check that tokens are still issued and accepted.
+3. On the next rotation, put the newer value first and keep the one before it, for example `2:<newer>,1:<new>`. Drop a version only once nothing encrypted with it is left, for example after the signing key has been rotated under the newer version.
+4. Keep `BETTER_AUTH_SECRET` as it is for as long as anything from before step 1 is still in D1. Never delete it on its own.
+
+Rehearse the whole sequence against `wrangler dev` with the dev values before doing it in production: no automated test covers a rotation end to end.
+
+**Rotating the signing key.** The key that signs access tokens sits in D1's `jwks` table, and the current one has no `expiresAt`. Automatic rotation (`jwks.rotationInterval`) is off. To rotate now:
+
+1. Set the current key's `expiresAt` to now: `npx wrangler d1 execute learn-mcp-step-16-auth --remote --command "UPDATE jwks SET expiresAt = <now in ms> WHERE expiresAt IS NULL"`.
+2. Better Auth creates a new key the next time it signs a token.
+3. The old key stays in the published JWKS for the grace period (30 days by default), so tokens it signed keep verifying until they expire, within an hour.
+
+Do this after a suspected key leak, or after `BETTER_AUTH_SECRET` has been rotated, so the key is re-encrypted under the new secret.
+
+## 13. Rate limits and the audit log
+
+**Rate limits** (`src/user-state.ts`, `RATE_LIMITS`).
+
+- Each user, in each company, has three limits, counted in their own Durable Object. Each is a sliding 60 seconds, and a refused call isn't counted.
+- The limits:
+
+  | Kind | Limit | Counts |
+  |---|---|---|
+  | `write` | 20 | Every tool that changes something; `events/subscribe`, `events/unsubscribe`, `tasks/update`, `tasks/cancel` |
+  | `ai` | 20 | `search_sales_policy` and `find_products`, which call Workers AI on every use |
+  | `read` | 120 | Every other tool, and every other MCP request (`tools/list`, `tasks/get`, `events/poll`, the skills ...) |
+
+- A tool over its limit gets a tool error saying which limit, that nothing was done, and when to try again. Another method gets HTTP 429, `Retry-After` and a JSON-RPC error.
+- Still open (risk 6): no limit per IP before sign-in, and no quota per company. Both are planned with step 20's per-company plans.
+
+**Audit log** (migration 0018, `src/audit.ts`).
+
+- **What it records.** One row per tool call that reaches the tool's wrapper: `org_id`, `user_id`, `request_id`, `tool`, `at`, `outcome`, `duration_ms` and, for a failure, `error_code`.
+- **What it never records.** Arguments, results, names, emails, prices, error messages or tokens. The CHECKs refuse any value not shaped like an ID, a fixed word or a number. `user_id` is an opaque ID: only the server and its operator can turn it into a person.
+- **Who can change it.** The connector can add and read rows, for its own company only. It can't update, delete or truncate them.
+- **How it is written.** In the background, after the reply, so it never slows a call. If Neon is unreachable the row is lost, but the call's `tool_call` log line remains, and an `audit_not_written` line says a row is missing.
+- **What it doesn't see.** Calls refused before the wrapper: a bad token (401), a missing scope (403), arguments that fail the schema, or a method over its rate limit at the gate. Those appear only as log lines (`mcp_refused`, `mcp_rate_limited`).
+- **Retention.** Keep rows for one year. Only the owner role can delete them, for example once a month: `DELETE FROM audit_log WHERE at < now() - interval '1 year'`, run as the owner in the Neon SQL editor. Nothing in the Worker can.
+- **Reading it.** As the owner, for example "who removed Dana, and when?":
+
+  ```sql
+  SELECT at, user_id, outcome
+  FROM audit_log
+  WHERE org_id = $1 AND tool = 'remove_member'
+  ORDER BY at DESC;
+  ```
+
+  Then look up the user ID in D1.
