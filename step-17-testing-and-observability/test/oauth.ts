@@ -1,0 +1,167 @@
+// Test helper: gets a real access token the way Claude or ChatGPT does,
+// through the Worker's own OAuth endpoints. It registers a client (DCR), signs
+// a new user up, consents, and exchanges the code (with PKCE) for a token. No
+// shortcuts, so the tests exercise the same path as a real connection.
+import { env, exports } from "cloudflare:workers";
+
+// Matches BETTER_AUTH_URL in vitest.config.ts. Requests must come from this
+// origin, because Better Auth rejects cross-site POSTs.
+export const BASE = "http://localhost:8787";
+const REDIRECT_URI = "http://127.0.0.1:9999/callback";
+
+export interface Connection {
+  token: string;
+  userId: string;
+  orgId: string;
+  dbBinding: string;
+  email: string;
+}
+
+const b64url = (bytes: ArrayBuffer | Uint8Array) =>
+  btoa(String.fromCharCode(...new Uint8Array(bytes)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+
+let ipCounter = 0;
+
+// A tiny browser: keeps cookies between requests and reads JSON replies. Each
+// browser gets its own client IP (the header Cloudflare sets in production),
+// because the auth endpoints are rate-limited per IP and the tests sign up
+// many users in a few seconds.
+export function browser(ip = `198.51.100.${++ipCounter % 250}`) {
+  const cookies = new Map<string, string>();
+  return async function call(
+    path: string,
+    init: {
+      method?: string;
+      json?: unknown;
+      form?: Record<string, string>;
+      // Return error replies instead of throwing, for tests that expect one.
+      allowError?: boolean;
+    } = {},
+  ) {
+    const headers: Record<string, string> = {
+      origin: BASE,
+      "cf-connecting-ip": ip,
+      cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join("; "),
+    };
+    let body: string | undefined;
+    if (init.json !== undefined) {
+      headers["content-type"] = "application/json";
+      body = JSON.stringify(init.json);
+    } else if (init.form) {
+      headers["content-type"] = "application/x-www-form-urlencoded";
+      body = new URLSearchParams(init.form).toString();
+    }
+    const res = await exports.default.fetch(BASE + path, {
+      method: init.method ?? (body ? "POST" : "GET"),
+      headers,
+      body,
+      redirect: "manual",
+    });
+    for (const c of res.headers.getSetCookie()) {
+      const [pair] = c.split(";");
+      const i = pair.indexOf("=");
+      cookies.set(pair.slice(0, i), pair.slice(i + 1));
+    }
+    const text = await res.text();
+    // any: replies from different endpoints have different shapes, and this
+    // test helper reads just the field it needs from each.
+    let data: any = undefined;
+    try {
+      data = JSON.parse(text);
+    } catch {}
+    if (!res.ok && res.status !== 302 && !init.allowError) {
+      throw new Error(`${path} -> ${res.status}: ${text.slice(0, 300)}`);
+    }
+    return { status: res.status, data, location: res.headers.get("location") };
+  };
+}
+
+const queryOf = (url: string) => new URL(url, BASE).search.slice(1);
+
+let userCount = 0;
+
+// Every scope a client can hold (src/scopes.ts), as a client that has stepped
+// up to admin holds them. Most tests connect this way, so they test the tools
+// rather than the scope checks; test/scopes.test.ts passes fewer.
+export const ALL_SCOPES = "openid offline_access stockroom:read stockroom:write stockroom:admin";
+
+// Signs up a brand-new user (which also creates their personal company) and
+// connects a client, returning the access token and who it is for.
+export async function connectNewUser(name = "Test User", scope = ALL_SCOPES): Promise<Connection> {
+  const call = browser();
+  const reg = await call("/api/auth/oauth2/register", {
+    json: {
+      application_type: "native",
+      client_name: "Test client",
+      redirect_uris: [REDIRECT_URI],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+    },
+  });
+  const clientId: string = reg.data.client_id;
+
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = b64url(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)),
+  );
+  const authorize = await call(
+    "/api/auth/oauth2/authorize?" +
+      new URLSearchParams({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: REDIRECT_URI,
+        scope,
+        state: "test",
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+        resource: `${BASE}/mcp`,
+      }),
+  );
+  const signInUrl: string = authorize.location ?? authorize.data.url;
+
+  const email = `user${++userCount}-${crypto.randomUUID()}@example.com`;
+  const signUp = await call("/api/auth/sign-up/email", {
+    json: { name, email, password: "correct-horse-battery", oauth_query: queryOf(signInUrl) },
+  });
+  const consent = await call("/api/auth/oauth2/consent", {
+    json: { accept: true, oauth_query: queryOf(signUp.data.url) },
+  });
+  const code = new URL(consent.data.url).searchParams.get("code");
+  if (!code) throw new Error(`No code in ${consent.data.url}`);
+
+  const token = await call("/api/auth/oauth2/token", {
+    form: {
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: REDIRECT_URI,
+      client_id: clientId,
+      code_verifier: verifier,
+      resource: `${BASE}/mcp`,
+    },
+  });
+  const claims = JSON.parse(atob(token.data.access_token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+  // Every new company starts on the shared tier (its D1 tenants row).
+  return { token: token.data.access_token, userId: claims.sub, orgId: claims.org_id, email, dbBinding: "HYPERDRIVE" };
+}
+
+// Changes a member's role directly in D1, as an admin screen would.
+export async function setRole(c: Connection, role: string) {
+  await env.AUTH_DB.prepare(
+    `update "member" set "role" = ? where "userId" = ? and "organizationId" = ?`,
+  )
+    .bind(role, c.userId, c.orgId)
+    .run();
+}
+
+// Removes a member from their company directly in D1.
+export async function removeMember(c: Connection) {
+  await env.AUTH_DB.prepare(
+    `delete from "member" where "userId" = ? and "organizationId" = ?`,
+  )
+    .bind(c.userId, c.orgId)
+    .run();
+}

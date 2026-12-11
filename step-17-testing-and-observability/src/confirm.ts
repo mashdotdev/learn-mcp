@@ -1,0 +1,299 @@
+// CONFIRMATIONS FOR DESTRUCTIVE TOOLS (step 17, SECURITY.md risk 1).
+//
+// A tool that deletes, overwrites, publishes or can't be undone asks the
+// person, not the model, before it acts: they must type a word the tool names
+// (or the exact email, or document name) into a form their app shows. A
+// prompt-injected model can call the tool, but it can't fill in that form.
+//
+// Two ways to ask, decided per request from the client's declared
+// capabilities (protocol 2026-07-28, which declares them on every request):
+//
+//   1. Form elicitation (multi round-trip). The first call returns
+//      `input_required` with a form-mode elicitation and a sealed
+//      `requestState`. The client shows the form, then retries the call with
+//      the person's answer in `inputResponses` and the same `requestState`.
+//   2. Two calls, for clients that can't show a form. The first call does
+//      nothing and returns a summary plus a sealed `confirmation_token`. The
+//      second call must send that token back, with what the person typed in
+//      `confirm`.
+//
+// Both seals come from MCP SDK v2's createRequestStateCodec: an HMAC-SHA256
+// over the payload and an expiry (CONFIRM_TTL_SECONDS), checked in constant
+// time, under the REQUEST_STATE_KEY Wrangler secret. The codec binds only
+// what our bind function gives it, so confirmationBinding() below is the
+// whole of what a seal is tied to. A retry is refused when its seal is
+// missing, altered, expired, or was made for anything else: another company,
+// another person, another tool or other arguments.
+//
+// The form asks only for a word to type. Never a password, token, or payment
+// detail: the spec forbids those in form mode (they need URL mode).
+import { env } from "cloudflare:workers";
+import {
+  type CallToolResult,
+  createRequestStateCodec,
+  type InputRequiredResult,
+  inputRequired,
+  inputResponse,
+  type ServerContext,
+} from "@modelcontextprotocol/server";
+import { z } from "zod";
+import { clientSupportsFormElicitation } from "./report-tasks";
+import type { TenantContext } from "./tenant";
+
+// How long a confirmation stays valid. Long enough to read the form and type
+// a word, short enough that an old one lying in a transcript is useless.
+export const CONFIRM_TTL_SECONDS = 300;
+
+// The key of our one entry in inputRequests / inputResponses.
+export const CONFIRM_KEY = "confirm";
+
+// Which path a seal was made for. It is part of the sealed payload, so a
+// form's requestState can't be sent back as a two-call token, or the reverse.
+type Via = "form" | "token";
+interface Sealed {
+  via: Via;
+}
+
+// The two optional arguments every confirmed tool adds to its input schema,
+// for the two-call path. Neither is ever part of the arguments a seal is
+// bound to (they are taken out before hashing).
+export const confirmationInput = {
+  confirmation_token: z
+    .string()
+    .max(2048, { error: "confirmation_token is too long: send back exactly the token this tool returned." })
+    .optional()
+    .describe(
+      "Only for apps that can't show a confirmation form: the confirmation_token this tool returned on the previous call. Send it back unchanged, with the same other arguments and with confirm.",
+    ),
+  confirm: z
+    .string()
+    .max(254, { error: "confirm can be at most 254 characters." })
+    .optional()
+    .describe("Only with confirmation_token: exactly what the user typed to confirm. Ask the user for it; never fill it in yourself."),
+};
+
+// What one confirmation asks for.
+export interface ConfirmRequest {
+  tool: string;
+  // The tool's validated arguments, as the handler received them.
+  args: Record<string, unknown>;
+  // Exactly what will happen, in plain words, shown in the form (or the reply).
+  summary: string;
+  // What the person must type, compared without regard to case or spaces at
+  // the ends: a word (CLEAR), or the exact target (an email, a document name).
+  word: string;
+  // The form field's label, e.g. "Type CLEAR to throw the draft away".
+  label: string;
+}
+
+export type ConfirmOutcome = { ok: true } | { ok: false; result: CallToolResult | InputRequiredResult };
+
+// --- The binding ---------------------------------------------------------------
+
+// JSON with keys sorted at every level and undefined left out, so the same
+// arguments always hash the same, whatever order the client sent them in.
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v ?? null)).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, v]) => v !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// THE BIND FUNCTION'S INPUT: everything a seal is tied to, one line each.
+//
+//   stockroom.confirm.v1
+//   org:<orgId>          the company, from the verified token
+//   user:<userId>        the person, from the verified token
+//   tool:<tool name>
+//   args:<SHA-256 of the canonical JSON of the arguments, without
+//         confirmation_token and confirm>
+//
+// The expiry is not here: the codec seals it into the envelope itself (exp).
+// The codec stores only an HMAC tag of this text in the seal, never the text,
+// so the client can't read the company or user IDs out of it. The IDs can't
+// contain a newline, so no two different bindings can produce the same text.
+export async function confirmationBinding(ctx: Pick<TenantContext, "orgId" | "userId">, tool: string, args: Record<string, unknown>): Promise<string> {
+  const { confirmation_token: _token, confirm: _confirm, ...bound } = args;
+  return ["stockroom.confirm.v1", `org:${ctx.orgId}`, `user:${ctx.userId}`, `tool:${tool}`, `args:${await sha256Hex(canonicalJson(bound))}`].join("\n");
+}
+
+// A codec for one binding. Created per call (it's cheap): the binding is
+// computed before, because the codec's bind callback can't await.
+// ttlSeconds is a parameter only so the tests can make an expired seal.
+export function confirmationCodec(binding: string, ttlSeconds = CONFIRM_TTL_SECONDS) {
+  const key = env.REQUEST_STATE_KEY;
+  if (!key) throw new Error("REQUEST_STATE_KEY is not set");
+  return createRequestStateCodec<Sealed>({ key, ttlSeconds, bind: () => binding });
+}
+
+// --- Refusals ------------------------------------------------------------------
+
+type Refusal = "missing" | "altered" | "expired" | "mismatch" | "wrong_path";
+
+function refused(tool: string, why: Refusal): ConfirmOutcome {
+  const reasons: Record<Refusal, string> = {
+    missing: "the confirmation came back without the sealed request state Stockroom sent with the form, so it can't be checked",
+    altered: "the confirmation was altered, or wasn't issued by Stockroom",
+    expired: `the confirmation expired (they last ${CONFIRM_TTL_SECONDS / 60} minutes)`,
+    mismatch:
+      "the confirmation was issued for a different request: another person or company, another tool, or different arguments. A confirmation only ever approves the exact call it was shown for",
+    wrong_path: "the confirmation was issued for a different way of confirming (a form's state can't be used as a confirmation_token, or the reverse)",
+  };
+  return {
+    ok: false,
+    result: {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: `Refused: ${reasons[why]}. Nothing was changed. If the user still wants this, call ${tool} again without confirmation_token, so they are asked afresh.`,
+        },
+      ],
+      structuredContent: { confirmation_refused: why },
+    },
+  };
+}
+
+// Opens a seal, or says why not. The codec's error messages are fixed codes:
+// "malformed", "mac", "expired", "bind".
+async function open(codec: ReturnType<typeof confirmationCodec>, state: string, request: ServerContext, via: Via): Promise<Refusal | null> {
+  let sealed: Sealed;
+  try {
+    sealed = await codec.verify(state, request);
+  } catch (err) {
+    const code = err instanceof Error ? err.message : "";
+    return code === "expired" ? "expired" : code === "bind" ? "mismatch" : "altered";
+  }
+  return sealed.via === via ? null : "wrong_path";
+}
+
+const typed = (text: string) => text.trim().toLowerCase();
+
+function notMatching(tool: string, c: ConfirmRequest): ConfirmOutcome {
+  return {
+    ok: false,
+    result: {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: `Not confirmed: what the user typed doesn't match "${c.word}", so nothing was changed. If they still want this, call ${tool} again without confirmation_token and let them confirm again.`,
+        },
+      ],
+      structuredContent: { confirmation_refused: "not_matching" },
+    },
+  };
+}
+
+// --- The check -------------------------------------------------------------------
+
+// Call at the top of a destructive tool's handler, after its permission and
+// input checks and before it changes anything. { ok: true } means the person
+// confirmed this exact call; otherwise return `result` as the tool's answer.
+export async function confirmFirst(tenant: TenantContext, request: ServerContext, c: ConfirmRequest): Promise<ConfirmOutcome> {
+  const codec = confirmationCodec(await confirmationBinding(tenant, c.tool, c.args));
+  const token = c.args.confirmation_token;
+
+  // The second of two calls: the token must open, and what was typed must match.
+  if (typeof token === "string") {
+    const why = await open(codec, token, request, "token");
+    if (why) return refused(c.tool, why);
+    const confirm = c.args.confirm;
+    if (typeof confirm !== "string" || confirm.trim() === "") {
+      return {
+        ok: false,
+        result: {
+          isError: true,
+          content: [{ type: "text", text: `Nothing was changed: send confirm with exactly what the user typed (${c.label}), along with confirmation_token.` }],
+        },
+      };
+    }
+    return typed(confirm) === typed(c.word) ? { ok: true } : notMatching(c.tool, c);
+  }
+
+  // A retry after the form. Its state must be there and open, and the person
+  // must have accepted with the right word.
+  const state = request.mcpReq.requestState<unknown>();
+  const answered = request.mcpReq.inputResponses !== undefined && CONFIRM_KEY in request.mcpReq.inputResponses;
+  if (state !== undefined || answered) {
+    if (typeof state !== "string") return refused(c.tool, "missing");
+    const why = await open(codec, state, request, "form");
+    if (why) return refused(c.tool, why);
+    const answer = inputResponse(request.mcpReq.inputResponses, CONFIRM_KEY);
+    // No answer yet: ask again (the spec's rule for a missing response).
+    if (answer.kind !== "elicit") return ask(codec, request, c);
+    if (answer.action !== "accept") {
+      return {
+        ok: false,
+        result: {
+          isError: true,
+          content: [{ type: "text", text: `The user ${answer.action === "decline" ? "declined" : "cancelled"} the confirmation, so nothing was changed. Don't try again unless they ask.` }],
+          structuredContent: { confirmation_refused: answer.action },
+        },
+      };
+    }
+    const confirm = answer.content?.[CONFIRM_KEY];
+    return typeof confirm === "string" && typed(confirm) === typed(c.word) ? { ok: true } : notMatching(c.tool, c);
+  }
+
+  // The first call.
+  return ask(codec, request, c);
+}
+
+// Asks: a form if the client declared it can show one, else the two-call token.
+async function ask(codec: ReturnType<typeof confirmationCodec>, request: ServerContext, c: ConfirmRequest): Promise<ConfirmOutcome> {
+  const minutes = CONFIRM_TTL_SECONDS / 60;
+  if (clientSupportsFormElicitation(request.mcpReq)) {
+    return {
+      ok: false,
+      result: inputRequired({
+        inputRequests: {
+          [CONFIRM_KEY]: inputRequired.elicit({
+            mode: "form",
+            message: `${c.summary} To go ahead, ${c.label.charAt(0).toLowerCase()}${c.label.slice(1)}. To change nothing, decline.`,
+            requestedSchema: {
+              type: "object",
+              properties: {
+                [CONFIRM_KEY]: {
+                  type: "string",
+                  title: c.label,
+                  description: `Type ${c.word} exactly.`,
+                  minLength: 1,
+                  maxLength: 254,
+                },
+              },
+              required: [CONFIRM_KEY],
+            },
+          }),
+        },
+        requestState: await codec.mint({ via: "form" }, request),
+      }),
+    };
+  }
+
+  const token = await codec.mint({ via: "token" }, request);
+  const expiresAt = new Date(Date.now() + CONFIRM_TTL_SECONDS * 1000).toISOString();
+  return {
+    ok: false,
+    // isError: nothing was done yet, and the model must not report success.
+    result: {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: `Not done yet, waiting for the user's confirmation. ${c.summary} Show the user exactly that, and ask them to ${c.label.charAt(0).toLowerCase()}${c.label.slice(1)}. Only if they do, call ${c.tool} again with exactly the same arguments plus confirmation_token "${token}" and confirm set to what they typed. The token works for ${minutes} minutes, only for this user and only for these arguments. If they don't confirm, do nothing.`,
+        },
+      ],
+      structuredContent: { confirmation_required: true, summary: c.summary, confirm_word: c.word, confirmation_token: token, expires_at: expiresAt },
+    },
+  };
+}
