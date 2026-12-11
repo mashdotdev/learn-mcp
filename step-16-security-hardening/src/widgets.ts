@@ -68,6 +68,14 @@ export const WIDGETS: Widget[] = [
   },
 ];
 
+// Step 16 (risk 11): the widgets' Content Security Policy, said out loud
+// rather than left to the host's default. Every list is empty: a widget
+// loads nothing from the network, connects nowhere and embeds no frame. Its
+// scripts and styles are inlined at build time (vite-plugin-singlefile), and
+// its only channel is the host's postMessage bridge, so a name with markup
+// in it, even if it ever reached the HTML, couldn't send data anywhere.
+export const WIDGET_CSP = { connectDomains: [], resourceDomains: [], frameDomains: [], baseUriDomains: [] };
+
 export function registerWidgets(server: McpServer): void {
   for (const widget of WIDGETS) {
     registerAppResource(
@@ -76,7 +84,7 @@ export function registerWidgets(server: McpServer): void {
       widget.uri,
       { description: widget.description, mimeType: RESOURCE_MIME_TYPE },
       async () => ({
-        contents: [{ uri: widget.uri, mimeType: RESOURCE_MIME_TYPE, text: widget.html }],
+        contents: [{ uri: widget.uri, mimeType: RESOURCE_MIME_TYPE, text: widget.html, _meta: { ui: { csp: WIDGET_CSP } } }],
       }),
     );
   }

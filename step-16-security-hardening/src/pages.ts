@@ -105,7 +105,18 @@ const PAGES: Record<string, { title: string; body: string; script: string }> = {
         identity.className = "warning";
       }
       try {
-        document.getElementById("return-to").textContent = new URL(params.get("redirect_uri") || "").host;
+        const returnTo = new URL(params.get("redirect_uri") || "");
+        document.getElementById("return-to").textContent = returnTo.host;
+        // Step 16 (risk 5): an answer sent to this computer reaches whatever
+        // program is listening on that port, and nothing proves which one
+        // it is (MCP security best practices, "local redirect URIs").
+        if (["localhost", "127.0.0.1", "[::1]"].includes(returnTo.hostname)) {
+          const local = document.createElement("p");
+          local.className = "warning";
+          local.id = "localhost-warning";
+          local.textContent = "This app runs on this computer (" + returnTo.host + "). Any program on this computer could be the one asking. Only allow access if you started this connection yourself just now.";
+          identity.after(local);
+        }
       } catch {
         document.getElementById("return-to").textContent = "an unknown address";
       }

@@ -248,6 +248,38 @@ export type PostResult =
   | { ok: true; status: number; body: string }
   | { ok: false; error: DeliveryError; retryable: boolean; status?: number };
 
+// The most of a receiver's answer we ever read.
+export const MAX_ANSWER_BYTES = 4096;
+
+// The first `limit` bytes of a response body as text; the rest is never read
+// (the stream is cancelled). Errors read as "".
+export async function readAtMost(res: Response, limit: number): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < limit) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const part = value.subarray(0, limit - size);
+      chunks.push(part);
+      size += part.length;
+    }
+  } catch {
+    return "";
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    all.set(c, at);
+    at += c.length;
+  }
+  return new TextDecoder().decode(all);
+}
+
 // POSTs one signed body to a callback URL. The URL and its addresses are
 // checked again first, every time. `secrets` is the current secret, plus the
 // previous one during a rotation (both signatures are sent).
@@ -288,7 +320,9 @@ export async function postSigned(
     return { ok: false, error: name === "TimeoutError" || name === "AbortError" ? "timeout" : "connection_refused", retryable: true };
   }
   // Read a little of the answer (a verification echo is tiny), never more.
-  const text = (await res.text().catch(() => "")).slice(0, 4096);
+  // Step 16 (risk 3): stop reading at the limit, rather than read the whole
+  // body and cut it, so a receiver can't make the Worker hold a huge one.
+  const text = await readAtMost(res, MAX_ANSWER_BYTES);
   if (res.status >= 200 && res.status < 300) return { ok: true, status: res.status, body: text };
   // 410 Gone ("don't send this again") and 413 (too large) are final, by the
   // spec; so is a redirect, which we refuse to follow.

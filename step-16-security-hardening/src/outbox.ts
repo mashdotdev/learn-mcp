@@ -13,6 +13,7 @@
 //              place in the company's stream (pub_seq) and is fanned out to
 //              webhook subscribers. Polls see it from then on.
 import { env } from "cloudflare:workers";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { Db } from "./db";
 import {
@@ -298,28 +299,45 @@ export async function deleteExpired(db: Db, orgId: string): Promise<number> {
 
 // --- Cursors ----------------------------------------------------------------------------------
 
-// A place in one person's stream of one event type. Like list_orders'
-// cursors (src/orders.ts), it names whose it is, so one made for someone else
-// is recognised; the server treats that as "start from now" with
-// truncated: true, never as an error that tells anything about the other.
+// A place in one person's stream of one event type. It is bound to whose it
+// is, so one made for someone else is recognised; the server treats that as
+// "start from now" with truncated: true, never as an error that tells
+// anything about the other.
+//
+// Step 16 (risk 3): the cursor goes to webhook receivers, outside Stockroom,
+// so it no longer CARRIES the company and user IDs (version 1 did, in
+// readable base64 JSON). It holds the event type, the place and a tag: an
+// HMAC of the company, user, type and place under the server's
+// REQUEST_STATE_KEY. Only the server can make a valid one, and a receiver
+// learns nothing from it. A version 1 cursor reads as not ours: start from
+// now, truncated.
 const EventCursor = z.object({
-  v: z.literal(1),
-  o: z.string().min(1),
-  u: z.string().min(1),
-  n: z.string().min(1),
+  v: z.literal(2),
+  n: z.string().min(1).max(64),
   s: z.number().int().min(0),
+  t: z.string().length(22),
 });
 
-export function encodeEventCursor(owner: TenantEnvelope | { orgId: string; userId: string }, name: EventName, pubSeq: number): string {
-  const cursor: z.infer<typeof EventCursor> = { v: 1, o: owner.orgId, u: owner.userId, n: name, s: pubSeq };
+function cursorTag(owner: { orgId: string; userId: string }, name: string, place: number): string {
+  return createHmac("sha256", env.REQUEST_STATE_KEY)
+    .update(`stockroom.event-cursor.v2|${owner.orgId}|${owner.userId}|${name}|${place}`)
+    .digest("base64url")
+    .slice(0, 22); // 128 bits
+}
+
+function encodeKeyed(owner: { orgId: string; userId: string }, name: string, place: number): string {
+  const cursor: z.infer<typeof EventCursor> = { v: 2, n: name, s: place, t: cursorTag(owner, name, place) };
   return Buffer.from(JSON.stringify(cursor)).toString("base64url");
+}
+
+export function encodeEventCursor(owner: TenantEnvelope | { orgId: string; userId: string }, name: EventName, pubSeq: number): string {
+  return encodeKeyed(owner, name, pubSeq);
 }
 
 // list_recent_events' page cursor: the same kind of cursor, read backwards,
 // keyed "recent:<event name or all>" so it can't be used as a poll cursor.
 export function encodeRecentCursor(owner: { orgId: string; userId: string }, name: EventName | undefined, before: number): string {
-  const cursor: z.infer<typeof EventCursor> = { v: 1, o: owner.orgId, u: owner.userId, n: `recent:${name ?? "all"}`, s: before };
-  return Buffer.from(JSON.stringify(cursor)).toString("base64url");
+  return encodeKeyed(owner, `recent:${name ?? "all"}`, before);
 }
 
 export function decodeRecentCursor(owner: { orgId: string; userId: string }, name: EventName | undefined, cursor: string): number | null {
@@ -340,6 +358,10 @@ function decodeKeyed(owner: { orgId: string; userId: string }, name: string, cur
     return null;
   }
   if (!parsed.success) return null;
-  const { o, u, n, s } = parsed.data;
-  return o === owner.orgId && u === owner.userId && n === name ? s : null;
+  const { n, s, t } = parsed.data;
+  if (n !== name) return null;
+  // Constant-time, so the tag can't be guessed a character at a time.
+  const expected = Buffer.from(cursorTag(owner, n, s));
+  const given = Buffer.from(t);
+  return expected.length === given.length && timingSafeEqual(expected, given) ? s : null;
 }

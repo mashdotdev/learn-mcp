@@ -117,6 +117,11 @@ export function registerEventMethods(server: McpServer, ctx: TenantContext): voi
   const log = (method: string, outcome: string, extra: Record<string, unknown> = {}) =>
     console.log(JSON.stringify({ event: "events_call", method, orgId: ctx.orgId, userId: ctx.userId, requestId: ctx.requestId, outcome, ...extra }));
   const fail = (code: number, message: string, data?: unknown) => new ProtocolError(code, message, data);
+  // A subscription cap reached: the user's own, or the company's.
+  const tooMany = (reason: "limit" | "company_limit") =>
+    reason === "limit"
+      ? fail(RESOURCE_EXHAUSTED, "You have too many event subscriptions. Remove one with events/unsubscribe first.", { limit: "subscriptions" })
+      : fail(RESOURCE_EXHAUSTED, "This company has as many event subscriptions as it may have. Ask a colleague to remove one they no longer need.", { limit: "company_subscriptions" });
   const handle =
     <P>(method: string, work: (params: P) => Promise<Record<string, unknown>>) =>
     async (params: P) => {
@@ -208,14 +213,18 @@ export function registerEventMethods(server: McpServer, ctx: TenantContext): voi
       // The callback address: checked here, and again before every delivery.
       const url = checkCallbackUrl(p.delivery.url);
       if (!url.ok) throw fail(ProtocolErrorCode.InvalidParams, url.problem);
+      const callback = url.url.href;
+      const id = await subscriptionId(ctx.userId, callback, name, args);
+      const stub = companyEvents(ctx.orgId);
+      // Step 16 (risk 3): the caps first, so a caller at a cap makes the
+      // server send nothing at all: no DNS lookup, no verification POST.
+      const room = await stub.hasRoom(ctx.userId, id);
+      if (!room.ok) throw tooMany(room.reason);
       const addresses = await checkAddresses(url.url, currentNetwork());
       if (!addresses.ok) {
         if (addresses.reason === "private") throw fail(ProtocolErrorCode.InvalidParams, "delivery.url must not point to a private, local or reserved address.");
         throw fail(CALLBACK_ENDPOINT_ERROR, "The callback URL's host couldn't be resolved.", { reason: "connection_refused" });
       }
-      const callback = url.url.href;
-      const id = await subscriptionId(ctx.userId, callback, name, args);
-      const stub = companyEvents(ctx.orgId);
 
       // Before any delivery: prove the endpoint wants them (once per person
       // and URL a day).
@@ -261,9 +270,7 @@ export function registerEventMethods(server: McpServer, ctx: TenantContext): voi
         startAt: start.startAt,
         replay: start.replay,
       });
-      if (!saved.ok) {
-        throw fail(RESOURCE_EXHAUSTED, "You have too many event subscriptions. Remove one with events/unsubscribe first.", { limit: "subscriptions" });
-      }
+      if (!saved.ok) throw tooMany(saved.reason);
       // A new subscription resuming from a cursor: queue what it missed.
       if (saved.created) {
         for (const pubSeq of start.replay) await sendDeliveries(tenantEnvelope(ctx), [id], pubSeq);

@@ -127,19 +127,21 @@ Some important rules are already enforced in two independent places (book lesson
 
 L = likelihood, I = impact. The prompt numbers refer to this step's README: 3 tokens and permissions, 4 confirmations with elicitation, 5 input and output handling, 6 secrets, limits and audit.
 
-| # | Risk | Attacker → path | L | I | Fix (planned) | Test (planned) |
+The ranking is the one made before hardening. **Status** is where each risk stands after prompts 3 to 7. Every risk has a section in `test/security-risks.test.ts` that shows its main attack failing (the quick check, no Neon needed); the **Tests** column also names the deeper suite. The [fix log](#11-fix-log) has each change.
+
+| # | Risk | Attacker → path | L | I | Status and fix | Tests that prove it |
 |---|---|---|---|---|---|---|
-| 1 | Prompt injection turns into an unconfirmed, consequential write | A7 → text the model reads → a destructive tool | High | High | **Fixed** (prompts 4 and 5, [fix log](#11-fix-log)) | `test/confirmations.test.ts`, `test/untrusted.test.ts` |
-| 2 | Every token has full power: no scopes per tool, no step-up | A9, A6 → a stolen or over-shared admin token | Medium | High | **Fixed** (prompt 3): three scopes, per-tool checks, admin by step-up ([fix log](#11-fix-log)) | `test/scopes.test.ts` |
-| 3 | Outbound webhooks can be abused (SSRF, amplification, memory) | A2, A8 → `events/subscribe` | Medium | Medium-High | Prompts 5 and 6 | Subscribe is rate-limited; a large response body isn't read; the cursor reveals no IDs |
-| 4 | Admins have too much power, with no lasting audit trail | A5, A9 → `remove_member`, `invite_member`, Better Auth org endpoints | Medium | High | Prompts 4 and 6 | A last-admin or founder removal needs confirmation; every write leaves an audit record |
-| 5 | Open sign-up and client registration allow impersonation | A1, A6 → sign-up, DCR, consent | Medium | Medium | Prompts 3 and 6 | Self-registered and localhost clients are flagged; company creation is capped |
-| 6 | Cost and denial of service on reads, `tasks/*` and `events/*` | A2 → unlimited calls | Medium | Medium | Prompt 6 | Read, task and event limits; per-IP limit on `/mcp` |
-| 7 | Cross-tenant leak | A3 → guessed IDs, forged cursors, shared caches | Low | Critical | Keep and extend (prompts 4 and 5) | The existing `test/tenancy/cross-tenant.test.ts` plus a replayed confirmation from another company |
-| 8 | Stale authority in background work | A4, A5 removed or demoted mid-run | Low | High | **Fixed** (prompt 5): re-checks reviewed, sweeper under its own role | `test/service-identity.test.ts`, `test/confirmations.test.ts` (authority at run time), plus the import, Workflow and delivery tests in section 8 |
-| 9 | Information disclosure in errors, logs and webhooks | A2, A8 | Medium | Low | Prompts 5 and 6 | No constraint names, raw messages or IDs reach clients or logs |
-| 10 | Secret handling and rotation | A9, A10 | Low | High | Prompt 6 | Secrets never appear in logs or tool results; a rotation runbook |
-| 11 | Widgets and on-screen text | A7 → widget text, `updateModelContext` | Low | Medium | **Fixed** (prompt 5): names quoted to the model; no HTML rendering | `test/untrusted.test.ts` (widgets) |
+| 1 | Prompt injection turns into an unconfirmed, consequential write | A7 → text the model reads → a destructive tool | High | High | **Fixed** (prompts 4, 5): seven destructive tools ask the person through a sealed confirmation; other people's text reaches the model quoted and marked | `security-risks` "risk 1", `confirmations.test.ts`, `untrusted.test.ts` |
+| 2 | Every token has full power: no scopes per tool, no step-up | A9, A6 → a stolen or over-shared admin token | Medium | High | **Fixed** (prompt 3): three scopes, a scope for every tool, admin by step-up; audience, issuer and expiry checked | `security-risks` "risk 2", `scopes.test.ts` |
+| 3 | Outbound webhooks can be abused (SSRF, amplification, memory) | A2, A8 → `events/subscribe` | Medium | Medium-High | **Fixed** (prompts 6, 7): subscribe is rate-limited as a write; the user and company caps are checked before any DNS lookup or request; at most 4 KB of an answer is read; cursors carry no IDs. **Accepted:** the DNS-rebinding race (section 10) | `security-risks` "risk 3", `event-outbox.test.ts`, `rate-limit.test.ts` |
+| 4 | Admins have too much power, with no lasting audit trail | A5, A9 → `remove_member`, `invite_member`, Better Auth org endpoints | Medium | High | **Fixed** (prompts 4, 6, 7): removal confirms by typing the email; every tool call is in the append-only audit log; Better Auth's organization endpoints are closed except the five our pages use. **Accepted:** an admin may approve their own report and remove another admin (section 10) | `security-risks` "risks 4 and 5", `audit.test.ts`, `confirmations.test.ts` |
+| 5 | Open sign-up and client registration allow impersonation | A1, A6 → sign-up, DCR, consent | Medium | Medium | **Mostly fixed** (prompts 3, 7): self-registered clients flagged, localhost redirects warned, client registration limited per IP, no extra companies (organization create closed). **Accepted:** no email verification at sign-up (section 10) | `security-risks` "risks 4 and 5", `auth.test.ts` |
+| 6 | Cost and denial of service on reads, `tasks/*` and `events/*` | A2 → unlimited calls | Medium | Medium | **Fixed per user** (prompt 6): limits on writes, Workers AI searches and every other request. **Open:** per-IP and per-company quotas (step 20) | `security-risks` "risk 6", `rate-limit.test.ts` |
+| 7 | Cross-tenant leak | A3 → guessed IDs, forged cursors, shared caches | Low | Critical | **Guarded and tested** (steps 6, 7, prompts 4, 7): company from the token only, row-level security, seals bound to company and user, event cursors signed | `security-risks` "risk 7", `tenancy/cross-tenant.test.ts`, `confirmations.test.ts` |
+| 8 | Stale authority in background work | A4, A5 removed or demoted mid-run | Low | High | **Fixed** (prompt 5): every consequential background action re-checks the person; the sweeper runs under its own role | `security-risks` "risk 8", `service-identity.test.ts`, `confirmations.test.ts`, and the import, Workflow and delivery tests in section 8 |
+| 9 | Information disclosure in errors, logs and webhooks | A2, A8 | Medium | Low | **Fixed** (prompts 6, 7): no constraint names to the model; logs carry error names and codes only; no IDs in webhook cursors | `security-risks` "risk 9" and "risk 3", `secrets.test.ts` |
+| 10 | Secret handling and rotation | A9, A10 | Low | High | **Fixed** (prompt 6): no secret in code, config, logs, errors or results; a rotation runbook for each (section 12) | `security-risks` "risk 10", `secrets.test.ts` |
+| 11 | Widgets and on-screen text | A7 → widget text, `updateModelContext` | Low | Medium | **Fixed** (prompts 5, 7): names quoted to the model; React text only; an empty CSP declared on every widget | `security-risks` "risk 11", `untrusted.test.ts` |
 
 ### Risk 1: Prompt injection turns into an unconfirmed, consequential write
 
@@ -200,6 +202,13 @@ The test (`test/untrusted.test.ts`) plants an instruction dressed as a system me
 - **IDs leak to receivers.** Each webhook body includes a `cursor` that is readable base64 JSON holding the company ID and the subscriber's user ID (`src/event-consumer.ts:191`, `src/outbox.ts:313-316`). This contradicts the payload rule in `src/events.ts:24`.
 - **Secrets stored in plaintext.** Webhook secrets are chosen by the client and stored unencrypted in the `CompanyEvents` object.
 
+**Update (prompts 6 and 7).**
+- **Rate-limited.** `events/subscribe` and `events/unsubscribe` count as writes (20 a minute per user).
+- **Caps before traffic.** `CompanyEvents.hasRoom` checks the per-user cap (20) and a new per-company cap (100) before the DNS lookup and the verification POST, so a caller at a cap makes the server send nothing (`src/event-methods.ts`). `upsert` checks both again, which settles a race.
+- **Bounded read.** `readAtMost` reads at most 4,096 bytes of a receiver's answer and cancels the rest of the stream (`src/webhooks.ts`).
+- **No IDs in cursors.** Event cursors (polls, webhook bodies, `list_recent_events`) now hold only the event type, the place and an HMAC tag of the company, user, type and place under `REQUEST_STATE_KEY` (`src/outbox.ts`). A receiver learns nothing, and only the owner's calls accept it. An old readable cursor reads as "not ours": start from now, `truncated: true`.
+- **Still accepted:** the DNS-rebinding race (section 10). Webhook secrets stay in the company's Durable Object, which only this Worker can read.
+
 ### Risk 4: Admins have too much power, and there is no lasting audit trail
 
 - **Removal.** Any admin can remove any other admin, including the person who founded the company. The only rule is "not yourself" (`src/company.ts:160-162`).
@@ -211,6 +220,12 @@ The test (`test/untrusted.test.ts`) plants an instruction dressed as a system me
   - Some rows carry who changed them (`company_settings.updated_by`, `imports.started_by`, `reports.started_by`), but nothing records removals, invitations, approvals or failed attempts in one place.
   - So we can't answer "who removed Dana, and when?"
 
+**Update (prompts 4, 6 and 7).**
+- **Removal asks first.** `remove_member` asks the person to type the member's email (prompt 4).
+- **Audit log.** Every tool call is in the append-only `audit_log` (prompt 6, section 13). "Who removed Dana, and when?" is one query.
+- **The second route is closed.** Of Better Auth's `/api/auth/organization/*` endpoints, only the five our sign-in pages call are reachable over HTTP (`list`, `set-active`, `get-invitation`, `accept-invitation`, `reject-invitation`; `BROWSER_ORGANIZATION_PATHS` in `src/index.ts`). Creating or deleting a company, changing a role, removing or adding a member and inviting now go only through the tools, with their scope, role check, confirmation and audit row. Every other path answers 404 before Better Auth sees it.
+- **Accepted** (section 10): any admin may remove another admin, invite admins, and approve their own report. Small companies often have one admin, and each of these needs the admin scope, a typed confirmation and leaves an audit row.
+
 ### Risk 5: Open sign-up and client registration allow impersonation
 
 - **No email check.** Sign-up doesn't verify email addresses (`src/auth.ts:40`). Invitations do require a verified address (`src/auth.ts:98`), but no verification sender is configured, so nobody can be verified yet.
@@ -218,6 +233,12 @@ The test (`test/untrusted.test.ts`) plants an instruction dressed as a system me
 - **Fake names on the consent page.** A self-registered client can call itself "Claude". The consent page does warn "its name isn't verified" (`src/pages.ts:94`), but the name is shown in large type (`src/pages.ts:105`).
 - **Localhost redirects.** Redirect URIs on `localhost` are allowed. The MCP guidance asks for an extra warning on localhost-only clients, because a metadata document can't prove which local process is listening.
 - **Unlimited companies.** Every sign-up creates a company and a `tenants` row (`src/auth.ts:73-80,104-106`), and Better Auth lets a signed-in user create more. Nothing caps this.
+
+**Update (prompt 7).**
+- **Localhost warned.** When the redirect goes to `localhost`, `127.0.0.1` or `[::1]`, the consent page adds a warning: any program on this computer could be the one asking, so only allow if you started the connection yourself (`src/pages.ts`).
+- **One company per sign-up.** `POST /api/auth/organization/create` is closed (risk 4), so an account gets its personal company and joins others only by invitation.
+- **Registration limited.** 10 client registrations a minute per IP, as before, now tested.
+- **Accepted** (section 10): no email verification at sign-up, because Stockroom sends no email yet. Invitations still need a verified address, and a self-registered app is flagged on the consent page.
 
 ### Risk 6: Cost and denial of service
 
@@ -227,6 +248,8 @@ The test (`test/untrusted.test.ts`) plants an instruction dressed as a system me
   - `compare_designs` returns the company's whole product catalogue (`src/compare.ts:82-87`).
 - **Other gaps:** `tasks/*` and `events/*` aren't limited. There is no per-IP limit on `/mcp`, no Cloudflare rate-limiting binding, no quota per company, and no explicit request body limit.
 - **Shared exposure:** one busy or hostile company can use up the shared Neon compute and the account's free Workers AI allowance for everyone.
+
+**Update (prompt 6).** Every request now counts against a per-user limit: writes 20, Workers AI searches 20, everything else 120 a minute (section 13). Still open: a limit per IP before sign-in and a quota per company, which come with step 20's plans.
 
 ### Risk 7: Cross-tenant leak
 
@@ -271,6 +294,12 @@ What remains, accepted: a removed user's draft and webhook subscriptions linger 
 - **IDs in webhooks.** Webhook bodies leak company and user IDs (risk 3).
 - **Sign-in page errors.** `/accept-invitation` shows Better Auth's error message and the signed-in email (`src/pages.ts:151-152`).
 
+**Update (prompts 6 and 7).**
+- **Constraint names.** A refused order now says what kind of rule it broke (a duplicate, a missing customer or product, a value out of range) and what to check (`ruleRefusal` in `src/orders.ts`). The constraint's name goes to the log only.
+- **Raw error message in logs.** Fixed: `src/embed.ts` logs the error's name only, and `test/secrets.test.ts` fails on any log line that carries a message.
+- **IDs in webhooks.** Fixed with signed cursors (risk 3).
+- **Sign-in page errors.** Accepted: the email shown is the person's own, to themselves, and Better Auth's messages there say only why the invitation can't be opened.
+
 ### Risk 10: Secret handling and rotation
 
 - **No rotation plan.**
@@ -278,6 +307,8 @@ What remains, accepted: a removed user's draft and webhook subscriptions linger 
   - The connector passwords (`npm run db:connector`) and webhook secrets have no rotation plan either.
 - **Owner strings on the build machine.** The owner strings bypass row-level security. They live in `.dev.vars` and `.dev.vars.prod` on the build machine. Both are git-ignored (`.gitignore`), and `test/query-check.test.ts:110` checks that the Worker never reads them. Even so, the machine itself is a risk (AGENTS.md asks for production credentials to be kept off it).
 - **What's missing:** no test checks that a secret never appears in a log line or tool result.
+
+**Update (prompt 6).** `test/secrets.test.ts` now checks code, config, logs, errors and tool results, and section 12 has a rotation runbook for every secret.
 
 ### Risk 11: Widgets and on-screen text
 
@@ -287,7 +318,9 @@ What remains, accepted: a removed user's draft and webhook subscriptions linger 
 - **What's safe:** rendering is React text only, so HTML in a name shows as text (book lesson 20.7).
 - **What's missing:** no test shows that.
 
-**Update (prompt 5).** The order form's `updateModelContext` now sends the customer's name quoted (`JSON.stringify`). A test reads every widget source and fails on `dangerouslySetInnerHTML`, `innerHTML =`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval(` or `new Function(`, so data can only ever be shown as React text, which escapes it. No CSP is declared yet, which is still open.
+**Update (prompt 5).** The order form's `updateModelContext` now sends the customer's name quoted (`JSON.stringify`). A test reads every widget source and fails on `dangerouslySetInnerHTML`, `innerHTML =`, `outerHTML`, `insertAdjacentHTML`, `document.write`, `eval(` or `new Function(`, so data can only ever be shown as React text, which escapes it.
+
+**Update (prompt 7).** Every widget resource now declares its Content Security Policy in `_meta.ui.csp`, with every list empty (`WIDGET_CSP` in `src/widgets.ts`): no network connections, no outside scripts, styles or images, no nested frames. The widgets need none: their code is inlined at build time and they talk only through the host's bridge.
 
 ## 8. Tenant isolation
 
@@ -314,12 +347,12 @@ What remains, accepted: a removed user's draft and webhook subscriptions linger 
 | **Validate tokens before processing** | Done: signature, issuer, expiry and `azp` | `getMcpGate` in `src/index.ts` |
 | **PKCE S256**; `code_challenge_methods_supported` | Done (Better Auth default, `S256` only) | Better Auth provider |
 | **Exact redirect URI match** | Done | Better Auth provider |
-| **Consent page:** client name, scopes, redirect URI, CSRF, no framing | Done: unverified clients are flagged; localhost redirects not yet warned (risk 5) | `src/pages.ts:71-109,251-252` |
+| **Consent page:** client name, scopes, redirect URI, CSRF, no framing | Done: unverified clients are flagged, localhost redirects warned (risk 5) | `src/pages.ts` |
 | **Confused deputy** (proxies with static client IDs) | Not applicable: no third-party authorization server is proxied | — |
 | **CIMD:** SSRF when fetching metadata; trust policy | Done: allow-list of `claude.ai` and `chatgpt.com`, no redirects, size and time caps | `src/cimd-transport.ts` |
-| **Localhost redirect impersonation** | Partial (risk 5) | — |
-| **SSRF in server-made requests** (applied to our webhooks) | Partial: public-address checks and no redirects; DNS race and amplification remain (risk 3) | `src/webhooks.ts` |
-| **State handle hijacking:** a handle is never authentication; bind it to the user | Done for reports, imports, tasks and drafts; cursors are bound but not signed | Section 8 |
+| **Localhost redirect impersonation** | Done: the consent page warns that any local program could be asking (risk 5) | `src/pages.ts`, `test/security-risks.test.ts` |
+| **SSRF in server-made requests** (applied to our webhooks) | Done except the DNS race: public addresses only, no redirects, caps and rate limit before any request, bounded reads (risk 3) | `src/webhooks.ts`, `src/event-methods.ts` |
+| **State handle hijacking:** a handle is never authentication; bind it to the user | Done for reports, imports, tasks and drafts; event cursors bound and signed; `list_orders` cursors bound, not signed (section 10) | Section 8 |
 | **Scope minimisation and step-up** | Done: connect with read and write, admin by a 403 `insufficient_scope` challenge; admin isn't advertised | `src/scopes.ts`, `test/scopes.test.ts` |
 | **Mix-up attacks** (`iss` in the response) | Client-side concern; our authorization server is the only one for this resource | — |
 | **`requestState` is attacker-controlled:** integrity-protect it, bind it to the principal, short TTL, digest of the request (MRTR) | Done: SDK v2 `createRequestStateCodec` (HMAC-SHA256, constant-time check) under the `REQUEST_STATE_KEY` secret, 5-minute expiry, bound to company, user, tool and an argument hash | `src/confirm.ts`, `test/confirmations.test.ts` |
@@ -337,7 +370,10 @@ What remains, accepted: a removed user's draft and webhook subscriptions linger 
 - Supply-chain attacks on pinned npm packages beyond pinning and reviewing lockfile changes.
 
 **Accepted risks**, each with its reason:
-- **Unsigned cursors.** They are bound to the caller, so forging one only moves within your own data (risk 7).
+- **Unsigned `list_orders` cursors.** They are bound to the caller, so forging one only moves within your own data (risk 7), and they go only to the model, never outside. (Event cursors, which reach webhook receivers, are signed and carry no IDs since prompt 7.)
+- **Admin power within a company.** Any admin may remove another admin, invite admins and approve their own report (risk 4). Many small companies have one admin. Each needs the admin scope and a typed confirmation, and leaves an audit row.
+- **No email verification at sign-up** (risk 5), until Stockroom sends email. Invitations still need a verified address.
+- **No per-IP or per-company quota** (risk 6), until step 20's plans.
 - **Timing differences.** "Not found" for another company's ID versus your own expired one may differ in timing (TENANCY.md). The IDs are random UUIDs, so guessing is impractical.
 - **The DNS-rebinding race on webhooks,** until egress pinning is available on Workers. Cloudflare's own egress is the second guard (`src/webhooks.ts:19-22`).
 - **Shared sample staging table.** It holds no customer data.
@@ -360,6 +396,13 @@ Filled in as each hardening prompt lands. A risk counts as fixed only when its t
 | 10 | Every secret has a rotation runbook (section 12). `BETTER_AUTH_SECRET` can now rotate without breaking the signing keys: `BETTER_AUTH_SECRETS` (versioned, newest first) with the old value kept as the legacy secret | `src/auth.ts` (`parseSecrets`), `.dev.vars.example` | `test/secrets.test.ts` checks the secrets stay out of `vars`. The rotation itself is a runbook, not an automated test: rehearse it on a dev branch first | Fixed (runbook) |
 | 6 | Per-user rate limits on everything, each counted in its own sliding minute in the user's Durable Object: writes 20 (unchanged), searches that call Workers AI 20, every other tool and MCP method 120. Tool calls are counted once, in `safely()`; other methods at the gate, where `events/subscribe`, `events/unsubscribe`, `tasks/update` and `tasks/cancel` count as writes. Over the limit: a tool error saying when to retry, or HTTP 429 with `Retry-After` and a JSON-RPC error | `src/user-state.ts`, `src/index.ts` | `test/rate-limit.test.ts`: the window; 20 of 25 simultaneous writes; every write tool limited; reads limited while writes still work; a tool call counted once; AI searches refused before the database; 429 and `Retry-After` for other methods; extension writes counted as writes | Fixed for one user. Per-IP and per-company limits remain open |
 | 4, 9 | An audit log of tool calls: one row per call in the company's own database (migration 0018) with the user's ID, the tool, the time, the outcome (`ok`, `refused`, `input_required`, `rate_limited`, `failed`), the duration and, for a failure, an error code. No arguments, results, names, emails or messages, and CHECKs refuse values of any other shape. Append-only for the connector (no UPDATE, DELETE or TRUNCATE), under row-level security | `db/migrations/0018_audit_log.sql`, `src/audit.ts`, `src/index.ts` | `test/audit.test.ts`: rows for ok, refused, input_required and rate_limited calls; no email, name, token or secret stored; codes kept, messages dropped; the connector can't change or delete rows; another company sees none and can't write one; an email-shaped tool name refused. `test/role-check.test.ts` now covers `audit_log` | Fixed for MCP tool calls. Better Auth's `/api/auth/organization/*` endpoints are still outside it (risk 4) |
+| 3 | Subscription caps (20 per user, new: 100 per company) checked before any DNS lookup or verification POST; at most 4 KB of a receiver's answer read, the rest of the stream cancelled | `src/company-events.ts` (`hasRoom`), `src/event-methods.ts`, `src/webhooks.ts` (`readAtMost`) | `test/security-risks.test.ts` "risk 3": a user at the cap and a company at the cap make the server send nothing; a 10 MB answer is read only to 4 KB | Fixed |
+| 3, 9 | Event cursors carry no company or user ID: the type, the place and an HMAC tag (`REQUEST_STATE_KEY`), checked in constant time; old readable cursors restart from now | `src/outbox.ts` | `test/security-risks.test.ts` "risk 3": no IDs visible; another owner, a moved place and an old cursor refused; `event-outbox.test.ts` and `cross-tenant.test.ts` cursor tests still pass | Fixed |
+| 4, 5 | Better Auth's organization endpoints closed over HTTP except the five our pages use, so roles, members, invitations and companies change only through the tools (scope, role, confirmation, audit), and an account can't create extra companies | `src/index.ts` (`BROWSER_ORGANIZATION_PATHS`) | `test/security-risks.test.ts` "risks 4 and 5": nine endpoints answer 404 to a signed-in browser; `list` still works; `company.test.ts` and `cross-tenant.test.ts` accept and set-active still work | Fixed |
+| 5 | Consent page warns when the redirect goes to this computer (localhost, 127.0.0.1, [::1]) | `src/pages.ts` | `test/security-risks.test.ts` "risks 4 and 5": the warning is on the page; client registration is limited per IP | Fixed |
+| 9 | A refused order names the kind of rule, never the constraint; the constraint goes to the log | `src/orders.ts` (`ruleRefusal`), `src/index.ts` | `test/security-risks.test.ts` "risk 9": no constraint-like name in any message; no `.constraint` outside a log line in the source | Fixed |
+| 11 | An empty CSP declared on every widget resource (`_meta.ui.csp`) | `src/widgets.ts` (`WIDGET_CSP`) | `test/security-risks.test.ts` "risk 11": every `ui://` resource carries it | Fixed |
+| All | One quick test section per risk, each showing that risk's main attack failing, no Neon needed | `test/security-risks.test.ts` | itself, run with the full suite | — |
 
 ## 12. Secrets: where each one lives and how to rotate it
 
@@ -376,7 +419,7 @@ Every `wrangler` command below runs from the step folder, against the account th
 |---|---|---|---|---|
 | `BETTER_AUTH_SECRET` | Wrangler secret; `.dev.vars` | Signs browser sessions and cookies; encrypts the JWT signing keys stored in D1 | See "Rotating `BETTER_AUTH_SECRET`" below. Never just replace it: the signing keys in D1 were encrypted with it, and Better Auth can no longer issue tokens if it changes on its own | Browser sign-ins may need to sign in again. MCP tokens keep working |
 | JWT signing keys | D1 `jwks` (private key encrypted) | Sign every MCP access token | See "Rotating the signing key" below | Nothing: old tokens verify until they expire |
-| `REQUEST_STATE_KEY` | Wrangler secret; `.dev.vars` | Seals confirmations of destructive tools (`src/confirm.ts`) | `npx wrangler secret put REQUEST_STATE_KEY` with a new value. No versioning is needed: a seal lives 5 minutes | A confirmation asked for in the last 5 minutes is refused; the user asks again |
+| `REQUEST_STATE_KEY` | Wrangler secret; `.dev.vars` | Seals confirmations of destructive tools (`src/confirm.ts`); signs event cursors (`src/outbox.ts`) | `npx wrangler secret put REQUEST_STATE_KEY` with a new value. No versioning is needed: a seal lives 5 minutes, and an unreadable cursor restarts from now | A confirmation asked for in the last 5 minutes is refused, so the user asks again. Event pollers and webhooks resume from now, told `truncated: true` |
 | Connector password (`HYPERDRIVE_URL`, `HYPERDRIVE_ENT_RETAILER_URL`) | Neon role `stockroom_app`; Wrangler secret; `.dev.vars` | The Worker's only way into Neon (row-level security applies) | `npm run db:connector -- --prod` (add `--tenant HYPERDRIVE_ENT_RETAILER` for the enterprise database). It sets a new password, checks the new login is the limited role, then updates the Worker secret. Rotate one database at a time | For the few seconds between the password change and the new secret, tool calls fail with "temporary server problem" and succeed on retry. Do it at a quiet hour |
 | Owner strings (`DATABASE_URL`, `DATABASE_URL_ENT_RETAILER`) | `.dev.vars` and `.dev.vars.prod` on the build machine only; never in the Worker | Migrations, seeding, the connector script. They bypass row-level security | In the Neon console, reset `neondb_owner`'s password (or run `npx neonctl roles reset-password`), then write the new string into the file straight from the command, never through a chat or a terminal log | Nothing |
 | Webhook signing secrets (`whsec_...`) | Each subscription in the company's `CompanyEvents` Durable Object | Let a client's receiver check that a delivery came from us | The client subscribes again with the same URL and a new secret. For 10 minutes every delivery is signed with both, so the receiver can switch without missing one | Nothing, if the receiver accepts either signature during the switch |

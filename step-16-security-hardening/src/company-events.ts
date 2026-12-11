@@ -64,7 +64,7 @@ export interface Subscription {
 
 export type UpsertResult =
   | { ok: true; subscription: Subscription; created: boolean }
-  | { ok: false; reason: "limit" };
+  | { ok: false; reason: "limit" | "company_limit" };
 
 const SUB = "sub:";
 const VERIFIED = "verified:";
@@ -72,6 +72,9 @@ const VERIFIED = "verified:";
 // Subscriptions per person, per company: enough for any real use, and a cap
 // on what one member can make this object hold.
 export const MAX_SUBSCRIPTIONS_PER_USER = 20;
+// Step 16 (risk 3): and per company, so many members together can't turn the
+// server into a large sender of webhooks either.
+export const MAX_SUBSCRIPTIONS_PER_COMPANY = 100;
 // A successful verification of (person, URL) is trusted this long.
 const VERIFIED_FOR_MS = 24 * 60 * 60 * 1000;
 // How long deliveries are signed with both secrets after a rotation.
@@ -102,6 +105,19 @@ export class CompanyEvents extends DurableObject<Env> {
   async isVerified(userId: string, url: string): Promise<boolean> {
     const until = this.ctx.storage.kv.get<number>(`${VERIFIED}${userId}:${url}`);
     return until !== undefined && until > Date.now();
+  }
+
+  // Step 16 (risk 3): would a subscribe with this ID fit under the caps? A
+  // refresh of a live subscription always fits. Asked BEFORE any DNS lookup
+  // or verification request, so a caller at the cap can't make the server
+  // send anything. upsert() checks again, which settles a race.
+  async hasRoom(userId: string, id: string): Promise<{ ok: true } | { ok: false; reason: "limit" | "company_limit" }> {
+    if (await this.get(id)) return { ok: true };
+    const now = Date.now();
+    const live = this.subs().filter((s) => s.expiresAt > now);
+    if (live.filter((s) => s.userId === userId).length >= MAX_SUBSCRIPTIONS_PER_USER) return { ok: false, reason: "limit" };
+    if (live.length >= MAX_SUBSCRIPTIONS_PER_COMPANY) return { ok: false, reason: "company_limit" };
+    return { ok: true };
   }
 
   async markVerified(userId: string, url: string): Promise<void> {
@@ -142,8 +158,9 @@ export class CompanyEvents extends DurableObject<Env> {
       await this.scheduleCleanup();
       return { ok: true, subscription: refreshed, created: false };
     }
-    const mine = this.subs().filter((s) => s.userId === input.userId && s.expiresAt > now);
-    if (mine.length >= MAX_SUBSCRIPTIONS_PER_USER) return { ok: false, reason: "limit" };
+    const live = this.subs().filter((s) => s.expiresAt > now);
+    if (live.filter((s) => s.userId === input.userId).length >= MAX_SUBSCRIPTIONS_PER_USER) return { ok: false, reason: "limit" };
+    if (live.length >= MAX_SUBSCRIPTIONS_PER_COMPANY) return { ok: false, reason: "company_limit" };
     const sub: Subscription = {
       id: input.id,
       orgId: input.orgId,

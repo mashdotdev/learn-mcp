@@ -20,7 +20,7 @@ import { LIMITS, PassageError, splitIntoPassages } from "./passages";
 import { findPolicyDocument, replacePolicyDocument } from "./policy-documents";
 import { findCompanyMember, listCompanyMembers } from "./members";
 import { renderPage } from "./pages";
-import { type CreatedOrder, createOrder, type CreateOrderResult, decodeCursor, listOrders, type NewOrderInput } from "./orders";
+import { type CreatedOrder, createOrder, type CreateOrderResult, decodeCursor, listOrders, type NewOrderInput, ruleRefusal } from "./orders";
 import {
   answerQuestion,
   companyHasOrders,
@@ -282,15 +282,16 @@ async function recordOrder(ctx: TenantContext, input: NewOrderInput): Promise<Cr
     return result;
   } catch (err) {
     // A rule in the database refused the write (a check, a unique key or
-    // a foreign key: Postgres codes 23xxx). Name the rule, never the row
-    // values in the error's detail. The whole order was rolled back.
+    // a foreign key: Postgres codes 23xxx). The whole order was rolled back.
+    // Step 16 (risk 9): the model gets the KIND of rule, never its name
+    // (which describes the schema) or the error's detail (which quotes row
+    // values). The name goes to the log, for whoever has to debug it.
     const code = (err as { code?: unknown }).code;
     if (typeof code === "string" && code.startsWith("23")) {
-      const rule = (err as { constraint?: string }).constraint ?? "a data rule";
-      return {
-        ok: false,
-        reason: `The database refused this order (${rule}), so nothing was saved. Check the customer, products, quantities and date with the user and try again.`,
-      };
+      console.error(
+        JSON.stringify({ event: "order_refused_by_rule", ...tenantEnvelope(ctx), code, constraint: (err as { constraint?: string }).constraint ?? null }),
+      );
+      return { ok: false, reason: ruleRefusal(code) };
     }
     throw err;
   }
@@ -2130,6 +2131,23 @@ export { CompanyEvents } from "./company-events";
 // The Workflow class (step 13), found the same way.
 export { GenerateSalesReport } from "./report-workflow";
 
+// Step 16 (risks 4 and 5): Better Auth's organization plugin serves some 30
+// endpoints under /api/auth/organization/ that a signed-in browser could call
+// directly: create a company, change a member's role, remove a member,
+// invite, delete a company. Those would be a second way to do what our tools
+// do, with no scope, no confirmation, no audit row and no limit on how many
+// companies one account makes. So only the endpoints our own pages call
+// (src/pages.ts) are reachable from outside. Our server code still uses the
+// rest through auth.api (sign-up's personal company, invite_member,
+// remove_member), which never goes through this router.
+const BROWSER_ORGANIZATION_PATHS = new Set([
+  "/api/auth/organization/list", // /choose-company
+  "/api/auth/organization/set-active", // /choose-company
+  "/api/auth/organization/get-invitation", // /accept-invitation
+  "/api/auth/organization/accept-invitation", // /accept-invitation
+  "/api/auth/organization/reject-invitation", // /accept-invitation
+]);
+
 // Wrapped in an object with fetch(): exporting the handler directly would make
 // Wrangler treat it as a WorkerEntrypoint class.
 export default {
@@ -2138,6 +2156,9 @@ export default {
     // Better Auth's endpoints, plus the discovery documents MCP clients read:
     // /.well-known/oauth-protected-resource (served by the mcp() plugin) and
     // /.well-known/oauth-authorization-server/api/auth (the issuer's metadata).
+    if (pathname.startsWith("/api/auth/organization/") && !BROWSER_ORGANIZATION_PATHS.has(pathname)) {
+      return Response.json({ code: "NOT_FOUND", message: "Not found." }, { status: 404 });
+    }
     if (pathname.startsWith("/api/auth/") || pathname.startsWith("/.well-known/")) {
       return getAuth().handler(request);
     }

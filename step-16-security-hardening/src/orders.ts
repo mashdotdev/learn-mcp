@@ -203,6 +203,22 @@ async function lockOrderNumbers(db: Db, orgId: string): Promise<void> {
 // The next order number, the n in SO-<n>, per company. Two orders created at
 // the same moment would compute the same number, so take a lock for this
 // company's numbering first. (Taking a lock we already hold is harmless.)
+// Step 16 (risk 9): what the model is told when a database rule refuses an
+// order, by Postgres error code: the kind of problem and what to check. Never
+// the rule's name, which describes the schema, or the error's detail, which
+// quotes row values.
+export function ruleRefusal(code: string): string {
+  const what =
+    code === "23505"
+      ? "it would duplicate something that already exists"
+      : code === "23503"
+        ? "it refers to a customer or product that doesn't exist"
+        : code === "23514" || code === "23502"
+          ? "a value is missing or out of range"
+          : "it broke a data rule";
+  return `The database refused this order because ${what}, so nothing was saved. Check the customer, products, quantities and date with the user and try again.`;
+}
+
 export async function nextOrderNumber(db: Db, orgId: string): Promise<number> {
   await lockOrderNumbers(db, orgId);
   const next = await db.query<{ n: number }>(
