@@ -13,6 +13,16 @@ const devVars = existsSync(".dev.vars") ? parseEnv(readFileSync(".dev.vars", "ut
 const ownerUrl = (name: string) => process.env[name] ?? devVars[name] ?? "";
 const DATABASE_URL = ownerUrl("DATABASE_URL");
 
+// Step 17: a run without the database skips the Neon tests, the isolation
+// suites among them, and would still finish green. Say so loudly, and let CI
+// (REQUIRE_DATABASE=1) refuse to run at all rather than pass without them.
+if (!DATABASE_URL) {
+  if (process.env.REQUIRE_DATABASE === "1") {
+    throw new Error("REQUIRE_DATABASE=1 but DATABASE_URL is not set: the Neon and tenant-isolation tests would be skipped.");
+  }
+  console.warn("\n⚠  DATABASE_URL is not set: every Neon test (cross-tenant isolation included) will be SKIPPED.\n");
+}
+
 // Each tenant database's local connection string: the connector role on
 // that database's dev branch (written by `npm run db:connector -- --dev
 // [--tenant <binding>]`). Wrangler reads them from the environment, so copy

@@ -3,6 +3,7 @@
 // a new user up, consents, and exchanges the code (with PKCE) for a token. No
 // shortcuts, so the tests exercise the same path as a real connection.
 import { env, exports } from "cloudflare:workers";
+import { createAuth, ORG_CLAIM } from "../src/auth";
 
 // Matches BETTER_AUTH_URL in vitest.config.ts. Requests must come from this
 // origin, because Better Auth rejects cross-site POSTs.
@@ -155,6 +156,20 @@ export async function setRole(c: Connection, role: string) {
   )
     .bind(role, c.userId, c.orgId)
     .run();
+}
+
+// Step 17: adds `who` to `company` in D1, as accepting an invitation would,
+// and returns a connection for them in that company: the token they would get
+// by connecting and choosing it, signed with the server's own key. This is
+// how a test gets two users in ONE company, to prove that one person's
+// drafts, imports, reports and subscriptions are not another's.
+export async function joinCompany(who: Connection, company: Connection, role: "admin" | "member" = "member"): Promise<Connection> {
+  await env.AUTH_DB.prepare(`insert into "member" ("id", "organizationId", "userId", "role", "createdAt") values (?, ?, ?, ?, ?)`)
+    .bind(crypto.randomUUID(), company.orgId, who.userId, role, new Date().toISOString())
+    .run();
+  const claims = JSON.parse(atob(who.token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/")));
+  const { token } = await createAuth(env).api.signJWT({ body: { payload: { ...claims, [ORG_CLAIM]: company.orgId } } });
+  return { ...who, token, orgId: company.orgId, dbBinding: company.dbBinding };
 }
 
 // Removes a member from their company directly in D1.
