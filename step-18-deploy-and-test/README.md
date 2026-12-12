@@ -68,7 +68,7 @@ A production deployment of the sales server on a custom domain, staging and prod
 
 ## Prerequisites
 
-- [Step 17](../step-17-testing-and-observability/)
+- [Step 17](../step-18-deploy-and-test/)
 - The tools and accounts listed in the [main README](../README.md#prerequisites)
 
 ## Build it with Claude Code
@@ -244,4 +244,4 @@ Submit through your **fork**, following [SUBMITTING.md](../SUBMITTING.md). ⛔ D
 
 ---
 
-← [Step 17: Testing, Evals and Observability](../step-17-testing-and-observability/) · [Roadmap](../README.md#roadmap) · [Step 19: Generative UI: An Intent-Driven Sales Dashboard](../step-19-generative-ui-dashboard/) →
+← [Step 17: Testing, Evals and Observability](../step-18-deploy-and-test/) · [Roadmap](../README.md#roadmap) · [Step 19: Generative UI: An Intent-Driven Sales Dashboard](../step-19-generative-ui-dashboard/) →
