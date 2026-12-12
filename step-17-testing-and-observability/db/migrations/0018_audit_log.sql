@@ -1,6 +1,6 @@
 -- 0018_audit_log.sql
 --
--- THE AUDIT LOG OF TOOL CALLS (step 17, book lesson 18.12)
+-- THE AUDIT LOG OF TOOL CALLS (step 16, book lesson 18.12)
 --
 -- One row per tool call: who (the user's ID), which tool, when, and how it
 -- ended. Written by src/audit.ts after every call that reaches a tool's

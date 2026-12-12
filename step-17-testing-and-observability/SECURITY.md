@@ -245,7 +245,7 @@ The test (`test/untrusted.test.ts`) plants an instruction dressed as a system me
 - **Writes only.** The only per-user limit covers write tools.
 - **Unlimited reads**, including the ones that call Workers AI:
   - `find_products` and `search_sales_policy` embed the query on every call.
-  - `compare_designs` returns the company's whole product catalogue (`src/compare.ts:82-87`).
+  - `compare_designs` returned the company's whole product catalogue (removed in step 17: the evals showed the model never used it).
 - **Other gaps:** `tasks/*` and `events/*` aren't limited. There is no per-IP limit on `/mcp`, no Cloudflare rate-limiting binding, no quota per company, and no explicit request body limit.
 - **Shared exposure:** one busy or hostile company can use up the shared Neon compute and the account's free Workers AI allowance for everyone.
 

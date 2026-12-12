@@ -82,12 +82,6 @@ const MATRIX: Record<string, Row> = {
   },
   list_orders: { adminOnly: false, valid: { limit: 5 }, invalid: { args: { limit: 51 }, field: "limit" }, smoke: "ok" },
   get_sales_summary: { adminOnly: false, valid: { group_by: "month" }, invalid: { args: { group_by: "planet" }, field: "group_by" }, smoke: "ok" },
-  compare_designs: {
-    adminOnly: false,
-    valid: { comparison: "total_revenue" },
-    invalid: { args: { comparison: "everything" }, field: "comparison" },
-    smoke: "ok",
-  },
   // Orders and the draft (the draft lives in the user's Durable Object).
   open_order_form: { adminOnly: false, valid: {}, invalid: null, smoke: "ok" },
   create_order: {
@@ -112,7 +106,7 @@ const MATRIX: Record<string, Row> = {
     invalid: { args: { csv: "" }, field: "csv" },
     smoke: { deep: "test/imports.test.ts" },
   },
-  get_import_status: { adminOnly: false, valid: {}, invalid: { args: { import_id: "42" }, field: "import_id" }, smoke: "refused" },
+  get_import_status: { adminOnly: false, valid: {}, invalid: { args: { import_id: "42" }, field: "import_id" }, smoke: "ok" },
   // Sales reports (a Workflow, and an MCP task).
   start_sales_report: {
     adminOnly: false,
@@ -126,7 +120,7 @@ const MATRIX: Record<string, Row> = {
     invalid: { args: { months: 99 }, field: "months" },
     smoke: { deep: "test/report-tasks.test.ts" },
   },
-  get_report_status: { adminOnly: false, valid: {}, invalid: { args: { run_id: "latest" }, field: "run_id" }, smoke: "refused" },
+  get_report_status: { adminOnly: false, valid: {}, invalid: { args: { run_id: "latest" }, field: "run_id" }, smoke: "ok" },
   get_report_details: {
     adminOnly: false,
     valid: { run_id: "00000000-0000-4000-8000-000000000000" },

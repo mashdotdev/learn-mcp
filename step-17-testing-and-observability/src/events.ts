@@ -63,7 +63,7 @@ const amount = (what: string) => z.number().min(0).multipleOf(0.01).describe(wha
 // transaction that saved it commits. Not for orders saved by a bulk import
 // (bulk_import_orders): one import can save 500 orders, and an event each
 // would flood a subscriber. Imported orders still count toward
-// sales.threshold_reached.
+// sales.target_reached.
 //
 // ONCE PER ORDER. Submitting the same draft twice saves one order, so it
 // gives one event. The occurrence's eventId is stable for the order, so a
@@ -108,7 +108,7 @@ export function orderCreatedMatches(args: OrderCreatedArguments, data: OrderCrea
 }
 
 // ============================================================================
-// sales.threshold_reached
+// sales.target_reached
 // ============================================================================
 //
 // WHEN: an order (from any path, imports included) takes a calendar month's
@@ -116,7 +116,7 @@ export function orderCreatedMatches(args: OrderCreatedArguments, data: OrderCrea
 // The month is the month of the order's date, so a back-dated order can
 // complete an earlier month.
 //
-// THE THRESHOLD is the monthly_revenue_target in the company's sales playbook
+// THE TARGET is the monthly_revenue_target in the company's sales playbook
 // (step 10, update_company_playbook): one number a company admin sets, which
 // the company-playbook skill already compares sales against. No playbook, no
 // event. (It is not company_settings.sales_threshold, which marks a single
@@ -132,24 +132,24 @@ export function orderCreatedMatches(args: OrderCreatedArguments, data: OrderCrea
 // WHAT A CLIENT DOES WITH IT: tell the team, then dig in with
 // get_sales_summary for the month, or generate_sales_report for a full
 // report.
-export const SALES_THRESHOLD_REACHED = "sales.threshold_reached";
+export const SALES_TARGET_REACHED = "sales.target_reached";
 
-// No arguments: the threshold is the company's, not the subscriber's.
-export const salesThresholdArguments = z.object({}).strict();
-export type SalesThresholdArguments = z.infer<typeof salesThresholdArguments>;
+// No arguments: the target is the company's, not the subscriber's.
+export const salesTargetArguments = z.object({}).strict();
+export type SalesTargetArguments = z.infer<typeof salesTargetArguments>;
 
-export const salesThresholdPayload = z
+export const salesTargetPayload = z
   .object({
     month: z
       .string()
       .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
       .describe("The calendar month that reached its target (YYYY-MM)."),
     total: amount("The month's revenue when it reached the target, counting the order that crossed it."),
-    threshold: amount("The company's monthly revenue target at that moment."),
+    target: amount("The company's monthly revenue target at that moment."),
     currency,
   })
   .strict();
-export type SalesThresholdPayload = z.infer<typeof salesThresholdPayload>;
+export type SalesTargetPayload = z.infer<typeof salesTargetPayload>;
 
 // ============================================================================
 // The catalogue
@@ -166,12 +166,12 @@ export const EVENT_TYPES = {
     arguments: orderCreatedArguments,
     payload: orderCreatedPayload,
   },
-  [SALES_THRESHOLD_REACHED]: {
+  [SALES_TARGET_REACHED]: {
     title: "Monthly sales target reached",
     description:
       "Fires once per calendar month when the user's company's revenue for that month reaches the monthly revenue target in its sales playbook (set with update_company_playbook). Carries the month, the revenue so far, the target and the currency. Never fires for a company with no playbook. To show what drove it, call get_sales_summary with group_by = product, from = the month's first day, to = today: in apps with widgets it opens as a bar chart. To build the month's formal report, ask the user first, then call generate_sales_report with last_month = the month and months = 1; it starts a report task, and only once the month is over.",
-    arguments: salesThresholdArguments,
-    payload: salesThresholdPayload,
+    arguments: salesTargetArguments,
+    payload: salesTargetPayload,
   },
 } as const;
 
@@ -185,7 +185,7 @@ export function isEventName(name: string): name is EventName {
 // The payload type of each event, by name.
 export interface EventPayloads {
   [ORDER_CREATED]: OrderCreatedPayload;
-  [SALES_THRESHOLD_REACHED]: SalesThresholdPayload;
+  [SALES_TARGET_REACHED]: SalesTargetPayload;
 }
 
 // --- What events/list returns -------------------------------------------------
@@ -251,7 +251,7 @@ export function checkPayload<N extends EventName>(name: N, data: EventPayloads[N
 export function checkArguments(
   name: EventName,
   args: unknown,
-): { ok: true; args: OrderCreatedArguments | SalesThresholdArguments } | { ok: false; problem: string } {
+): { ok: true; args: OrderCreatedArguments | SalesTargetArguments } | { ok: false; problem: string } {
   const parsed = EVENT_TYPES[name].arguments.safeParse(args ?? {});
   return parsed.success ? { ok: true, args: parsed.data } : { ok: false, problem: z.prettifyError(parsed.error) };
 }

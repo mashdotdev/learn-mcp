@@ -1,3 +1,7 @@
 # The repo's .gitignore ignores every .env.* file. Keep that, but commit the
 # example for the Workers AI token file (the real .env.workers-ai stays ignored).
 !.env.workers-ai.example
+!.env.evals.example
+# Eval transcripts hold company data: keep them local. evals/RESULTS.md is the
+# summary to commit.
+evals/runs/

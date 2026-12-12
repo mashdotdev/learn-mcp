@@ -85,6 +85,16 @@ describe.skipIf(!env.DATABASE_URL)("the sales report tools", () => {
     ]);
   });
 
+  it("answers 'no report yet' as a result, and an unknown run ID as an error", async () => {
+    const user = await newUser("Nell None");
+    const none = await status(user);
+    expect(none.isError).toBeFalsy();
+    expect(none.structuredContent).toMatchObject({ run_id: null, period: null, status: "none", summary: null });
+    expect(none.content[0]).toMatchObject({ text: expect.stringContaining("hasn't started a sales report yet") });
+    const unknown = await status(user, { run_id: crypto.randomUUID() });
+    expect(unknown.isError).toBe(true);
+  });
+
   it("refuses a month that isn't over, or isn't a month", async () => {
     const user = await newUser("Fay Future");
     for (const last_month of ["2099-01", "2026-13", "June"]) {
@@ -136,7 +146,7 @@ describe.skipIf(!env.DATABASE_URL)("the sales report tools", () => {
 
   it("shows the current step, then a short summary", async () => {
     const user = await newUser("Pia Progress");
-    expect((await status(user)).isError).toBe(true);
+    expect((await status(user)).structuredContent).toMatchObject({ status: "none" });
     const id = (await start(user)).structuredContent!.run_id;
     const now = async () => (await status(user)).structuredContent!;
     expect(await now()).toMatchObject({ run_id: id, status: "queued", current_step: "waiting to start", summary: null, started_by_you: true });
@@ -195,7 +205,7 @@ describe.skipIf(!env.DATABASE_URL)("the sales report tools", () => {
     cloudflareSays("waiting");
     expect((await status(user, { run_id: id })).structuredContent).toMatchObject({ run_id: id, started_by_you: false });
     // "My latest" is never a colleague's.
-    expect((await status(user)).isError).toBe(true);
+    expect((await status(user)).structuredContent).toMatchObject({ status: "none", run_id: null });
     await setRole(user, "member");
     const hidden = await status(user, { run_id: id });
     expect(hidden.isError).toBe(true);

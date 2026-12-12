@@ -65,9 +65,17 @@ export interface SettingsChange {
   sales_threshold?: number;
 }
 
+// The values a first save uses for anything not given. The currency has no
+// default: amounts would be wrong in every reply. The fiscal year starts in
+// January, as for most companies, and a threshold of 0 means "no large-sale
+// line" (describeSettings and the monthly review skip the check). Step 17's
+// evals: a manager who said only "switch to euros" was asked for two values
+// they hadn't thought about.
+export const FIRST_SAVE_DEFAULTS = { fiscal_year_start_month: 1, sales_threshold: 0 } as const;
+
 // Changes some or all of the company's settings, in one transaction, then
-// clears the cache. The first time, all three must be given: there is no
-// default to fill the gaps with.
+// clears the cache. The first time, the currency must be given; the other two
+// fall back to FIRST_SAVE_DEFAULTS.
 export async function updateSettings(
   ctx: TenantContext,
   change: SettingsChange,
@@ -80,14 +88,17 @@ export async function updateSettings(
       [ctx.orgId],
     );
     if (rows.length === 0) {
-      const missing = (["currency", "fiscal_year_start_month", "sales_threshold"] as const).filter(
-        (field) => change[field] === undefined,
-      );
-      if (missing.length > 0) return { ok: false as const, missing };
+      if (change.currency === undefined) return { ok: false as const, missing: ["currency"] };
       await db.query(
         `INSERT INTO company_settings (org_id, currency, fiscal_year_start_month, sales_threshold, updated_by)
          VALUES ($1, $2, $3, $4, $5)`,
-        [ctx.orgId, change.currency, change.fiscal_year_start_month, change.sales_threshold, ctx.userId],
+        [
+          ctx.orgId,
+          change.currency,
+          change.fiscal_year_start_month ?? FIRST_SAVE_DEFAULTS.fiscal_year_start_month,
+          change.sales_threshold ?? FIRST_SAVE_DEFAULTS.sales_threshold,
+          ctx.userId,
+        ],
       );
     } else {
       // NULL means "leave as it is": coalesce keeps the current value.

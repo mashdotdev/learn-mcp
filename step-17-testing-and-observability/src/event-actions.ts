@@ -5,7 +5,7 @@
 //
 //   order.created           -> list_orders for that customer and day
 //                              (the orders table widget)
-//   sales.threshold_reached -> get_sales_summary for the month, by product
+//   sales.target_reached -> get_sales_summary for the month, by product
 //                              (the sales chart widget), and, once the month
 //                              is over, generate_sales_report for it
 //                              (a report task, followed by the status card)
@@ -28,8 +28,8 @@
 import {
   ORDER_CREATED,
   type OrderCreatedPayload,
-  SALES_THRESHOLD_REACHED,
-  type SalesThresholdPayload,
+  SALES_TARGET_REACHED,
+  type SalesTargetPayload,
   type EventName,
   type EventPayloads,
 } from "./events";
@@ -78,7 +78,7 @@ function orderCreated(data: OrderCreatedPayload): FollowUp[] {
   ];
 }
 
-function thresholdReached(data: SalesThresholdPayload, today: string): FollowUp[] {
+function targetReached(data: SalesTargetPayload, today: string): FollowUp[] {
   const { first, last, next } = monthBounds(data.month);
   const monthIsOver = today >= next;
   return [
@@ -107,7 +107,7 @@ function thresholdReached(data: SalesThresholdPayload, today: string): FollowUp[
 // tests can pick the day.
 export function followUpsFor<N extends EventName>(name: N, data: EventPayloads[N], today: string): FollowUp[] {
   if (name === ORDER_CREATED) return orderCreated(data as OrderCreatedPayload);
-  if (name === SALES_THRESHOLD_REACHED) return thresholdReached(data as SalesThresholdPayload, today);
+  if (name === SALES_TARGET_REACHED) return targetReached(data as SalesTargetPayload, today);
   return [];
 }
 

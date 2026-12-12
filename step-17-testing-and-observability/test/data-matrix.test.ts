@@ -19,7 +19,6 @@
 // Runs against your step-17-dev branch; skipped without a DATABASE_URL.
 import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { COMPARISONS } from "../src/compare";
 import { forTenant } from "../src/db";
 import { copyDemoData } from "../src/demo-data";
 import { QUESTIONS, SUMMARY_GROUPS } from "../src/questions";
@@ -239,14 +238,6 @@ describe.skipIf(!env.DATABASE_URL)("data matrix", () => {
         const reply = await callTool(a.token, "answer_business_question", { question, limit: 25 });
         expect(reply.result?.isError, question).toBeFalsy();
         expect(leaks(reply), question).toEqual([]);
-      }
-    });
-
-    it("compare_designs shows nothing of B's in any comparison", async () => {
-      for (const comparison of COMPARISONS) {
-        const reply = await callTool(a.token, "compare_designs", { comparison });
-        expect(reply.result?.isError, comparison).toBeFalsy();
-        expect(leaks(reply), comparison).toEqual([]);
       }
     });
 

@@ -15,7 +15,7 @@
 // each delivery, and a subscription's ID is derived from the owner, so one
 // member can never refresh, read or cancel another's.
 //
-// "Last threshold sent" is NOT kept here: it lives in Neon, as the outbox
+// "Last target reached" is NOT kept here: it lives in Neon, as the outbox
 // row's dedupe_key, written in the same transaction as the order that
 // crossed the target (src/outbox.ts).
 //

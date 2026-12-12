@@ -82,25 +82,39 @@ describe.skipIf(!env.DATABASE_URL)("company settings", () => {
     expect((await callTool(c.token, "get_company_settings", {})).result?.structuredContent?.settings).toBeNull();
   });
 
-  it("needs all three settings the first time, then accepts a partial change", async () => {
+  it("needs only the currency the first time, filling the rest with defaults it shows first", async () => {
     const c = await newCompany("Partial Settings");
-    const partial = await callTool(c.token, "update_company_settings", { currency: "usd" });
-    expect(partial.result?.isError).toBe(true);
-    expect(textOf(partial)).toContain("fiscal_year_start_month, sales_threshold");
+    // No currency on a first save: refused before any confirmation.
+    const noCurrency = await callTool(c.token, "update_company_settings", { sales_threshold: 10 }, undefined, { confirm: false });
+    expect(noCurrency.result?.isError).toBe(true);
+    expect(textOf(noCurrency)).toContain("must set the currency");
+    expect(noCurrency.result?.structuredContent?.confirmation_required).toBeUndefined();
 
-    const full = await callTool(c.token, "update_company_settings", {
-      currency: "usd",
-      fiscal_year_start_month: 7,
-      sales_threshold: 1000,
-    });
-    expect(full.result?.structuredContent?.settings).toMatchObject({
-      currency: "USD",
-      fiscal_year_start_month: 7,
-      sales_threshold: 1000,
-    });
+    // Currency alone: the confirmation names the defaults it will store.
+    const asked = await callTool(c.token, "update_company_settings", { currency: "eur" }, undefined, { confirm: false });
+    expect(textOf(asked)).toMatch(/fiscal year start month \(not set\) -> 1 \(default\)/);
+    expect(textOf(asked)).toMatch(/large-sale threshold \(not set\) -> 0 \(default: none\)/);
+    const first = await callTool(c.token, "update_company_settings", { currency: "eur" });
+    expect(first.result?.structuredContent?.settings).toMatchObject({ currency: "EUR", fiscal_year_start_month: 1, sales_threshold: 0 });
+    expect(textOf(first)).toContain("no large-sale threshold");
 
-    const change = await callTool(c.token, "update_company_settings", { sales_threshold: 2500.5 });
-    expect(change.result?.structuredContent?.settings).toMatchObject({ currency: "USD", sales_threshold: 2500.5 });
+    const change = await callTool(c.token, "update_company_settings", { fiscal_year_start_month: 7, sales_threshold: 2500.5 });
+    expect(change.result?.structuredContent?.settings).toMatchObject({ currency: "EUR", fiscal_year_start_month: 7, sales_threshold: 2500.5 });
+  });
+
+  it("reports the monthly revenue target from the playbook, or says it isn't set", async () => {
+    const c = await newCompany("Target Settings");
+    const none = await callTool(c.token, "get_company_settings", {});
+    expect(none.result?.structuredContent?.monthly_revenue_target).toBeNull();
+    expect(textOf(none)).toContain("No monthly revenue target is set");
+    await callTool(c.token, "update_company_playbook", {
+      monthly_revenue_target: 30000,
+      product_terms: ["Saffron: minimum order 2 grams"],
+      sign_off_steps: ["Discounts over 10%: approved by the sales manager"],
+    });
+    const set = await callTool(c.token, "get_company_settings", {});
+    expect(set.result?.structuredContent?.monthly_revenue_target).toBe(30000);
+    expect(textOf(set)).toContain("Monthly revenue target: 30000.00");
   });
 
   it("caches settings in KV under the company's key and clears that key on update", async () => {
@@ -183,6 +197,21 @@ describe("invite_member and the accept page", () => {
     const self = await callTool(admin.token, "invite_member", { email: admin.email });
     expect(self.result?.isError).toBe(true);
     expect(textOf(self)).toContain("already a member");
+  });
+
+  it("asks the user to confirm before inviting, and refuses an existing member without asking", async () => {
+    const admin = await connectNewUser("Careful Admin");
+    const email = `asked.${crypto.randomUUID().slice(0, 8)}@example.com`;
+    const asked = await callTool(admin.token, "invite_member", { email, role: "admin" }, undefined, { confirm: false });
+    expect(asked.result?.isError).toBe(true);
+    expect(asked.result?.structuredContent).toMatchObject({ confirmation_required: true, confirm_word: "INVITE" });
+    expect(asked.result?.structuredContent?.summary).toContain(`Invite ${email} to this company as admin`);
+    const { results } = await env.AUTH_DB.prepare(`select "email" from "invitation" where "organizationId" = ?`).bind(admin.orgId).all();
+    expect(results).toEqual([]);
+
+    const member = await callTool(admin.token, "invite_member", { email: admin.email }, undefined, { confirm: false });
+    expect(textOf(member)).toContain("already a member");
+    expect(member.result?.structuredContent?.confirmation_required).toBeUndefined();
   });
 
   it("lets only the invited address accept, and only once it is verified", async () => {

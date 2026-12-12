@@ -126,7 +126,6 @@ describe("tool metadata", () => {
       "approve_report",
       "bulk_import_orders",
       "clear_draft",
-      "compare_designs",
       "create_order",
       "describe_schema",
       "find_products",

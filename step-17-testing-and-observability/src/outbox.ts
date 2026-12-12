@@ -4,7 +4,7 @@
 // set for row-level security, and every query names it too.
 //
 // The flow of one event:
-//   1. WRITE   recordOrderEvents / recordThresholdReached, inside the same
+//   1. WRITE   recordOrderEvents / recordTargetReached, inside the same
 //              transaction as the change (createOrder, an import's rows).
 //   2. KICK    after that transaction commits, kickPublish puts a "publish"
 //              message on the events queue. If the kick is lost, the
@@ -23,7 +23,7 @@ import {
   type EventPayloads,
   ORDER_CREATED,
   type OrderCreatedPayload,
-  SALES_THRESHOLD_REACHED,
+  SALES_TARGET_REACHED,
 } from "./events";
 import type { TenantEnvelope } from "./tenant";
 
@@ -61,7 +61,7 @@ async function currencyOf(db: Db, orgId: string): Promise<string | null> {
   return rows[0]?.currency ?? null;
 }
 
-// A new order's events: order.created, and sales.threshold_reached if this
+// A new order's events: order.created, and sales.target_reached if this
 // order took its month to the target. Call it inside the transaction that
 // saved the order, after its lines: the month's total must include them.
 export async function recordOrderEvents(
@@ -78,11 +78,11 @@ export async function recordOrderEvents(
     customer: order.customer.slice(0, 200),
   };
   const seqs = [await insertEvent(db, envelope, ORDER_CREATED, data, `order:${order.order_no}`)];
-  seqs.push(await recordThresholdReached(db, envelope, order.order_date.slice(0, 7)));
+  seqs.push(await recordTargetReached(db, envelope, order.order_date.slice(0, 7)));
   return seqs.filter((s): s is number => s !== null);
 }
 
-// sales.threshold_reached for one month (YYYY-MM), if the month's revenue is
+// sales.target_reached for one month (YYYY-MM), if the month's revenue is
 // at or above the company's monthly revenue target and it hasn't fired for
 // that month yet. The once-per-month record is the outbox row itself (its
 // dedupe_key), written in the same transaction as the order that crossed:
@@ -91,9 +91,9 @@ export async function recordOrderEvents(
 //
 // Two orders crossing at once both see the total over the target; the second
 // insert waits for the first transaction, then does nothing.
-export async function recordThresholdReached(db: Db, envelope: TenantEnvelope, month: string): Promise<number | null> {
-  const { rows } = await db.query<{ threshold: number; currency: string | null; total: number }>(
-    `SELECT p.monthly_revenue_target::float8 AS threshold, s.currency,
+export async function recordTargetReached(db: Db, envelope: TenantEnvelope, month: string): Promise<number | null> {
+  const { rows } = await db.query<{ target: number; currency: string | null; total: number }>(
+    `SELECT p.monthly_revenue_target::float8 AS target, s.currency,
             (SELECT round(coalesce(sum(i.quantity * i.unit_price), 0), 2)::float8
                FROM orders o
                JOIN order_items i ON i.org_id = o.org_id AND i.order_id = o.order_id
@@ -107,13 +107,13 @@ export async function recordThresholdReached(db: Db, envelope: TenantEnvelope, m
   );
   const r = rows[0];
   // No playbook, no target, no event.
-  if (!r || r.total < r.threshold) return null;
+  if (!r || r.total < r.target) return null;
   return insertEvent(
     db,
     envelope,
-    SALES_THRESHOLD_REACHED,
-    { month, total: r.total, threshold: r.threshold, currency: r.currency },
-    `threshold:${month}`,
+    SALES_TARGET_REACHED,
+    { month, total: r.total, target: r.target, currency: r.currency },
+    `target:${month}`,
   );
 }
 

@@ -2,7 +2,7 @@
 // the way a client calls it:
 //   - create_order writes order.created in the order's own transaction, and
 //     a refused order writes nothing;
-//   - sales.threshold_reached fires once, when a month crosses the target;
+//   - sales.target_reached fires once, when a month crosses the target;
 //   - events/poll reads only the caller's company, and a cursor from another
 //     company is useless;
 //   - webhook subscriptions are checked (mode, URL, private addresses),
@@ -153,7 +153,7 @@ describe.skipIf(!env.DATABASE_URL)("events", () => {
     expect(discover.result?.capabilities.events).toEqual({});
 
     const list = await callMethod<{ events: { name: string; delivery: string[] }[] }>(alice.token, "events/list");
-    expect(list.result?.events.map((e) => e.name).sort()).toEqual(["order.created", "sales.threshold_reached"]);
+    expect(list.result?.events.map((e) => e.name).sort()).toEqual(["order.created", "sales.target_reached"]);
     for (const e of list.result?.events ?? []) expect(e.delivery).toEqual(["poll", "webhook"]);
   });
 
@@ -185,7 +185,7 @@ describe.skipIf(!env.DATABASE_URL)("events", () => {
     expect(await outboxOf(alice.orgId)).toHaveLength(after.length);
   });
 
-  it("fires sales.threshold_reached once, when the month crosses the target", async () => {
+  it("fires sales.target_reached once, when the month crosses the target", async () => {
     // Lower the target under what the month has already sold: the next order
     // crosses it.
     await callTool(alice.token, "update_company_playbook", { ...PLAYBOOK, monthly_revenue_target: 0.01 });
@@ -193,9 +193,9 @@ describe.skipIf(!env.DATABASE_URL)("events", () => {
     const month = (first.result?.structuredContent as { order_date: string }).order_date.slice(0, 7);
     await orderFor(alice);
 
-    const thresholds = (await outboxOf(alice.orgId)).filter((r) => r.name === "sales.threshold_reached");
+    const thresholds = (await outboxOf(alice.orgId)).filter((r) => r.name === "sales.target_reached");
     expect(thresholds).toHaveLength(1);
-    expect(thresholds[0]!.data).toMatchObject({ month, threshold: 0.01 });
+    expect(thresholds[0]!.data).toMatchObject({ month, target: 0.01 });
     expect(thresholds[0]!.data.total as number).toBeGreaterThan(0);
   });
 
@@ -377,7 +377,7 @@ describe.skipIf(!env.DATABASE_URL)("events", () => {
     restore = useNetworkForTests(fakeNetwork(posted));
     const carol = await newCompany("Carol Leaves", false);
     const sub = await callMethod<{ id: string }>(carol.token, "events/subscribe", {
-      name: "sales.threshold_reached",
+      name: "sales.target_reached",
       delivery: { mode: "webhook", url: `${HOOK}/carol`, secret: SECRET },
     });
     expect(sub.error).toBeUndefined();

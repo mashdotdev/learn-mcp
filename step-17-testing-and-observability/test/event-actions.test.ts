@@ -44,8 +44,8 @@ describe("follow-ups for an event", () => {
   });
 
   it("charts the month so far, and offers the report only for when the month is over", () => {
-    const data = { month: "2026-12", total: 1200, threshold: 1000, currency: "PKR" };
-    const [chart, report] = followUpsFor("sales.threshold_reached", data, "2026-12-11");
+    const data = { month: "2026-12", total: 1200, target: 1000, currency: "PKR" };
+    const [chart, report] = followUpsFor("sales.target_reached", data, "2026-12-11");
     expect(chart).toMatchObject({
       tool: "get_sales_summary",
       arguments: { group_by: "product", from: "2026-12-01", to: "2026-12-11" },
@@ -61,7 +61,7 @@ describe("follow-ups for an event", () => {
     });
 
     // In January, December is over: the whole month, and the report can start now.
-    const [chartLater, reportLater] = followUpsFor("sales.threshold_reached", data, "2027-01-03");
+    const [chartLater, reportLater] = followUpsFor("sales.target_reached", data, "2027-01-03");
     expect(chartLater!.arguments.to).toBe("2026-12-31");
     expect(reportLater!.available_from).toBeUndefined();
   });
@@ -120,10 +120,10 @@ describe.skipIf(!env.DATABASE_URL)("follow-ups through /mcp", () => {
     expect(orders.map((o) => o.order_no)).toContain(orderNo);
   });
 
-  it("sales.threshold_reached: the chart works, and the report starts as a task once asked", async () => {
+  it("sales.target_reached: the chart works, and the report starts as a task once asked", async () => {
     // A finished month in the demo data, as if the target fell in it.
-    const data = { month: "2026-06", total: 3000, threshold: 2000, currency: null };
-    const [chart, report] = followUpsFor("sales.threshold_reached", data, "2026-12-11");
+    const data = { month: "2026-06", total: 3000, target: 2000, currency: null };
+    const [chart, report] = followUpsFor("sales.target_reached", data, "2026-12-11");
 
     const summary = await callTool(alice.token, chart!.tool, chart!.arguments);
     expect(summary.result?.isError).toBeFalsy();

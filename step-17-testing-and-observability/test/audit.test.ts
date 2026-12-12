@@ -69,16 +69,17 @@ describe.skipIf(!env.DATABASE_URL)("the audit log", () => {
     const user = await newUser("Penny Private");
     const invited = `private-${crypto.randomUUID()}@example.com`;
     // Asks to confirm, then (callTool plays the user) confirms.
-    await callTool(user.token, "update_company_settings", { sales_threshold: 1 });
+    // (A first save needs the currency, step 17, or it is refused before asking.)
+    await callTool(user.token, "update_company_settings", { currency: "USD", sales_threshold: 1 });
     // Takes an email: personal data that must not reach the log.
     await callTool(user.token, "invite_member", { email: invited });
-    const rows = await rowsFor(user.orgId, 3);
+    const rows = await rowsFor(user.orgId, 4);
     const seen = rows.map((r) => `${r.tool} ${r.outcome}`);
-    // The ask, the confirmed call (whatever it decided), and the invite.
-    expect(seen).toHaveLength(3);
+    // Each tool asks, then runs once confirmed (step 17: invite_member asks too).
+    expect(seen).toHaveLength(4);
     expect(seen).toContain("update_company_settings input_required");
     expect(seen.filter((s) => s.startsWith("update_company_settings "))).toHaveLength(2);
-    expect(seen).toContain("invite_member ok");
+    expect(seen.filter((s) => s.startsWith("invite_member ")).sort()).toEqual(["invite_member input_required", "invite_member ok"]);
     const stored = JSON.stringify(rows);
     for (const forbidden of [invited, user.email, "Penny Private", user.token, env.BETTER_AUTH_SECRET, env.REQUEST_STATE_KEY]) {
       expect(stored).not.toContain(forbidden);

@@ -19,10 +19,12 @@
     "embed": "node --env-file-if-exists=.env.workers-ai --env-file-if-exists=.dev.vars scripts/embed.ts",
     "eval:retrieval": "node --env-file-if-exists=.env.workers-ai --env-file-if-exists=.dev.vars scripts/eval-retrieval.ts",
     "eval:products": "node --env-file-if-exists=.env.workers-ai --env-file-if-exists=.dev.vars scripts/eval-products.ts",
+    "evals": "node --env-file-if-exists=.env.evals scripts/eval-tools.ts",
     "db:connector": "node --env-file-if-exists=.dev.vars scripts/connector-password.ts",
     "auth:verify-email": "node scripts/verify-email.ts",
     "skills:check": "node scripts/check-skills.ts",
-    "tenant:set-tier": "node --env-file-if-exists=.dev.vars scripts/set-tier.ts"
+    "tenant:set-tier": "node --env-file-if-exists=.dev.vars scripts/set-tier.ts",
+    "check:architecture": "bash scripts/check-architecture.sh"
   },
   "dependencies": {
     "@better-auth/cimd": "1.7.29",
@@ -35,6 +37,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "1.20.0",
     "@cloudflare/vitest-plugin": "1.10.3",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/ext-tasks": "0.2.3",

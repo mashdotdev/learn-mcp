@@ -173,7 +173,7 @@ describe.skipIf(!env.DATABASE_URL)("role check", () => {
     );
     expect(readable.map((r) => r.name)).toEqual([
       ...BUSINESS_TABLES.map((t) => `public.${t}`).sort(),
-      // No org_id: the same sample for everyone, read by compare_designs.
+      // No org_id: the same sample for everyone (step 5's flat spreadsheet).
       "staging.flat_sales",
     ]);
   });

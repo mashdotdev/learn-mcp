@@ -20,7 +20,7 @@ import { type Db, forTenant } from "./db";
 import { getMembership } from "./members";
 import { ORDER_LIMITS } from "./order-limits";
 import { nextOrderNumber } from "./orders";
-import { kickPublish, recordThresholdReached } from "./outbox";
+import { kickPublish, recordTargetReached } from "./outbox";
 import { tenantForJob } from "./tenant";
 
 const IMPORT_QUEUE = "learn-mcp-step-17-order-imports";
@@ -139,7 +139,7 @@ async function saveRows(message: Message): Promise<Outcome> {
       rows.flatMap((r) => (saved.has(r.row) && "values" in r ? [r.values.order_date.slice(0, 7)] : [])),
     );
     for (const month of [...months].sort()) {
-      const seq = await recordThresholdReached(db, tenant, month);
+      const seq = await recordTargetReached(db, tenant, month);
       if (seq !== null) events.push(seq);
     }
     return "saved";

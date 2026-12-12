@@ -28,7 +28,7 @@ describe("events/* error answers", () => {
   it("refuses arguments an event type doesn't take, as invalid params", async () => {
     const { token } = await connectNewUser("Events Bad Args");
     const reply = await callMethod(token, "events/unsubscribe", {
-      name: "sales.threshold_reached",
+      name: "sales.target_reached",
       arguments: { min_total: 5 },
       delivery: { mode: "webhook", url: "https://hooks.stockroom-test.example/x" },
     });

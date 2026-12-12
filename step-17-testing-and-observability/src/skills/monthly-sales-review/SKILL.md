@@ -27,7 +27,7 @@ Every number in the review must come from a tool result in this conversation. Ne
 Call `get_company_settings` first.
 
 - Report every amount in the company's `currency`.
-- Use `sales_threshold` as the line for a "large order".
+- Use `sales_threshold` as the line for a "large order". A threshold of 0 means the company has set none: skip the large-order check.
 - If the settings haven't been set, say so once, write amounts without a currency code, and skip the large-order check. Don't assume USD or any threshold.
 
 ## 3. Show the trend (sales chart)

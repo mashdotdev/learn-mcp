@@ -238,12 +238,6 @@ describe.skipIf(!env.DATABASE_URL)("sales tools", () => {
       const tables = schema.result?.structuredContent?.tables as { rowsInYourCompany: number }[];
       expect(tables.every((t) => t.rowsInYourCompany === 0)).toBe(true);
     });
-
-    it("gives compare_designs an empty normalized side for Bob", async () => {
-      const reply = await callTool(bob.token, "compare_designs", { comparison: "customer_details" });
-      expect(reply.result?.structuredContent?.normalized).toEqual([]);
-      expect(reply.result?.content[0]?.text).toContain("no sales data yet");
-    });
   });
 
   describe("describe_schema", () => {
@@ -271,36 +265,6 @@ describe.skipIf(!env.DATABASE_URL)("sales tools", () => {
       const reply = await callTool(alice.token, "describe_schema", { table: "order_items" });
       const tables = reply.result?.structuredContent?.tables as { table: string }[];
       expect(tables.map((t) => t.table)).toEqual(["order_items"]);
-    });
-  });
-
-  describe("compare_designs", () => {
-    it("finds Hilltop Market's two cities and Blue Bay Deli's two emails", async () => {
-      const reply = await callTool(alice.token, "compare_designs", { comparison: "customer_details" });
-      const differences = reply.result?.structuredContent?.differences as string[];
-      expect(differences.join("\n")).toContain("Hilltop Market");
-      expect(differences.join("\n")).toContain("Austin, Round Rock");
-      expect(differences.join("\n")).toContain("Blue Bay Deli");
-      expect(reply.result?.content[0]?.text).toContain("Update anomaly");
-    });
-
-    it("shows the spreadsheet's total falling short of the normalized total", async () => {
-      const reply = await callTool(alice.token, "compare_designs", { comparison: "total_revenue" });
-      const flat = (reply.result?.structuredContent?.flat as Row[])[0]!;
-      const normalized = (reply.result?.structuredContent?.normalized as Row[])[0]!;
-      expect(normalized.revenue).toBeCloseTo(25172.4, 2);
-      expect(flat.revenue as number).toBeLessThan(normalized.revenue as number);
-      expect(flat.rows_left_out).toBe(5);
-    });
-
-    it("reports the stray category and the product sold only once", async () => {
-      const byCategory = await callTool(alice.token, "compare_designs", { comparison: "revenue_by_category" });
-      expect((byCategory.result?.structuredContent?.anomalies as string[]).join("\n")).toContain("'Breakfast'");
-
-      const catalog = await callTool(alice.token, "compare_designs", { comparison: "product_catalog" });
-      expect((catalog.result?.structuredContent?.anomalies as string[]).join("\n")).toContain(
-        "Delete anomaly: Saffron 1g",
-      );
     });
   });
 
@@ -358,6 +322,16 @@ describe.skipIf(!env.DATABASE_URL)("sales tools", () => {
         items: [{ product: "Saffron 1g", quantity: 1 }],
       });
       expect((second.result?.structuredContent as Created).order_no).toBe("SO-10169");
+
+      // Step 17: a user east of UTC may already be on tomorrow's UTC date.
+      const tomorrowUtc = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+      const local = await callTool(alice.token, "create_order", {
+        customer_email: "orders@bluebaydeli.com",
+        order_date: tomorrowUtc,
+        items: [{ product: "Saffron 1g", quantity: 1 }],
+      });
+      expect(local.result?.isError, local.result?.content[0]?.text).toBeFalsy();
+      expect((local.result?.structuredContent as Created).order_date).toBe(tomorrowUtc);
     });
 
     it("refuses an unknown customer or product with a recoverable error, saving nothing", async () => {
@@ -393,6 +367,8 @@ describe.skipIf(!env.DATABASE_URL)("sales tools", () => {
         [{ ...good, items: [{ product: "Saffron 1g", quantity: 1 }, { product: "saffron 1g", quantity: 2 }] }, "only once"],
         [{ ...good, order_date: "2026-02-30" }, "order_date"],
         [{ ...good, order_date: "2999-01-01" }, "in the future"],
+        // Two days past the UTC date is in the future in every time zone.
+        [{ ...good, order_date: new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10) }, "in the future"],
         [{ ...good, items: [{ product: "Saffron 1g", quantity: 1, unit_price: 0.01 }] }, ""],
       ];
       const before = await ordersIn(alice.orgId);

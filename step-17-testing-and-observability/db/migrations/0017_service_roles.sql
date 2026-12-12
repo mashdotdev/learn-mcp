@@ -1,6 +1,6 @@
 -- 0017_service_roles.sql
 --
--- A SERVICE IDENTITY FOR WORK WITH NO PERSON BEHIND IT (step 17, book lesson
+-- A SERVICE IDENTITY FOR WORK WITH NO PERSON BEHIND IT (step 16, book lesson
 -- 20.14)
 --
 -- The outbox sweeper (src/event-consumer.ts) runs every 5 minutes from cron.

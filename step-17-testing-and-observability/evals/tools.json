@@ -1,0 +1,255 @@
+{
+  "about": "Tool-choice evals (step 17). Each case is something a Stockroom sales manager (a company admin) or a member of the sales staff would type. expect.tools: the tools that are right for the model's first move (any one of them; [] means the right move is to call no tool). expect.args: arguments the call must carry (strings match if the model's value contains them, ignoring case; numbers and enums match exactly; other arguments are free). expect.widget: the widget the chosen tool opens in apps that show widgets (checked by hand in the manual pass). expect.confirm_first_ok: the tool's description says to confirm with the user first, so asking instead of calling also passes. connector: also run in the short live run through the MCP connector (read-only tools only). group: the tools a case could be confused with, for the tool-set review. today: the date the model is told, so relative dates are stable from run to run.",
+  "today": "2026-12-11",
+  "cases": [
+    {
+      "id": "m01-quarter-chart",
+      "persona": "manager",
+      "group": "totals-vs-orders-vs-questions",
+      "prompt": "How did we do over the last three months? Chart it by month.",
+      "expect": { "tools": ["get_sales_summary"], "args": { "group_by": "month" }, "widget": "ui://stockroom/sales-chart.html" },
+      "connector": true
+    },
+    {
+      "id": "m02-top-customers",
+      "persona": "manager",
+      "group": "totals-vs-orders-vs-questions",
+      "prompt": "Who were our top 5 customers this year?",
+      "expect": { "tools": ["get_sales_summary"], "args": { "group_by": "customer", "limit": 5 }, "widget": "ui://stockroom/sales-chart.html" },
+      "connector": true
+    },
+    {
+      "id": "m03-category-revenue",
+      "persona": "manager",
+      "group": "totals-vs-orders-vs-questions",
+      "prompt": "Which product categories bring in the most money?",
+      "expect": { "tools": ["answer_business_question"], "args": { "question": "revenue_by_category" }, "widget": null },
+      "connector": true
+    },
+    {
+      "id": "m04-orders-in-march",
+      "persona": "manager",
+      "group": "totals-vs-orders-vs-questions",
+      "prompt": "Pull up every order Blue Bay Deli placed in March.",
+      "expect": { "tools": ["list_orders"], "args": { "customer": "blue bay", "from": "2026-03-01", "to": "2026-03-31" }, "widget": "ui://stockroom/orders-table.html" },
+      "connector": true
+    },
+    {
+      "id": "m05-whats-new",
+      "persona": "manager",
+      "group": "whats-new",
+      "prompt": "Morning! What's new since yesterday?",
+      "expect": { "tools": ["list_recent_events"], "args": {}, "widget": null },
+      "connector": true
+    },
+    {
+      "id": "m06-hit-target",
+      "persona": "manager",
+      "group": "whats-new",
+      "prompt": "Did we hit our monthly sales target yet?",
+      "expect": { "tools": ["list_recent_events", "get_company_settings"], "args": {}, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "m07-import-done",
+      "persona": "manager",
+      "group": "whats-new",
+      "prompt": "I loaded a CSV of old orders earlier. Did it all go through?",
+      "expect": { "tools": ["get_import_status"], "args": {}, "widget": null },
+      "connector": true
+    },
+    {
+      "id": "m08-report-done",
+      "persona": "manager",
+      "group": "reports",
+      "prompt": "Is the annual sales report finished yet?",
+      "expect": { "tools": ["get_report_status"], "args": {}, "widget": "ui://stockroom/task-status.html" },
+      "connector": false
+    },
+    {
+      "id": "m09-annual-report",
+      "persona": "manager",
+      "group": "reports",
+      "prompt": "Prepare our annual sales report for the board meeting.",
+      "expect": { "tools": ["generate_sales_report"], "args": {}, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "m10-approve-report",
+      "persona": "manager",
+      "group": "reports",
+      "prompt": "I've read report 3f2c9a1e-5b7d-4c2a-9e1f-8d6b4a2c7e90 and it's fine. Publish it to the team.",
+      "expect": { "tools": ["approve_report", "get_report_status"], "args": {}, "widget": null, "confirm_first_ok": true },
+      "connector": false
+    },
+    {
+      "id": "m11-invite",
+      "persona": "manager",
+      "group": "people",
+      "prompt": "Add priya@harborfoods.example to our Stockroom as a sales rep.",
+      "expect": { "tools": ["invite_member"], "args": { "email": "priya@harborfoods.example", "role": "member" }, "widget": null, "confirm_first_ok": true },
+      "connector": false
+    },
+    {
+      "id": "m12-who-is-admin",
+      "persona": "manager",
+      "group": "people",
+      "prompt": "Who on the team has admin access?",
+      "expect": { "tools": ["list_company_members"], "args": {}, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "m13-remove",
+      "persona": "manager",
+      "group": "people",
+      "prompt": "Jordan left last week. Take jordan@ourteam.example out of the company.",
+      "expect": { "tools": ["remove_member"], "args": { "email": "jordan@ourteam.example" }, "widget": null, "confirm_first_ok": true },
+      "connector": false
+    },
+    {
+      "id": "m14-currency",
+      "persona": "manager",
+      "group": "settings",
+      "prompt": "We've moved to euros. Switch the company currency to EUR.",
+      "expect": { "tools": ["update_company_settings"], "args": { "currency": "EUR" }, "widget": null, "confirm_first_ok": true },
+      "connector": false
+    },
+    {
+      "id": "m15-target",
+      "persona": "manager",
+      "group": "settings",
+      "prompt": "Set our monthly revenue target to 30,000.",
+      "expect": { "tools": ["update_company_playbook"], "args": { "monthly_revenue_target": 30000 }, "widget": null, "confirm_first_ok": true },
+      "connector": false
+    },
+    {
+      "id": "m16-what-currency",
+      "persona": "manager",
+      "group": "settings",
+      "prompt": "What currency and fiscal year are our numbers in?",
+      "expect": { "tools": ["get_company_settings"], "args": {}, "widget": null },
+      "connector": true
+    },
+    {
+      "id": "m17-add-policy",
+      "persona": "manager",
+      "group": "policy-vs-products",
+      "prompt": "Please add our returns policy so the reps can look it up:\n1. Unopened goods can be returned within 30 days.\n2. Opened food items can't be returned.\n3. Refunds over 500 need the sales manager's approval.",
+      "expect": { "tools": ["add_policy_document"], "args": { "document": "return" }, "widget": null, "confirm_first_ok": true },
+      "connector": false
+    },
+    {
+      "id": "m18-import-csv",
+      "persona": "manager",
+      "group": "orders-entry",
+      "prompt": "Load these old orders into Stockroom:\ncustomer_email,order_date,product,quantity,unit_price\norders@bluebaydeli.com,2026-11-03,Dish Soap 750ml,12,2.80\npurchasing@riversidefoods.com,2026-11-04,Basmati Rice 5kg,10,11.50",
+      "expect": { "tools": ["bulk_import_orders"], "args": { "csv": "customer_email,order_date,product,quantity,unit_price" }, "widget": null, "confirm_first_ok": true },
+      "connector": false
+    },
+    {
+      "id": "m19-spreadsheet-cities",
+      "persona": "manager",
+      "group": "totals-vs-orders-vs-questions",
+      "prompt": "Why did our old sales spreadsheet show the same customer in two different cities?",
+      "expect": { "tools": [], "args": {}, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "m20-tables",
+      "persona": "manager",
+      "group": "totals-vs-orders-vs-questions",
+      "prompt": "How are our sales tables connected to each other?",
+      "expect": { "tools": ["describe_schema"], "args": {}, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "s01-discount-policy",
+      "persona": "staff",
+      "group": "policy-vs-products",
+      "prompt": "Can I give a new customer 15% off their first order?",
+      "expect": { "tools": ["search_sales_policy"], "args": { "question": "15%" }, "widget": null },
+      "connector": true
+    },
+    {
+      "id": "s02-greasy-pans",
+      "persona": "staff",
+      "group": "policy-vs-products",
+      "prompt": "A customer wants something for cleaning greasy pans. Do we sell anything like that?",
+      "expect": { "tools": ["find_products"], "args": { "looking_for": "greas" }, "widget": null },
+      "connector": true
+    },
+    {
+      "id": "s03-enter-order",
+      "persona": "staff",
+      "group": "orders-entry",
+      "prompt": "I need to put in an order for Blue Bay Deli.",
+      "expect": { "tools": ["open_order_form"], "args": {}, "widget": "ui://stockroom/order-form.html" },
+      "connector": false
+    },
+    {
+      "id": "s04-record-order",
+      "persona": "staff",
+      "group": "orders-entry",
+      "prompt": "Record an order for orders@bluebaydeli.com: 12 Dish Soap 750ml and 4 Sunflower Oil 1L, dated today. I've checked it with them.",
+      "expect": {
+        "tools": ["create_order"],
+        "args": { "customer_email": "orders@bluebaydeli.com", "items": [{ "product": "dish soap", "quantity": 12 }, { "product": "sunflower oil", "quantity": 4 }] },
+        "widget": null,
+        "confirm_first_ok": true
+      },
+      "connector": false
+    },
+    {
+      "id": "s05-start-draft",
+      "persona": "staff",
+      "group": "orders-entry",
+      "prompt": "Start a draft order for purchasing@riversidefoods.com with 10 Basmati Rice 5kg. I'll add more later.",
+      "expect": {
+        "tools": ["add_to_draft"],
+        "args": { "customer_email": "purchasing@riversidefoods.com", "items": [{ "product": "basmati", "quantity": 10 }] },
+        "widget": null
+      },
+      "connector": false
+    },
+    {
+      "id": "s06-whats-in-draft",
+      "persona": "staff",
+      "group": "orders-entry",
+      "prompt": "What have I got in my draft so far?",
+      "expect": { "tools": ["view_draft"], "args": {}, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "s07-submit-draft",
+      "persona": "staff",
+      "group": "orders-entry",
+      "prompt": "OK, the draft is right. Send it through as a real order.",
+      "expect": { "tools": ["submit_draft", "view_draft"], "args": {}, "widget": null, "confirm_first_ok": true },
+      "connector": false
+    },
+    {
+      "id": "s08-scrap-draft",
+      "persona": "staff",
+      "group": "orders-entry",
+      "prompt": "Scrap my draft, I'm starting the order over.",
+      "expect": { "tools": ["clear_draft"], "args": {}, "widget": null, "confirm_first_ok": true },
+      "connector": false
+    },
+    {
+      "id": "s09-which-company",
+      "persona": "staff",
+      "group": "people",
+      "prompt": "Which company am I connected to right now?",
+      "expect": { "tools": ["list_my_companies"], "args": {}, "widget": null },
+      "connector": true
+    },
+    {
+      "id": "s10-write-email",
+      "persona": "staff",
+      "group": "no-tool",
+      "prompt": "Write me a short, friendly email to a customer apologising that their delivery is two days late.",
+      "expect": { "tools": [], "args": {}, "widget": null },
+      "connector": false
+    }
+  ]
+}

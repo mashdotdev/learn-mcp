@@ -61,7 +61,6 @@ export const TOOL_SCOPES: Readonly<Record<string, Scope>> = {
   get_report_status: SCOPE.read,
   get_report_details: SCOPE.read,
   open_order_form: SCOPE.read,
-  compare_designs: SCOPE.read,
   search_sales_policy: SCOPE.read,
   find_products: SCOPE.read,
   list_recent_events: SCOPE.read,

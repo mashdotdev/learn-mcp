@@ -80,6 +80,10 @@ function TaskStatusApp() {
   if (error) return <p className="sr-error">Couldn't connect to the chat app: {error.message}</p>;
   if (!app || !toolResult) return <p className="sr-muted" role="status">Loading the report…</p>;
   if (toolResult.isError) return <p className="sr-error" role="alert">{resultText(toolResult)}</p>;
+  // Step 17: no report yet is a plain answer ("none"), not an error, so show its text.
+  if ((toolResult.structuredContent as { status?: unknown } | undefined)?.status === "none") {
+    return <p className="sr-muted" role="status">{resultText(toolResult)}</p>;
+  }
   const first = readFirstLook(toolResult);
   if (!first) return <p className="sr-error" role="alert">The report arrived in a shape this card doesn't understand.</p>;
   return <TaskStatus key={resultSeq} app={app} first={first} />;

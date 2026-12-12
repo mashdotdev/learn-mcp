@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { watermark } from "../src/company-events";
 import { matches } from "../src/event-consumer";
-import { ORDER_CREATED, SALES_THRESHOLD_REACHED } from "../src/events";
+import { ORDER_CREATED, SALES_TARGET_REACHED } from "../src/events";
 import type { StoredEvent } from "../src/outbox";
 import { SCOPE, scopesToRequest } from "../src/scopes";
 
@@ -39,9 +39,9 @@ describe("matches: which events a subscription receives", () => {
     pubSeq: 2,
     occurrence: {
       eventId: "evt-2",
-      name: SALES_THRESHOLD_REACHED,
+      name: SALES_TARGET_REACHED,
       timestamp: "2026-12-11T10:00:00Z",
-      data: { month: "2026-12", total: 50_200, threshold: 50_000, currency: "USD" },
+      data: { month: "2026-12", total: 50_200, target: 50_000, currency: "USD" },
     },
   };
 
@@ -57,8 +57,8 @@ describe("matches: which events a subscription receives", () => {
 
   it("never sends one event type to a subscription for another", () => {
     expect(matches({ name: ORDER_CREATED, arguments: {} }, month)).toBe(false);
-    expect(matches({ name: SALES_THRESHOLD_REACHED, arguments: {} }, order(5000))).toBe(false);
-    expect(matches({ name: SALES_THRESHOLD_REACHED, arguments: {} }, month)).toBe(true);
+    expect(matches({ name: SALES_TARGET_REACHED, arguments: {} }, order(5000))).toBe(false);
+    expect(matches({ name: SALES_TARGET_REACHED, arguments: {} }, month)).toBe(true);
   });
 });
 

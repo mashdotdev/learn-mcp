@@ -21,7 +21,6 @@ import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAuth } from "../../src/auth";
 import { removeMember } from "../../src/company";
-import { COMPARISONS } from "../../src/compare";
 import { forTenant } from "../../src/db";
 import { copyDemoData } from "../../src/demo-data";
 import { TEST_EMBEDDING_MODEL, testEmbed } from "../../src/embeddings";
@@ -272,7 +271,6 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
 ` }],
         ["find_products", { looking_for: theirs.product, limit: 5 }],
         ...SUMMARY_GROUPS.map((g): [string, Record<string, unknown>] => ["get_sales_summary", { group_by: g, limit: 25 }]),
-        ...COMPARISONS.map((c): [string, Record<string, unknown>] => ["compare_designs", { comparison: c }]),
         // Step 9: the order form lists only my own customers and products.
         ["open_order_form", {}],
         ["create_order", { customer_email: theirs.email, items: [{ product: theirs.product, quantity: 1 }] }],
@@ -601,7 +599,6 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "approve_report",
       "bulk_import_orders",
       "clear_draft",
-      "compare_designs",
       "create_order",
       "describe_schema",
       "find_products",

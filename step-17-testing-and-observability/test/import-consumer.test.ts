@@ -292,6 +292,9 @@ describe.skipIf(!env.DATABASE_URL)("the import consumer", () => {
     expect(theirs).toEqual(await status(user, { import_id: crypto.randomUUID() }));
     const none = await status(user);
     expect(none.content[0]!.text).toContain("hasn't imported any orders yet");
+    // Step 17: nothing yet is an answer, not an error; an unknown ID stays an error.
+    expect(none.isError).toBeFalsy();
+    expect(none.structuredContent).toMatchObject({ import_id: null, status: "none", total_rows: 0 });
   });
 
   it("refuses a queue it doesn't know, rather than lose its messages", async () => {

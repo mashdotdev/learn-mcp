@@ -131,7 +131,7 @@ describe.skipIf(!env.DATABASE_URL)("search tools", () => {
       const reply = await callTool(stale.token, "search_sales_policy", { question: "Can I give a new customer 15% off?" });
       expect(reply.result?.structuredContent).toMatchObject({ abstained: true, passages: [] });
       expect(reply.result?.structuredContent?.message).toContain(EMBEDDING_MODEL);
-      expect(reply.result?.structuredContent?.message).toMatch(/re-embed/);
+      expect(reply.result?.structuredContent?.message).toMatch(/loaded again/);
     });
 
     it("refuses a question that is too short or too long", async () => {
@@ -170,7 +170,9 @@ describe.skipIf(!env.DATABASE_URL)("search tools", () => {
     it("says when the company's catalogue hasn't been embedded", async () => {
       const reply = await callTool(empty.token, "find_products", { looking_for: "something to clean greasy pans" });
       expect(reply.result?.structuredContent).toMatchObject({ abstained: true, products: [] });
-      expect(reply.result?.structuredContent?.message).toMatch(/npm run embed/);
+      expect(reply.result?.structuredContent?.message).toMatch(/haven't been loaded for search/);
+      // Step 17: a developer command means nothing to a sales user.
+      expect(reply.result?.structuredContent?.message).not.toMatch(/npm run/);
     });
   });
 

@@ -8,17 +8,17 @@ import {
   isEventName,
   ORDER_CREATED,
   orderCreatedMatches,
-  SALES_THRESHOLD_REACHED,
+  SALES_TARGET_REACHED,
 } from "../src/events";
 
 const ORDER = { order_no: "SO-10045", order_date: "2026-12-09", total: 1250.5, currency: "USD", customer: "Harbor Foods" };
-const MONTH = { month: "2026-12", total: 50200, threshold: 50000, currency: null };
+const MONTH = { month: "2026-12", total: 50200, target: 50000, currency: null };
 
 describe("events/list descriptors", () => {
   const byName = Object.fromEntries(eventDescriptors().map((d) => [d.name, d]));
 
   it("lists exactly the two events, by poll and webhook", () => {
-    expect(Object.keys(byName).sort()).toEqual([ORDER_CREATED, SALES_THRESHOLD_REACHED]);
+    expect(Object.keys(byName).sort()).toEqual([ORDER_CREATED, SALES_TARGET_REACHED]);
     for (const d of Object.values(byName)) {
       expect(d.delivery).toEqual(["poll", "webhook"]);
       expect(d.description.length).toBeGreaterThan(40);
@@ -34,9 +34,9 @@ describe("events/list descriptors", () => {
       additionalProperties: false,
       required: ["order_no", "order_date", "total", "currency", "customer"],
     });
-    const month = byName[SALES_THRESHOLD_REACHED]!;
+    const month = byName[SALES_TARGET_REACHED]!;
     expect(month.inputSchema).toMatchObject({ type: "object", additionalProperties: false, properties: {} });
-    expect(month.payloadSchema).toMatchObject({ required: ["month", "total", "threshold", "currency"] });
+    expect(month.payloadSchema).toMatchObject({ required: ["month", "total", "target", "currency"] });
     expect(JSON.stringify(eventDescriptors())).not.toContain("$schema");
   });
 });
@@ -44,20 +44,20 @@ describe("events/list descriptors", () => {
 describe("payloads", () => {
   it("accepts the small payloads", () => {
     expect(checkPayload(ORDER_CREATED, ORDER)).toEqual(ORDER);
-    expect(checkPayload(SALES_THRESHOLD_REACHED, MONTH)).toEqual(MONTH);
+    expect(checkPayload(SALES_TARGET_REACHED, MONTH)).toEqual(MONTH);
   });
 
   it("refuses anything extra, so personal data can't creep in", () => {
     expect(() => checkPayload(ORDER_CREATED, { ...ORDER, email: "a@example.com" } as never)).toThrow();
-    expect(() => checkPayload(SALES_THRESHOLD_REACHED, { ...MONTH, orgId: "x" } as never)).toThrow();
+    expect(() => checkPayload(SALES_TARGET_REACHED, { ...MONTH, orgId: "x" } as never)).toThrow();
   });
 
   it("refuses malformed fields", () => {
     for (const bad of [{ order_no: "10045" }, { order_date: "9 Dec" }, { total: -1 }, { total: 1.005 }, { currency: "usd" }, { customer: "" }]) {
       expect(() => checkPayload(ORDER_CREATED, { ...ORDER, ...bad } as never)).toThrow();
     }
-    for (const bad of [{ month: "2026-13" }, { month: "2026-12-01" }, { threshold: -5 }]) {
-      expect(() => checkPayload(SALES_THRESHOLD_REACHED, { ...MONTH, ...bad } as never)).toThrow();
+    for (const bad of [{ month: "2026-13" }, { month: "2026-12-01" }, { target: -5 }]) {
+      expect(() => checkPayload(SALES_TARGET_REACHED, { ...MONTH, ...bad } as never)).toThrow();
     }
   });
 });
@@ -66,10 +66,10 @@ describe("subscription arguments", () => {
   it("accepts what each event allows, and nothing else", () => {
     expect(checkArguments(ORDER_CREATED, { min_total: 500 })).toEqual({ ok: true, args: { min_total: 500 } });
     expect(checkArguments(ORDER_CREATED, undefined)).toEqual({ ok: true, args: {} });
-    expect(checkArguments(SALES_THRESHOLD_REACHED, {})).toEqual({ ok: true, args: {} });
+    expect(checkArguments(SALES_TARGET_REACHED, {})).toEqual({ ok: true, args: {} });
     expect(checkArguments(ORDER_CREATED, { min_total: "lots" }).ok).toBe(false);
     expect(checkArguments(ORDER_CREATED, { company: "other" }).ok).toBe(false);
-    expect(checkArguments(SALES_THRESHOLD_REACHED, { threshold: 1 }).ok).toBe(false);
+    expect(checkArguments(SALES_TARGET_REACHED, { threshold: 1 }).ok).toBe(false);
   });
 
   it("filters order.created by min_total", () => {
