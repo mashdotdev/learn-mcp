@@ -15,7 +15,7 @@
 // WHAT CLOUDFLARE KEEPS. Step results and errors stay in the run's history, in
 // Cloudflare's dashboard. So steps return IDs and amounts, never customer names,
 // and a database error, whose text can quote a row, is reduced to its code.
-import { env, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
+import { env, tracing, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
 import { z } from "zod";
 import { type Db, forTenant } from "./db";
@@ -112,7 +112,7 @@ export class GenerateSalesReport extends WorkflowEntrypoint<Env, ReportParams> {
     try {
       // Only reads, apart from marking the report running. A repeat looks again,
       // and nothing has used the first answer yet.
-      const plan = await step.do("prepare", RETRY, () => attempt(() => prepare(params)));
+      const plan = await step.do("prepare", RETRY, () => tracedStep("prepare", () => prepare(params)));
 
       // Step 14: over 12 months, "prepare" counted the orders and left the report
       // waiting for its size to be confirmed. Sleeps here, like the approval
@@ -123,11 +123,11 @@ export class GenerateSalesReport extends WorkflowEntrypoint<Env, ReportParams> {
           answer = (await step.waitForEvent("wait for size confirmation", { type: CONFIRMATION_EVENT, timeout: CONFIRMATION_TIMEOUT })).payload;
         } catch {
           // Time ran out. A repeat finds the report no longer waiting.
-          return await step.do("cancel unconfirmed report", RETRY, () => attempt(() => cancelUnconfirmed(params)));
+          return await step.do("cancel unconfirmed report", RETRY, () => tracedStep("cancel unconfirmed report", () => cancelUnconfirmed(params)));
         }
         // Checks who answered and that they are still in the company, then
         // continues or cancels. A repeat finds the report no longer waiting.
-        const decided = await step.do("apply size confirmation", RETRY, () => attempt(() => applyConfirmation(params, answer)));
+        const decided = await step.do("apply size confirmation", RETRY, () => tracedStep("apply size confirmation", () => applyConfirmation(params, answer)));
         if (decided.status !== "running") return decided;
       }
 
@@ -138,7 +138,7 @@ export class GenerateSalesReport extends WorkflowEntrypoint<Env, ReportParams> {
       const pages: Page[] = [];
       for (let n = 1; n <= plan.pages; n++) {
         const afterId = pages.at(-1)?.lastId ?? 0;
-        pages.push(await step.do(`read orders page ${n}`, RETRY, () => attempt(() => readPage(params, plan, n, afterId))));
+        pages.push(await step.do(`read orders page ${n}`, RETRY, () => tracedStep(`read orders page ${n}`, () => readPage(params, plan, n, afterId))));
       }
 
       // Arithmetic on saved results, so a repeat gives the same answer.
@@ -146,7 +146,7 @@ export class GenerateSalesReport extends WorkflowEntrypoint<Env, ReportParams> {
 
       // Only a running report is changed, in one transaction. A repeat finds it
       // already saved and leaves it alone.
-      const saved = await step.do("save report", RETRY, () => attempt(() => saveReport(params, plan, totals)));
+      const saved = await step.do("save report", RETRY, () => tracedStep("save report", () => saveReport(params, plan, totals)));
       if (saved.status !== "awaiting_approval") return saved;
 
       // Sleeps here until approve_report sends the event. Waiting uses no CPU and
@@ -157,18 +157,18 @@ export class GenerateSalesReport extends WorkflowEntrypoint<Env, ReportParams> {
         approval = (await step.waitForEvent("wait for approval", { type: APPROVAL_EVENT, timeout: APPROVAL_TIMEOUT })).payload;
       } catch {
         // Time ran out. A repeat finds the report already expired.
-        return await step.do("expire report", RETRY, () => attempt(() => expireReport(params)));
+        return await step.do("expire report", RETRY, () => tracedStep("expire report", () => expireReport(params)));
       }
 
       // Only a report awaiting approval is changed, in one transaction. A repeat
       // finds it published or refused, and leaves it alone.
-      return await step.do("publish report", RETRY, () => attempt(() => publishReport(params, approval)));
+      return await step.do("publish report", RETRY, () => tracedStep("publish report", () => publishReport(params, approval)));
     } catch (err) {
       // A step ran out of tries. Say so in Neon, where the user looks, then let
       // the run end as errored. A repeat changes nothing: the report is no
       // longer unfinished.
       const reason = (err as Error).message?.includes(REPORT_REASONS.tooManyOrders) ? REPORT_REASONS.tooManyOrders : REPORT_REASONS.broke;
-      await step.do("record failure", RETRY, () => attempt(() => recordFailure(params, reason)));
+      await step.do("record failure", RETRY, () => tracedStep("record failure", () => recordFailure(params, reason)));
       throw err;
     }
   }
@@ -186,6 +186,16 @@ async function attempt<T>(work: () => Promise<T>): Promise<T> {
     const e = err as { name?: string; code?: string };
     throw new Error(`Step failed: ${e.code ?? e.name ?? "Error"}`);
   }
+}
+
+// Step 17: one span per Workflow step, named the same as the step.do call it
+// wraps, so a slow or failing step shows up in the Observability trace
+// alongside the database span(s) its own work opens (src/db.ts). Each
+// step.do call below passes its own "work" through this instead of attempt
+// directly. A retried step gets a new span each try, same as step.do itself
+// retries the whole callback.
+function tracedStep<T>(name: string, work: () => Promise<T>): Promise<T> {
+  return tracing.enterSpan(`workflow.${name}`, () => attempt(work));
 }
 
 // One transaction in the company's database, wherever that is now.

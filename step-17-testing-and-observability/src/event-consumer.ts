@@ -22,7 +22,7 @@
 // reach subscribers in its own company. Before each delivery the subscriber's
 // membership is read from D1 again: someone removed from the company since
 // they subscribed gets nothing more, and their subscription is ended.
-import { env } from "cloudflare:workers";
+import { env, tracing } from "cloudflare:workers";
 import { z } from "zod";
 import { type CompanyEvents, companyEvents, type Subscription, watermark } from "./company-events";
 import { forTenant } from "./db";
@@ -97,9 +97,13 @@ export async function handleEventsQueue(batch: MessageBatch): Promise<void> {
       attempt: message.attempts,
     };
     try {
-      let outcome: Outcome;
-      if (isDeadLetter) outcome = m.kind === "deliver" ? await giveUp(m) : "abandoned";
-      else outcome = m.kind === "publish" ? await publish(m) : await deliver(m);
+      // Step 17: one span per message, named by what it does, never by a
+      // value from the message body.
+      const outcome: Outcome = await tracing.enterSpan(`queue.events.${m.kind}`, async (span) => {
+        span.setAttributes({ "stockroom.org_id": m.tenant.orgId, "stockroom.attempt": message.attempts, ...(m.kind === "deliver" ? { "stockroom.subscription_id": m.subscriptionId } : {}) });
+        if (isDeadLetter) return m.kind === "deliver" ? await giveUp(m) : "abandoned";
+        return m.kind === "publish" ? await publish(m) : await deliver(m);
+      });
       if (outcome === "retry") {
         console.log(JSON.stringify({ ...line, outcome }));
         message.retry({ delaySeconds: retryDelay(message.attempts) });

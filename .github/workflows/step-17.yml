@@ -1,0 +1,46 @@
+name: step-17
+
+# Runs on every push and pull request that touches this step's folder. Only
+# this step's own files: each step is self-contained and has its own
+# package.json, so a change to another step never runs this workflow.
+on:
+  push:
+    paths:
+      - "step-17-testing-and-observability/**"
+  pull_request:
+    paths:
+      - "step-17-testing-and-observability/**"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: step-17-testing-and-observability
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: step-17-testing-and-observability/package-lock.json
+
+      - run: npm ci
+
+      # Generates Cloudflare's binding types from wrangler.jsonc and the
+      # example vars, so the type check doesn't need any real secret.
+      - run: npm run typecheck:ci
+
+      # Runs in the Workers runtime (@cloudflare/vitest-plugin), not against
+      # a real Neon database: no DATABASE_URL secret is set here, so the
+      # database- and Neon-dependent tests skip themselves
+      # (skipIf(!env.DATABASE_URL), the same pattern step 8 uses). CI proves
+      # the server's logic and its MCP wiring; it does not prove row-level
+      # security against a live database. That still needs a local run with
+      # .dev.vars pointed at the step's Neon branch before a step is marked
+      # done.
+      - run: npm test
+
+      # ARCHITECTURE.md's rules, the ones a text search can check.
+      - run: bash scripts/check-architecture.sh

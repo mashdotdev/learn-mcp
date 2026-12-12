@@ -25,6 +25,17 @@
   // (the tests' bundler did, so they passed while the deploy failed). Only
   // imported files are bundled, so README.md and NOTES.md stay out.
   "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.md"], "fallthrough": true }],
+  // Step 17: Workers Logs and traces (OBSERVABILITY.md). "enabled" alone
+  // turns logs on but, as of this writing, not traces (the Cloudflare docs
+  // say so explicitly), so traces needs its own "enabled". persist defaults
+  // to true: events are stored in Cloudflare's own dashboard, with no
+  // destination of our own to run or pay for. 100% sampling for a teaching
+  // server at this traffic; a busier one would lower head_sampling_rate.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 1 },
+  },
   "vars": {
     // The public base URL of this Worker. Better Auth uses it as the OAuth
     // issuer, and /mcp under it is the resource that tokens are bound to.

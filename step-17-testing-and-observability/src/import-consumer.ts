@@ -13,7 +13,7 @@
 //   - a message that is malformed, or whose import isn't theirs: never. Logged.
 //   - anything thrown (Neon asleep, D1 down, a bug): yes, that message only.
 // "Never retry" means ack: the message is dealt with, so the queue forgets it.
-import { env } from "cloudflare:workers";
+import { env, tracing } from "cloudflare:workers";
 import { z } from "zod";
 import type { CsvRow } from "./csv";
 import { type Db, forTenant } from "./db";
@@ -73,8 +73,13 @@ export async function handleQueue(batch: MessageBatch): Promise<void> {
     const { tenant, importId, rows } = parsed.data;
     // Never a row's values: logs must not hold a company's data.
     const line = { event: "import_message", queue: batch.queue, ...tenant, importId, rows: rows.length, attempt: message.attempts };
+    // Step 17: one span per message, so a slow or failing batch shows up
+    // against the import it belongs to, not just the queue as a whole.
     try {
-      const outcome = isDeadLetter ? await giveUpOnRows(parsed.data) : await saveRows(parsed.data);
+      const outcome = await tracing.enterSpan(`queue.${batch.queue}`, async (span) => {
+        span.setAttributes({ "stockroom.org_id": tenant.orgId, "stockroom.import_id": importId, "stockroom.rows": rows.length, "stockroom.attempt": message.attempts });
+        return isDeadLetter ? await giveUpOnRows(parsed.data) : await saveRows(parsed.data);
+      });
       console.log(JSON.stringify({ ...line, outcome }));
       // One at a time, so a later message's failure can't bring this one back.
       message.ack();

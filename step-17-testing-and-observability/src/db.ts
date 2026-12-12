@@ -40,7 +40,7 @@
 //
 // Locally, `wrangler dev` and the tests use the same secrets, from .dev.vars,
 // pointing at the dev branches (see scripts/tenant-databases.ts).
-import { env } from "cloudflare:workers";
+import { env, tracing } from "cloudflare:workers";
 import { Client } from "pg";
 import type { ServiceIdentity } from "./service-identity";
 import type { TenantContext as FullTenantContext } from "./tenant";
@@ -121,25 +121,43 @@ export async function forTenant<T>(
   console.log(
     JSON.stringify({ event: "db_route", orgId: ctx.orgId, db: ctx.dbBinding }),
   );
-  return withDb(connectionString, ctx.orgId, async (db) => {
-    await db.query(options.readOnly ? "BEGIN READ ONLY" : "BEGIN");
-    try {
-      // LOCAL: back to the connector role when this transaction ends, so the
-      // pooled connection never keeps it. The name is a fixed constant.
-      if (options.as) await db.query(`SET LOCAL ROLE ${options.as.dbRole}`);
-      await db.query(
-        "SELECT set_config('app.tenant_id', $1, true), set_config('statement_timeout', '5000', true), set_config('hnsw.iterative_scan', 'strict_order', true)",
-        [ctx.orgId],
-      );
-      const result = await fn(db);
-      await db.query("COMMIT");
-      return result;
-    } catch (err) {
-      // If the connection itself broke, ROLLBACK fails too; Postgres discards
-      // the unfinished transaction anyway. Report the original error.
-      await db.query("ROLLBACK").catch(() => undefined);
-      throw err;
-    }
+  // Step 17: one span per transaction, the only place this server opens one
+  // (ARCHITECTURE.md rule 1), so every tool, consumer and Workflow step that
+  // touches the database gets a span without instrumenting each of them.
+  // Attributes are the same things db_route already logs, never a value from
+  // a row.
+  return tracing.enterSpan("db.forTenant", async (span) => {
+    span.setAttributes({
+      "stockroom.org_id": ctx.orgId,
+      "stockroom.db": ctx.dbBinding,
+      "stockroom.read_only": !!options.readOnly,
+      ...(options.as ? { "stockroom.service_identity": options.as.dbRole } : {}),
+    });
+    return withDb(connectionString, ctx.orgId, async (db) => {
+      await db.query(options.readOnly ? "BEGIN READ ONLY" : "BEGIN");
+      try {
+        // LOCAL: back to the connector role when this transaction ends, so the
+        // pooled connection never keeps it. The name is a fixed constant.
+        if (options.as) await db.query(`SET LOCAL ROLE ${options.as.dbRole}`);
+        await db.query(
+          "SELECT set_config('app.tenant_id', $1, true), set_config('statement_timeout', '5000', true), set_config('hnsw.iterative_scan', 'strict_order', true)",
+          [ctx.orgId],
+        );
+        const result = await fn(db);
+        await db.query("COMMIT");
+        return result;
+      } catch (err) {
+        // If the connection itself broke, ROLLBACK fails too; Postgres discards
+        // the unfinished transaction anyway. Report the original error.
+        await db.query("ROLLBACK").catch(() => undefined);
+        // The error's name only, never its message: like everywhere else in
+        // this server, a Postgres message can quote row values (lesson 19.10).
+        const e = err as { name?: string };
+        span.recordException({ name: e.name ?? "Error" });
+        span.setStatus({ code: "error" });
+        throw err;
+      }
+    });
   });
 }
 
