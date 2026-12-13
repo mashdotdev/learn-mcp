@@ -327,13 +327,12 @@
   //   DATABASE_URL_ENT_RETAILER -> step-18-dev branch (enterprise,
   //                              learn-mcp-ent-retailer-2)
   //
-  // Staging/production Neon branches still need to be created:
-  //   learn-mcp-2:        step-18-staging, step-18-production (from step-18-dev)
-  //   ent-retailer-2:     step-18-production (from step-18-dev;
-  //                       step-18-staging already exists)
-  // Both projects are at the Neon free-plan limit of 10 branches. Delete
-  // old graded-step branches (e.g. step-13, step-14 from learn-mcp-2) before
-  // creating the missing ones, then set their owner strings in
-  // .dev.vars.prod and run `npm run db:connector -- --prod` per environment.
+  // Neon branches per environment (created from step-18-dev):
+  //   learn-mcp-2:        step-18-dev, step-18-staging, step-18 (= production)
+  //   ent-retailer-2:     step-18-dev, step-18-staging, step-18 (= production)
+  // step-18-production in learn-mcp-2 still needs creating: the project is at
+  // the Neon free-plan limit of 10 branches. Delete an old graded-step
+  // branch (e.g. step-13 or step-14) first, then create it, add its owner
+  // string to .dev.vars.prod and run `npm run db:connector -- --prod`.
 }
 

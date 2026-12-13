@@ -42,9 +42,10 @@ import { OUTBOX_SWEEPER } from "./service-identity";
 import { tenantForJob } from "./tenant";
 import { controlId, type Network, postSigned, REAL_NETWORK, webhookId } from "./webhooks";
 
-export const EVENTS_QUEUE = "learn-mcp-step-18-events";
-export const EVENTS_DEAD_LETTER_QUEUE = "learn-mcp-step-18-events-dlq";
-export const isEventsQueue = (queue: string) => queue === EVENTS_QUEUE || queue === EVENTS_DEAD_LETTER_QUEUE;
+// Queue names are environment-specific (dev/staging/production), so match
+// by suffix instead of hardcoding.
+export const isEventsQueue = (queue: string) =>
+  queue.endsWith("-events") || queue.endsWith("-events-dlq");
 
 // 5 tries in all (wrangler.jsonc: max_retries 4), 30 s, 1, 2 and 4 minutes
 // apart: about 8 minutes, inside the spec's advice of 3 to 5 attempts over
@@ -78,7 +79,7 @@ export function useNetworkForTests(net: Network): () => void {
 // --- The queue handler ------------------------------------------------------------
 
 export async function handleEventsQueue(batch: MessageBatch): Promise<void> {
-  const isDeadLetter = batch.queue === EVENTS_DEAD_LETTER_QUEUE;
+  const isDeadLetter = batch.queue.endsWith("-events-dlq");
   for (const message of batch.messages) {
     const parsed = Message.safeParse(message.body);
     if (!parsed.success) {

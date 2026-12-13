@@ -23,8 +23,12 @@ import { nextOrderNumber } from "./orders";
 import { kickPublish, recordTargetReached } from "./outbox";
 import { tenantForJob } from "./tenant";
 
-const IMPORT_QUEUE = "learn-mcp-step-18-order-imports";
-const DEAD_LETTER_QUEUE = "learn-mcp-step-18-order-imports-dlq";
+// Queue names are environment-specific (dev/staging/production), so match
+// by suffix instead of hardcoding. Every step-18 queue ends with one of
+// these suffixes, and the DLQ suffix is checked first so it isn't mistaken
+// for the main queue.
+const ORDER_IMPORTS_SUFFIX = "-order-imports";
+const ORDER_IMPORTS_DLQ_SUFFIX = "-order-imports-dlq";
 
 // A message is input like any other, so it is checked before it is used.
 // It mirrors ImportMessage (src/imports.ts).
@@ -58,9 +62,9 @@ type Outcome = "saved" | "marked_failed" | "refused" | "not_running" | "not_foun
 // --- The queue handler ----------------------------------------------------------
 
 export async function handleQueue(batch: MessageBatch): Promise<void> {
-  const isDeadLetter = batch.queue === DEAD_LETTER_QUEUE;
+  const isDeadLetter = batch.queue.endsWith(ORDER_IMPORTS_DLQ_SUFFIX);
   // Throwing retries the whole batch, so a misnamed queue loses nothing.
-  if (!isDeadLetter && batch.queue !== IMPORT_QUEUE) throw new Error(`No consumer for queue ${batch.queue}.`);
+  if (!isDeadLetter && !batch.queue.endsWith(ORDER_IMPORTS_SUFFIX)) throw new Error(`No consumer for queue ${batch.queue}.`);
 
   for (const message of batch.messages) {
     const parsed = Message.safeParse(message.body);

@@ -1,0 +1,181 @@
+name: step-18
+
+# Runs on every push and pull request that touches this step's folder. Only
+# this step's own files: each step is self-contained and has its own
+# package.json, so a change to another step never runs this workflow.
+on:
+  push:
+    paths:
+      - "step-18-deploy-and-test/**"
+      - ".github/workflows/step-18.yml"
+  pull_request:
+    paths:
+      - "step-18-deploy-and-test/**"
+      - ".github/workflows/step-18.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  # --- Every push/PR: typecheck + tests -----------------------------------
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - run: npm ci
+
+      # Generates Cloudflare's binding types from wrangler.jsonc and the
+      # example vars, so the type check doesn't need any real secret.
+      - run: npm run typecheck:ci
+
+      # Runs in the Workers runtime (@cloudflare/vitest-plugin), not against
+      # a real Neon database: no DATABASE_URL secret is set here, so the
+      # database- and Neon-dependent tests skip themselves
+      # (skipIf(!env.DATABASE_URL), the same pattern step 8 uses). CI proves
+      # the server's logic and its MCP wiring; it does not prove row-level
+      # security against a live database. That still needs a local run with
+      # .dev.vars pointed at the step's Neon branch before a step is marked
+      # done.
+      - run: npm test
+
+      # ARCHITECTURE.md's rules, the ones a text search can check.
+      - run: bash scripts/check-architecture.sh
+
+  # --- Merge to main: deploy to staging -----------------------------------
+  deploy-staging:
+    name: Deploy to staging
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - run: npm ci
+
+      - name: Deploy to staging
+        run: npm run deploy:staging
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+
+  # --- Before production: run evals against staging -----------------------
+  eval-staging:
+    name: Run evals against staging
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - run: npm ci
+
+      # --- Capture baseline eval pass rate from committed RESULTS.md ------
+      - name: Read baseline eval pass rate
+        id: baseline
+        run: |
+          BASELINE_LINE=$(grep -A1 '^## Part 1: choice only' evals/RESULTS.md | tail -1)
+          BASELINE=$(echo "$BASELINE_LINE" | grep -oE '\*\*[0-9]+ of [0-9]+\*\* passed' | head -1 | grep -oE '^[0-9]+')
+          BASELINE_TOTAL=$(echo "$BASELINE_LINE" | grep -oE '\*\*[0-9]+ of [0-9]+\*\* passed' | head -1 | grep -oE '[0-9]+$')
+          echo "baseline_passed=$BASELINE" >> $GITHUB_OUTPUT
+          echo "baseline_total=$BASELINE_TOTAL" >> $GITHUB_OUTPUT
+          echo "Baseline pass rate: ${BASELINE:-unset} / ${BASELINE_TOTAL:-unset}"
+
+      # --- Run automated evals against the staging Worker -----------------
+      - name: Run evals against staging
+        run: npm run evals -- --part choice
+        env:
+          EVAL_SERVER_URL: ${{ secrets.EVAL_SERVER_URL }}
+          EVAL_EMAIL: ${{ secrets.EVAL_EMAIL }}
+          EVAL_PASSWORD: ${{ secrets.EVAL_PASSWORD }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+      # --- Block if pass rate dropped -------------------------------------
+      - name: Check eval pass rate did not drop
+        run: |
+          BASELINE=${{ steps.baseline.outputs.baseline_passed }}
+          BASELINE_TOTAL=${{ steps.baseline.outputs.baseline_total }}
+
+          # The eval run overwrites evals/RESULTS.md. Read the new pass rate
+          # from the "Part 1: choice only" section.
+          NEW_LINE=$(grep -A1 '^## Part 1: choice only' evals/RESULTS.md | tail -1)
+          NEW=$(echo "$NEW_LINE" | grep -oE '\*\*[0-9]+ of [0-9]+\*\* passed' | head -1 | grep -oE '^[0-9]+')
+          NEW_TOTAL=$(echo "$NEW_LINE" | grep -oE '\*\*[0-9]+ of [0-9]+\*\* passed' | head -1 | grep -oE '[0-9]+$')
+
+          echo "New pass rate: ${NEW:-unset} / ${NEW_TOTAL:-unset}"
+          echo "Baseline pass rate: ${BASELINE:-unset} / ${BASELINE_TOTAL:-unset}"
+
+          # Skip the check if there's no baseline (first run).
+          if [ -z "$BASELINE" ]; then
+            echo "No baseline found (first run): skipping pass-rate check."
+            exit 0
+          fi
+
+          if [ -z "$NEW" ] || [ -z "$NEW_TOTAL" ]; then
+            echo "ERROR: Could not parse eval pass rate from RESULTS.md"
+            exit 1
+          fi
+
+          if [ "$NEW" -lt "$BASELINE" ]; then
+            echo "ERROR: Eval pass rate dropped from $BASELINE/$BASELINE_TOTAL to $NEW/$NEW_TOTAL"
+            exit 1
+          fi
+
+          echo "OK: Eval pass rate maintained ($NEW/$NEW_TOTAL >= $BASELINE/$BASELINE_TOTAL)"
+        env:
+          EVAL_SERVER_URL: ${{ secrets.EVAL_SERVER_URL }}
+          EVAL_EMAIL: ${{ secrets.EVAL_EMAIL }}
+          EVAL_PASSWORD: ${{ secrets.EVAL_PASSWORD }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  # --- Manual approval: deploy to production ------------------------------
+  deploy-production:
+    name: Deploy to production
+    needs: [test, eval-staging]
+    runs-on: ubuntu-latest
+    environment: production
+    if: github.ref == 'refs/heads/main'
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+
+      - run: npm ci
+
+      - name: Deploy to production
+        run: npm run deploy:production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
