@@ -1,0 +1,82 @@
+/* OrdersTable layout. Colours and fonts come from theme.css (the host's own
+   tokens), so this file only arranges things. */
+.orders-scroll {
+  /* Wide tables scroll sideways on narrow screens instead of squashing;
+     long ones scroll inside the widget, so the chat doesn't jump. */
+  overflow: auto;
+  max-height: 420px;
+  border: 1px solid var(--sr-border);
+  border-radius: var(--sr-radius);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.orders-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.orders-header .sr-muted {
+  font-weight: var(--font-weight-normal, 400);
+}
+
+th,
+td {
+  padding: 6px 10px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--sr-border);
+}
+
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+th {
+  position: sticky;
+  top: 0;
+  background: var(--sr-bg-muted);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.num {
+  text-align: right;
+}
+
+tbody tr:hover {
+  background: var(--sr-bg-muted);
+}
+
+/* The header buttons look like header text, but stay real buttons for
+   keyboard and screen-reader users. */
+button.sort {
+  all: unset;
+  cursor: pointer;
+  font-weight: inherit;
+}
+
+.num button.sort {
+  display: block;
+  width: 100%;
+  text-align: right;
+}
+
+.orders-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+
+.orders-footer:empty {
+  display: none;
+}
