@@ -160,7 +160,7 @@
         {
           "binding": "AUTH_DB",
           "database_name": "learn-mcp-step-19-auth-staging",
-          "database_id": "0b7e0b20-db64-47e9-b464-44098d2087a4",
+          "database_id": "65a923a9-6ba6-4fc7-bb5d-c4929a234b38",
           "migrations_dir": "migrations",
         },
       ],
@@ -240,7 +240,7 @@
         {
           "binding": "AUTH_DB",
           "database_name": "learn-mcp-step-19-auth-production",
-          "database_id": "5945f26e-d350-4250-9a0e-67052ea4dc71",
+          "database_id": "3384f32a-6dd6-4ace-9ab0-083f7cddc28f",
           "migrations_dir": "migrations",
         },
       ],

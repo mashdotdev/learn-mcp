@@ -68,12 +68,12 @@ Generative UI works best when widgets are small, well-described, and each maps t
 
 ### What I'll learn next
 
-Running the eval in both Claude and ChatGPT, and recording results in `evals/results.md`. The dashboard step also needs screenshots (`claude.png`, `chatgpt.png`) showing two different intents producing two different widgets in each client.
+More MCP Apps widget patterns — particularly the Report widget for long-running Workflow reports, and widget-to-widget linking where a chart's bar click filters an orders table. Also, exploring the Tasks extension for long-running import jobs that update widgets incrementally.
 
 ### Reflection
 
-**What I learned:** Tool descriptions are the routing layer for generative UI — the model chooses the widget by choosing the tool, so descriptions must name intents clearly and say what screen appears.
+**What I learned:** Tool descriptions are the routing layer for generative UI — the model chooses the widget by choosing the tool, so descriptions must name intents clearly and say what screen appears. The KPI card works across three different result shapes (sales totals, company settings, import status) by checking the structuredContent shape defensively.
 
-**What was hard:** Making the KPI card robust to three different result shapes without over-engineering a separate widget per tool.
+**What was hard:** Making the KPI card robust to three different result shapes without over-engineering a separate widget per tool. Also, ChatGPT doesn't yet render MCP Apps widgets — it shows text only — so widget testing had to be done in Claude, with ChatGPT confirming the text path still works.
 
-**What I'll learn next:** Evaluating in both Claude and ChatGPT, recording results, and capturing the required screenshots.
+**What I'll learn next:** MCP Apps widget-to-widget linking, the Report widget for long-running Workflow reports, and the Tasks extension for long-running import jobs that update widgets incrementally.
