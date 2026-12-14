@@ -14,6 +14,7 @@
 import { waitUntil } from "cloudflare:workers";
 import { forTenant } from "./db";
 import type { TenantContext } from "./tenant";
+import { string } from "zod";
 
 export const AUDIT_OUTCOMES = ["ok", "refused", "input_required", "rate_limited", "failed"] as const;
 export type AuditOutcome = (typeof AUDIT_OUTCOMES)[number];

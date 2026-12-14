@@ -451,7 +451,7 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
       "openWorldHint": false,
       "readOnlyHint": true,
     },
-    "description": "Get the user's company's settings and targets: its currency (ISO code such as USD), the month its fiscal year starts (1-12), its large-sale threshold for a single order (0 means none), and its monthly revenue (sales) target. Use before presenting money amounts, fiscal quarters or 'large order' judgements, when the user asks whether they hit or are on track for their monthly target (then compare with get_sales_summary for the month), or when they ask about the company's settings. If something hasn't been set, it says so: don't assume defaults.",
+    "description": "Get the user's company's settings and targets: its currency (ISO code such as USD), the month its fiscal year starts (1-12), its large-sale threshold for a single order (0 means none), and its monthly revenue (sales) target. Use before presenting money amounts, fiscal quarters or 'large order' judgements, when the user asks whether they hit or are on track for their monthly target (then compare with get_sales_summary for the month), or when they ask about the company's settings. If something hasn't been set, it says so: don't assume defaults. In apps that show widgets it opens a KPI card with the key figures.",
     "hasOutputSchema": true,
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -461,7 +461,9 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
     "name": "get_company_settings",
     "scope": "stockroom:read",
     "title": "Get company settings",
-    "widget": null,
+    "widget": {
+      "resourceUri": "ui://stockroom/kpi-card.html",
+    },
   },
   {
     "annotations": {
@@ -469,7 +471,7 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
       "openWorldHint": false,
       "readOnlyHint": true,
     },
-    "description": "Check how one of the user's own bulk order imports (bulk_import_orders) is going: whether it has finished, how many rows became orders, how many failed and are still waiting, and why rows failed, with their row numbers. Row 1 is the first row after the CSV's header. Use when the user asks about an import, or after starting one. Omit import_id for their latest. It can't show imports started by anyone else. It reads only; to import, use bulk_import_orders.",
+    "description": "Check how one of the user's own bulk order imports (bulk_import_orders) is going: whether it has finished, how many rows became orders, how many failed and are still waiting, and why rows failed, with their row numbers. Row 1 is the first row after the CSV's header. Use when the user asks about an import, or after starting one. Omit import_id for their latest. It can't show imports started by anyone else. It reads only; to import, use bulk_import_orders. In apps that show widgets it opens a KPI card with the import's headline figures.",
     "hasOutputSchema": true,
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -486,7 +488,9 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
     "name": "get_import_status",
     "scope": "stockroom:read",
     "title": "Check an order import",
-    "widget": null,
+    "widget": {
+      "resourceUri": "ui://stockroom/kpi-card.html",
+    },
   },
   {
     "annotations": {

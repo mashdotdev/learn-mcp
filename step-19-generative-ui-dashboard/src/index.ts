@@ -69,7 +69,7 @@ import {
 } from "./tool-shapes";
 import { type Draft, RATE_LIMITS, type RateBucket, userState, WRITE_LIMIT } from "./user-state";
 import { type AuditOutcome, recordToolCall } from "./audit";
-import { ORDER_FORM_URI, ORDERS_TABLE_URI, registerWidgets, SALES_CHART_URI, TASK_STATUS_URI } from "./widgets";
+import { KPI_CARD_URI, ORDER_FORM_URI, ORDERS_TABLE_URI, registerWidgets, SALES_CHART_URI, TASK_STATUS_URI } from "./widgets";
 
 // Read-only tools only read, and only from the caller's own company.
 const READ_ONLY = {
@@ -486,10 +486,11 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Get company settings",
       description:
-        "Get the user's company's settings and targets: its currency (ISO code such as USD), the month its fiscal year starts (1-12), its large-sale threshold for a single order (0 means none), and its monthly revenue (sales) target. Use before presenting money amounts, fiscal quarters or 'large order' judgements, when the user asks whether they hit or are on track for their monthly target (then compare with get_sales_summary for the month), or when they ask about the company's settings. If something hasn't been set, it says so: don't assume defaults.",
+        "Get the user's company's settings and targets: its currency (ISO code such as USD), the month its fiscal year starts (1-12), its large-sale threshold for a single order (0 means none), and its monthly revenue (sales) target. Use before presenting money amounts, fiscal quarters or 'large order' judgements, when the user asks whether they hit or are on track for their monthly target (then compare with get_sales_summary for the month), or when they ask about the company's settings. If something hasn't been set, it says so: don't assume defaults. In apps that show widgets it opens a KPI card with the key figures.",
       inputSchema: z.object({}),
       outputSchema: z.object({ settings: settingsShape.nullable(), monthly_revenue_target: z.number().nullable() }),
       annotations: READ_ONLY,
+      _meta: { ui: { resourceUri: KPI_CARD_URI } },
     },
     safely("get_company_settings", ctx, async () => {
       const [{ settings }, playbook] = await Promise.all([getSettings(ctx), getPlaybook(ctx)]);
@@ -1332,7 +1333,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Check an order import",
       description:
-        "Check how one of the user's own bulk order imports (bulk_import_orders) is going: whether it has finished, how many rows became orders, how many failed and are still waiting, and why rows failed, with their row numbers. Row 1 is the first row after the CSV's header. Use when the user asks about an import, or after starting one. Omit import_id for their latest. It can't show imports started by anyone else. It reads only; to import, use bulk_import_orders.",
+        "Check how one of the user's own bulk order imports (bulk_import_orders) is going: whether it has finished, how many rows became orders, how many failed and are still waiting, and why rows failed, with their row numbers. Row 1 is the first row after the CSV's header. Use when the user asks about an import, or after starting one. Omit import_id for their latest. It can't show imports started by anyone else. It reads only; to import, use bulk_import_orders. In apps that show widgets it opens a KPI card with the import's headline figures.",
       inputSchema: z.object({
         import_id: z
           .uuid({ error: "import_id must be an import ID from bulk_import_orders. Omit it for the user's latest import." })
@@ -1354,6 +1355,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         overdue: z.boolean(),
       }),
       annotations: READ_ONLY,
+      _meta: { ui: { resourceUri: KPI_CARD_URI } },
     },
     safely("get_import_status", ctx, async ({ import_id }) => {
       const found = await getImportStatus(ctx, import_id);

@@ -13,6 +13,7 @@
 // call.
 import { RESOURCE_MIME_TYPE, registerAppResource } from "@modelcontextprotocol/ext-apps/server";
 import type { McpServer } from "@modelcontextprotocol/server";
+import kpiCardHtml from "../widgets/dist/kpi-card.html";
 import orderFormHtml from "../widgets/dist/order-form.html";
 import ordersTableHtml from "../widgets/dist/orders-table.html";
 import salesChartHtml from "../widgets/dist/sales-chart.html";
@@ -33,6 +34,7 @@ export const ORDERS_TABLE_URI = "ui://stockroom/orders-table.html";
 export const SALES_CHART_URI = "ui://stockroom/sales-chart.html";
 export const ORDER_FORM_URI = "ui://stockroom/order-form.html";
 export const TASK_STATUS_URI = "ui://stockroom/task-status.html";
+export const KPI_CARD_URI = "ui://stockroom/kpi-card.html";
 
 // Every widget the server serves. Add one entry per widget, built by
 // `npm run build:widgets`. The descriptions say when each one appears,
@@ -51,6 +53,13 @@ export const WIDGETS: Widget[] = [
     description:
       "The sales chart, shown when get_sales_summary answers a question about totals, trends or rankings: the period's totals, then revenue bars by month, product or customer.",
     html: salesChartHtml,
+  },
+  {
+    name: "KPI card",
+    uri: KPI_CARD_URI,
+    description:
+      "The KPI card, shown alongside the sales chart or on its own when the user asks for headline figures: revenue, order count, average order and largest order. The chart draws the trend; this card states the headline.",
+    html: kpiCardHtml,
   },
   {
     name: "Order form",

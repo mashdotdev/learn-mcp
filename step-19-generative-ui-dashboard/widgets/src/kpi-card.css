@@ -1,0 +1,56 @@
+/* KPICard: headline numbers, one tile per figure. Theme variables come from
+   the host (shared/theme.css reads them); only layout lives here. */
+
+.kpi {
+  font-family: var(--sr-font-family, system-ui, -apple-system, sans-serif);
+  color: var(--sr-fg, #111827);
+}
+
+.kpi-header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 16px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--sr-border, #e5e7eb);
+}
+
+.kpi-title {
+  font-weight: 600;
+  font-size: 1rem;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+}
+
+.kpi-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 12px;
+  border: 1px solid var(--sr-border, #e5e7eb);
+  border-radius: 8px;
+  background: var(--sr-surface, #ffffff);
+}
+
+.kpi-label {
+  font-size: 0.75rem;
+  color: var(--sr-fg-muted, #6b7280);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.kpi-value {
+  font-size: 1.5rem;
+  font-weight: 700;
+  color: var(--sr-fg, #111827);
+}
+
+.kpi-sublabel {
+  font-size: 0.7rem;
+  color: var(--sr-fg-muted, #6b7280);
+  margin-top: 2px;
+}

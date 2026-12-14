@@ -23,6 +23,7 @@
     "eval:retrieval": "node --env-file-if-exists=.env.workers-ai --env-file-if-exists=.dev.vars scripts/eval-retrieval.ts",
     "eval:products": "node --env-file-if-exists=.env.workers-ai --env-file-if-exists=.dev.vars scripts/eval-products.ts",
     "evals": "node --env-file-if-exists=.env.evals scripts/eval-tools.ts",
+    "eval:dashboard": "node --env-file-if-exists=.env.evals scripts/eval-dashboard.ts",
     "db:connector": "node --env-file-if-exists=.dev.vars scripts/connector-password.ts",
     "auth:verify-email": "node scripts/verify-email.ts",
     "skills:check": "node scripts/check-skills.ts",
