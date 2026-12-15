@@ -17,7 +17,7 @@ export interface ServiceIdentity {
   // In every log line the job writes (the "actor").
   readonly id: string;
   // The Postgres role its transactions run as.
-  readonly dbRole: "stockroom_sweeper";
+  readonly dbRole: "stockroom_sweeper" | "stockroom_billing";
   // What it may do, in words: the role's grants are the enforcement.
   readonly may: readonly string[];
 }
@@ -27,4 +27,14 @@ export const OUTBOX_SWEEPER: ServiceIdentity = {
   id: "service:outbox-sweeper",
   dbRole: "stockroom_sweeper",
   may: ["find events whose publishing was missed, and re-queue them", "delete events past the retention period"],
+};
+
+// Step 20: Stripe's webhook (src/billing.ts). It arrives with no person
+// behind it, so it may only look up which company one Checkout session or
+// one subscription belongs to (forLookup in src/db.ts, migration 0020). The
+// plan itself is then changed as the connector, for that company only.
+export const STRIPE_WEBHOOK: ServiceIdentity = {
+  id: "service:stripe-webhook",
+  dbRole: "stockroom_billing",
+  may: ["find the company of one Checkout session or one subscription, by its ID"],
 };

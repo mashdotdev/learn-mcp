@@ -62,3 +62,15 @@ HYPERDRIVE_ENT_RETAILER_URL=postgresql://stockroom_app:password@ep-example-ent-p
 # `npm run db:connector -- --prod [--tenant <binding>]`:
 #   DATABASE_URL=<shared project, step-20 branch, pooled>
 #   DATABASE_URL_ENT_RETAILER=<enterprise project, step-20 branch, pooled>
+
+# --- Stripe, test mode only (step 20) ----------------------------------------
+# src/billing.ts refuses any key that isn't a test key (sk_test_ or rk_test_).
+# Your test-mode secret key: Stripe Dashboard > Developers > API keys, with
+# "Test mode" on. In each deployed environment:
+#   npx wrangler secret put [--env staging|production] STRIPE_SECRET_KEY
+STRIPE_SECRET_KEY=replace-with-your-stripe-test-secret-key
+# The signing secret of the webhook endpoint that sends events here. Locally,
+# `stripe listen --forward-to localhost:8787/stripe/webhook` prints one
+# (whsec_...). Deployed, each environment's endpoint has its own:
+#   npx wrangler secret put [--env staging|production] STRIPE_WEBHOOK_SECRET
+STRIPE_WEBHOOK_SECRET=replace-with-your-stripe-webhook-signing-secret

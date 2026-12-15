@@ -1036,6 +1036,38 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
   {
     "annotations": {
       "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": true,
+      "readOnlyHint": false,
+    },
+    "description": "Start paying for a Stockroom plan for the user's company, or switch to another plan. Admins only. Returns a secure Stripe link for the user to open in their browser: payment happens on Stripe's page, never in the chat, so never ask the user for card details. The plan changes only after Stripe confirms the payment, usually within a minute; until then, don't tell the user the plan has changed. Plans: starter, team, enterprise; the result links to the page comparing them.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "plan": {
+          "description": "The plan to pay for: starter, team or enterprise.",
+          "enum": [
+            "starter",
+            "team",
+            "enterprise",
+          ],
+          "type": "string",
+        },
+      },
+      "required": [
+        "plan",
+      ],
+      "type": "object",
+    },
+    "name": "upgrade_plan",
+    "scope": "stockroom:admin",
+    "title": "Upgrade the company's Stockroom plan",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false,
       "readOnlyHint": true,

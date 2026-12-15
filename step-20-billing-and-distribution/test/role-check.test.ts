@@ -31,7 +31,15 @@ const BUSINESS_TABLES = [
   "event_outbox",
   // Step 18: the audit log of tool calls.
   "audit_log",
+  // Step 20: each company's plan, its Checkout sessions, the Stripe events done.
+  "company_plans",
+  "checkout_sessions",
+  "stripe_events",
 ];
+// Step 20: the Stripe webhook's service role (migration 0020) may look up one
+// session's or one subscription's company, by the ID set for its transaction.
+const LOOKUP_RULE = /= current_setting\('app\.lookup_key'::text, true\)/;
+const SERVICE_ROLES = ["{stockroom_sweeper}", "{stockroom_billing}"];
 // The policy condition every business table must have, in both clauses.
 const COMPANY_RULE = /org_id = current_setting\('app\.tenant_id'::text, true\)/;
 
@@ -98,16 +106,27 @@ describe.skipIf(!env.DATABASE_URL)("role check", () => {
       expect(p.qual).toMatch(COMPANY_RULE);
       expect(p.with_check).toMatch(COMPANY_RULE);
     }
-    const inherits = await query<{ inherit_option: boolean }>(
-      `SELECT a.inherit_option FROM pg_auth_members a
-       WHERE a.roleid = (SELECT oid FROM pg_roles WHERE rolname = 'stockroom_sweeper')
-         AND a.member = (SELECT oid FROM pg_roles WHERE rolname = $1)`,
-      [CONNECTOR],
-    );
-    expect(inherits).toEqual([{ inherit_option: false }]);
+    // Step 20: the billing role's two lookups, read-only, each limited to the
+    // one ID set for the transaction. No company rule: there is no company
+    // yet when the webhook arrives (src/db.ts forLookup).
+    const billing = policies.filter((p) => p.roles === "{stockroom_billing}");
+    expect(billing.map((p) => p.tablename).sort()).toEqual(["checkout_sessions", "company_plans"]);
+    for (const p of billing) {
+      expect(p.cmd, p.tablename).toBe("SELECT");
+      expect(p.qual, p.tablename).toMatch(LOOKUP_RULE);
+    }
+    for (const role of ["stockroom_sweeper", "stockroom_billing"]) {
+      const inherits = await query<{ inherit_option: boolean }>(
+        `SELECT a.inherit_option FROM pg_auth_members a
+         WHERE a.roleid = (SELECT oid FROM pg_roles WHERE rolname = $2)
+           AND a.member = (SELECT oid FROM pg_roles WHERE rolname = $1)`,
+        [CONNECTOR, role],
+      );
+      expect(inherits, role).toEqual([{ inherit_option: false }]);
+    }
 
     for (const table of BUSINESS_TABLES) {
-      const mine = policies.filter((p) => p.tablename === table && p.roles !== "{stockroom_sweeper}");
+      const mine = policies.filter((p) => p.tablename === table && !SERVICE_ROLES.includes(p.roles));
       // Policies are OR-ed together: a second, wider policy would undo the
       // first. Exactly one per table for the connector.
       expect(mine, table).toHaveLength(1);
@@ -172,8 +191,9 @@ describe.skipIf(!env.DATABASE_URL)("role check", () => {
       [CONNECTOR],
     );
     expect(readable.map((r) => r.name)).toEqual([
-      ...BUSINESS_TABLES.map((t) => `public.${t}`).sort(),
-      // No org_id: the same sample for everyone (step 5's flat spreadsheet).
+      // No org_id: the same for everyone. Step 20's plan catalogue
+      // (read-only) and step 5's flat spreadsheet.
+      ...[...BUSINESS_TABLES.map((t) => `public.${t}`), "public.plans"].sort(),
       "staging.flat_sales",
     ]);
   });

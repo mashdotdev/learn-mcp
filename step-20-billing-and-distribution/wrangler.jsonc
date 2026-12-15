@@ -52,7 +52,7 @@
     {
       "binding": "AUTH_DB",
       "database_name": "learn-mcp-step-20-auth",
-      "database_id": "REPLACE_ME_D1_ID_DEV",
+      "database_id": "cbbaac1c-a81a-4229-8ee2-da938dc66ace",
       "migrations_dir": "migrations",
     },
   ],
@@ -62,7 +62,7 @@
   "kv_namespaces": [
     {
       "binding": "CACHE",
-      "id": "REPLACE_ME_KV_ID_DEV",
+      "id": "879923e2b02a4ee3bf9421f808b0a6a5",
     },
   ],
   // Durable Objects (steps 11 and 15). Class names are the same in every
@@ -160,14 +160,14 @@
         {
           "binding": "AUTH_DB",
           "database_name": "learn-mcp-step-20-auth-staging",
-          "database_id": "REPLACE_ME_D1_ID_STAGING",
+          "database_id": "5b68c6a9-a406-46df-a3ac-e4086e94b36c",
           "migrations_dir": "migrations",
         },
       ],
       "kv_namespaces": [
         {
           "binding": "CACHE",
-          "id": "REPLACE_ME_KV_ID_STAGING",
+          "id": "a9e4da84329f42ff93adb37ab569f8c3",
         },
       ],
       "queues": {
@@ -240,14 +240,14 @@
         {
           "binding": "AUTH_DB",
           "database_name": "learn-mcp-step-20-auth-production",
-          "database_id": "REPLACE_ME_D1_ID_PRODUCTION",
+          "database_id": "519ba97e-5182-4476-96e5-82592fbf69dc",
           "migrations_dir": "migrations",
         },
       ],
       "kv_namespaces": [
         {
           "binding": "CACHE",
-          "id": "REPLACE_ME_KV_ID_PRODUCTION",
+          "id": "76660a424387450da0ef1f624b4fdcaf",
         },
       ],
       "queues": {
@@ -321,6 +321,12 @@
   //   npx wrangler secret put --env production HYPERDRIVE_URL
   //   npx wrangler secret put --env staging HYPERDRIVE_ENT_RETAILER_URL
   //   npx wrangler secret put --env production HYPERDRIVE_ENT_RETAILER_URL
+  //
+  // Step 20: Stripe, TEST MODE ONLY (src/billing.ts refuses a live key). The
+  // same test-mode secret key everywhere; one webhook endpoint per deployed
+  // environment in the Stripe Dashboard, each with its own signing secret:
+  //   npx wrangler secret put [--env staging|production] STRIPE_SECRET_KEY
+  //   npx wrangler secret put [--env staging|production] STRIPE_WEBHOOK_SECRET
   //
   // Dev (local) Neon connection strings live in .dev.vars:
   //   DATABASE_URL           -> step-20-dev branch (shared, learn-mcp-2)

@@ -147,9 +147,10 @@ describe("tool metadata", () => {
       "submit_draft",
       "update_company_playbook",
       "update_company_settings",
+      "upgrade_plan",
       "view_draft",
     ]);
-    const WRITES = ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "add_to_draft", "clear_draft", "submit_draft", "bulk_import_orders", "start_sales_report", "generate_sales_report", "approve_report"];
+    const WRITES = ["create_order", "update_company_settings", "update_company_playbook", "invite_member", "remove_member", "add_policy_document", "add_to_draft", "clear_draft", "submit_draft", "bulk_import_orders", "start_sales_report", "generate_sales_report", "approve_report", "upgrade_plan"];
     for (const [name, tool] of tools) {
       if (WRITES.includes(name)) continue;
       expect(tool.annotations, name).toMatchObject({
@@ -164,6 +165,14 @@ describe("tool metadata", () => {
       destructiveHint: false,
       idempotentHint: false,
       openWorldHint: false,
+    });
+    // Step 20: starts a Stripe page (open world); nothing is charged or
+    // destroyed until the user pays on Stripe; each call is a new session.
+    expect(tools.get("upgrade_plan")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
     });
     // Overwrites the previous settings; the same values twice change nothing more.
     expect(tools.get("update_company_settings")?.annotations).toMatchObject({

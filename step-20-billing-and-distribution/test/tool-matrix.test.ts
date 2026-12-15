@@ -106,6 +106,14 @@ const MATRIX: Record<string, Row> = {
     invalid: { args: { csv: "" }, field: "csv" },
     smoke: { deep: "test/imports.test.ts" },
   },
+  // Step 20: payment. The valid call talks to Stripe, so it is covered with a
+  // fake Stripe client in test/billing.test.ts.
+  upgrade_plan: {
+    adminOnly: true,
+    valid: { plan: "team" },
+    invalid: { args: { plan: "platinum" }, field: "plan" },
+    smoke: { deep: "test/billing.test.ts" },
+  },
   get_import_status: { adminOnly: false, valid: {}, invalid: { args: { import_id: "42" }, field: "import_id" }, smoke: "ok" },
   // Sales reports (a Workflow, and an MCP task).
   start_sales_report: {

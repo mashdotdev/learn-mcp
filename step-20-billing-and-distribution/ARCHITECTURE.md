@@ -113,6 +113,24 @@ inside a `z.object({...})`), and fails on any match. It can't catch a field
 with a different name that is used the same way (for example `company_id`),
 or a nested object field — it only catches the two names this rule names.
 
+## 6. Only `src/billing.ts` talks to Stripe
+
+`src/billing.ts` (step 20) is the only file that imports the `stripe`
+package or reads `STRIPE_SECRET_KEY` or `STRIPE_WEBHOOK_SECRET` from `env`.
+Tools and routes in `src/index.ts` call its functions (start a Checkout,
+handle a webhook) and never hold a Stripe client or a Stripe key.
+
+**Why:** the Stripe secret key can charge and refund real money once it is a
+live key, and the webhook secret is what lets the server believe a payment
+happened. One file that holds both, refuses a live key, and verifies every
+webhook's signature is one place to get payment right. A second Stripe
+client somewhere else could skip the signature check or the test-mode
+check, and change a company's plan with no payment behind it.
+
+**Checkable:** yes. The script searches every `src/*.ts` file except
+`billing.ts` for an import from `"stripe"` and for `env.STRIPE_SECRET_KEY`
+or `env.STRIPE_WEBHOOK_SECRET`, and fails on any match.
+
 ## What this check cannot catch
 
 This is a text search, not a type checker or a running test. It cannot see:
@@ -129,7 +147,7 @@ This is a text search, not a type checker or a running test. It cannot see:
   driver call.
 - Anything in `test/`, `scripts/` or `widgets/`. Scripts run with the
   owner's connection string on purpose (migrations, seeding) and widgets run
-  in the browser, not in the Worker; neither follows these five rules, and
+  in the browser, not in the Worker; neither follows these six rules, and
   the check doesn't apply them there.
 - Runtime behavior: a file that passes every search here can still leak data
   if its logic is wrong. The cross-tenant test suite (`test/tenancy/`) is

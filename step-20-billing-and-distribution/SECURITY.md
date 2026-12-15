@@ -442,6 +442,15 @@ Rehearse the whole sequence against `wrangler dev` with the dev values before do
 
 Do this after a suspected key leak, or after `BETTER_AUTH_SECRET` has been rotated, so the key is re-encrypted under the new secret.
 
+### Step 20: the Stripe secrets
+
+| Secret | Read by | What it can do | Rotate |
+| --- | --- | --- | --- |
+| `STRIPE_SECRET_KEY` | `src/billing.ts` only (ARCHITECTURE.md rule 6) | Create Checkout and portal sessions, read prices and subscriptions. Test mode only: `checkTestKey` refuses anything but `sk_test_`/`rk_test_`, so a leaked or misplaced live key can't be used here | Roll it in the Stripe Dashboard (Developers > API keys), then `wrangler secret put STRIPE_SECRET_KEY` in each environment |
+| `STRIPE_WEBHOOK_SECRET` | `src/billing.ts` only | Decide which webhook requests the server believes, and so which payments change a plan | Roll the endpoint's signing secret in the Stripe Dashboard (Stripe keeps the old one valid for a while), then `wrangler secret put STRIPE_WEBHOOK_SECRET` |
+
+The webhook (`POST /stripe/webhook`) needs no token because Stripe can't sign in: its signature is the authentication. The server checks it on the raw body before reading anything, refuses a timestamp more than 5 minutes off (a captured request can't be replayed later), answers a bad signature with a bare 400, processes each event ID once, and ignores an event older than the plan change already applied. A plan changes only through this path, never because a tool, a widget or a page says someone paid.
+
 ## 13. Rate limits and the audit log
 
 **Rate limits** (`src/user-state.ts`, `RATE_LIMITS`).

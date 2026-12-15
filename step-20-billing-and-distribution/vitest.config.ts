@@ -52,6 +52,11 @@ export default defineConfig({
           BETTER_AUTH_SECRET: "test-only-secret-not-used-anywhere-else-0123456789",
           // Step 18: seals confirmations (src/confirm.ts). Test-only too.
           REQUEST_STATE_KEY: "test-only-request-state-key-not-used-anywhere-else",
+          // Step 20: test-only Stripe values. The key never reaches Stripe
+          // (the tests pass a fake client); the webhook secret signs the
+          // tests' own events (test/billing.test.ts).
+          STRIPE_SECRET_KEY: "sk_test_testonlynotarealkey0000000000",
+          STRIPE_WEBHOOK_SECRET: "whsec_testonlynotarealsecret000000000",
           // Step 8: always the deterministic test embedder (src/embed.ts).
           EMBEDDINGS: "test",
           // A real database can't be faked here, so this one is your dev

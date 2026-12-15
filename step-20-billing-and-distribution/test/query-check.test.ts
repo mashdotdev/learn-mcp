@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
 const SOURCES = Object.entries(env.SOURCE_FILES);
 // SQL keywords are written in capitals in this project, which is how SQL is
 // told apart from prose such as a tool description saying "from customers".
-const BUSINESS_TABLE_USE = /\b(?:FROM|JOIN|INTO|UPDATE)\s+(?:categories|customers|products|orders|order_items|company_settings|company_playbook|policy_documents|policy_passages|imports|import_rows|reports|event_outbox)\b/;
+const BUSINESS_TABLE_USE = /\b(?:FROM|JOIN|INTO|UPDATE)\s+(?:categories|customers|products|orders|order_items|company_settings|company_playbook|policy_documents|policy_passages|imports|import_rows|reports|event_outbox|company_plans|checkout_sessions|stripe_events)\b/;
 // The company as a query parameter: `org_id = $1`, `p.org_id = $2::text`...
 const COMPANY_PARAMETER = /\borg_id\s*=\s*\$\d/;
 // INSERT ... VALUES names org_id as a column instead.
@@ -46,11 +46,14 @@ describe("query check", () => {
       expect(body, `${file} imports pg`).not.toMatch(/from\s+["']pg["']/);
       expect(body, `${file} opens its own connection`).not.toMatch(/new\s+Client\s*\(/);
       expect(body, `${file} uses withDb, which sets no company`).not.toMatch(/\bwithDb\b/);
-      // Only forTenant (and the Db type) may come from db.ts.
+      // Only forTenant (and the Db type) may come from db.ts. Step 20 adds
+      // forSharedRecords (forTenant aimed at the shared database, for the
+      // billing tables) and forLookup (the Stripe webhook's one lookup as a
+      // service identity), both in db.ts, both with their own transaction.
       for (const [, names] of body.matchAll(/import\s+(?:type\s+)?\{([^}]*)\}\s+from\s+["']\.\/db["']/g)) {
         const imported = names!.split(",").map((n) => n.replace(/\btype\b/, "").trim()).filter(Boolean);
         for (const name of imported) {
-          expect(["forTenant", "Db", "TenantContext"], `${file} imports ${name} from ./db`).toContain(name);
+          expect(["forTenant", "forSharedRecords", "forLookup", "Db", "TenantContext"], `${file} imports ${name} from ./db`).toContain(name);
         }
       }
     }
@@ -71,10 +74,20 @@ describe("query check", () => {
   });
 
   it("names the company in every query that touches a business table", () => {
+    // Step 20: the Stripe webhook's two lookups (LOOKUPS in src/billing.ts)
+    // are the exception, by design: they find which company a Checkout
+    // session or a subscription belongs to, so there is no company to name
+    // yet. They run only through forLookup, as the stockroom_billing role,
+    // which sees at most the one row with that ID (migration 0020).
+    const LOOKUPS = [
+      '"SELECT org_id FROM checkout_sessions WHERE session_id = $1"',
+      '"SELECT org_id FROM company_plans WHERE stripe_subscription_id = $1"',
+    ];
     const offenders: string[] = [];
     for (const [file, code] of SOURCES) {
       for (const literal of stringLiterals(code)) {
         if (!BUSINESS_TABLE_USE.test(literal)) continue;
+        if (file === "billing.ts" && LOOKUPS.includes(literal)) continue;
         if (COMPANY_PARAMETER.test(literal) || INSERT_WITH_COMPANY.test(literal)) continue;
         offenders.push(`${file}: ${literal.replace(/\s+/g, " ").slice(0, 120)}`);
       }

@@ -68,6 +68,8 @@ describe("the limit on write tools", () => {
       submit_draft: {},
       update_company_playbook: { monthly_revenue_target: 1 },
       update_company_settings: { sales_threshold: 1 },
+      // Step 20: refused by the limit before it could reach Stripe.
+      upgrade_plan: { plan: "team" },
     };
     const { result } = await callMethod<{ tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] }>(user.token, "tools/list");
     const listed = result!.tools.filter((t) => t.annotations?.readOnlyHint !== true).map((t) => t.name);

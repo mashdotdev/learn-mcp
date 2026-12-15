@@ -19,7 +19,9 @@
 import { createExecutionContext, createMessageBatch, getQueueResult } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import Stripe from "stripe";
 import { createAuth } from "../../src/auth";
+import { type StripeApi, useStripeForTests } from "../../src/billing";
 import { removeMember } from "../../src/company";
 import { forTenant } from "../../src/db";
 import { copyDemoData } from "../../src/demo-data";
@@ -620,8 +622,84 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "submit_draft",
       "update_company_playbook",
       "update_company_settings",
+      "upgrade_plan",
       "view_draft",
     ]);
+  });
+
+  // --- 1b2. Billing (step 20) ----------------------------------------------------
+  // Both companies' billing records live in the shared database, even B's,
+  // whose business data is dedicated. Each company starts a Checkout through
+  // /mcp with the other's IDs smuggled in; each session must be recorded
+  // against the caller's company, and a completed session must change only
+  // the company that created it, whatever its metadata says.
+  it("billing: a Checkout is recorded for the caller's company, and its payment changes only that company's plan", async () => {
+    const created: string[] = [];
+    const restore = useStripeForTests({
+      prices: { list: async ({ lookup_keys }: { lookup_keys: string[] }) => ({ data: [{ id: `price_${lookup_keys[0]}`, lookup_key: lookup_keys[0] }] }) },
+      checkout: {
+        sessions: {
+          create: async () => {
+            const id = `cs_test_${crypto.randomUUID().replace(/-/g, "")}`;
+            created.push(id);
+            return { id, url: `https://checkout.stripe.com/c/pay/${id}` };
+          },
+          expire: async (id: string) => ({ id }),
+        },
+      },
+      // A fake with only the calls billing.ts makes, so the cast is deliberate.
+    } as unknown as StripeApi);
+    const billingRows = (orgId: string) =>
+      withOwnerDb(async (db) => ({
+        sessions: (await db.query<{ session_id: string }>("SELECT session_id FROM checkout_sessions WHERE org_id = $1", [orgId])).rows.map((r) => r.session_id),
+        plan: (await db.query<{ plan_id: string }>("SELECT plan_id FROM company_plans WHERE org_id = $1", [orgId])).rows[0]?.plan_id ?? null,
+      }));
+    try {
+      const sessionOf: Record<Side, string> = { A: "", B: "" };
+      for (const [self, them, plan] of [[a, b, "team"], [b, a, "enterprise"]] as const) {
+        const smuggled = { org_id: them.orgId, orgId: them.orgId, company: them.orgId, user_id: them.userId, tenant: them.orgId };
+        const reply = await callTool(self.token, "upgrade_plan", { plan, ...smuggled });
+        expect(reply.result?.isError, JSON.stringify(reply.result?.content)).toBeFalsy();
+        expect(reply.result?.structuredContent).toMatchObject({ kind: "checkout", plan });
+        sessionOf[self === a ? "A" : "B"] = created.at(-1) ?? "";
+      }
+      // Each session is stored once, against the company that asked for it.
+      expect((await billingRows(a.orgId)).sessions).toEqual([sessionOf.A]);
+      expect((await billingRows(b.orgId)).sessions).toEqual([sessionOf.B]);
+
+      // A's session completes, with metadata naming B. Only A changes.
+      const payload = JSON.stringify({
+        id: `evt_${crypto.randomUUID().replace(/-/g, "")}`,
+        object: "event",
+        created: Math.floor(Date.now() / 1000),
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: sessionOf.A,
+            object: "checkout.session",
+            mode: "subscription",
+            status: "complete",
+            payment_status: "paid",
+            subscription: `sub_${crypto.randomUUID().replace(/-/g, "")}`,
+            customer: `cus_${crypto.randomUUID().replace(/-/g, "")}`,
+            metadata: { orgId: b.orgId },
+            client_reference_id: b.orgId,
+          },
+        },
+      });
+      const header = await Stripe.webhooks.generateTestHeaderStringAsync({ payload, secret: env.STRIPE_WEBHOOK_SECRET, cryptoProvider: Stripe.createSubtleCryptoProvider() });
+      const response = await exports.default.fetch(`${BASE}/stripe/webhook`, { method: "POST", headers: { "content-type": "application/json", "stripe-signature": header }, body: payload });
+      expect(await response.json()).toEqual({ received: true, outcome: "applied" });
+      expect((await billingRows(a.orgId)).plan).toBe("team");
+      expect((await billingRows(b.orgId)).plan).toBeNull();
+    } finally {
+      restore();
+      await withOwnerDb(async (db) => {
+        for (const t of ["stripe_events", "checkout_sessions", "company_plans"]) {
+          await db.query(`DELETE FROM ${t} WHERE org_id = ANY($1::text[])`, [[a.orgId, b.orgId]]);
+        }
+      });
+    }
   });
 
   // --- 1c. Events (step 15) ------------------------------------------------------

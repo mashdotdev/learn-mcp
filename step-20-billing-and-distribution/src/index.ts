@@ -6,6 +6,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { createInsufficientScopeError } from "better-auth/oauth2";
 import { z } from "zod";
 import { type Auth, createAuth, ORG_CLAIM } from "./auth";
+import { BillingNotConfigured, handleStripeWebhook, startCheckout } from "./billing";
 import { inviteMember, listMyCompanies, removeMember } from "./company";
 import { confirmationInput, confirmFirst } from "./confirm";
 import { q as quoted, UNTRUSTED_FIELDS, UNTRUSTED_META_KEY, UNTRUSTED_NOTICE } from "./untrusted";
@@ -19,6 +20,7 @@ import { LIMITS, PassageError, splitIntoPassages } from "./passages";
 import { findPolicyDocument, replacePolicyDocument } from "./policy-documents";
 import { findCompanyMember, listCompanyMembers } from "./members";
 import { renderPage } from "./pages";
+import { formatPrice, PLAN_IDS } from "./plans";
 import { type CreatedOrder, createOrder, type CreateOrderResult, decodeCursor, listOrders, type NewOrderInput, ruleRefusal } from "./orders";
 import {
   answerQuestion,
@@ -1910,6 +1912,102 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     }),
   );
 
+  // --- Step 20: paying for a plan, outside the chat -------------------------
+  // The server creates the Stripe Checkout session for the company in the
+  // verified token and records it in Neon; the user pays on Stripe's page.
+  // The plan changes only when Stripe's signed webhook says so
+  // (src/billing.ts), never because this tool or the user says it was paid.
+  server.registerTool(
+    "upgrade_plan",
+    {
+      title: "Upgrade the company's Stockroom plan",
+      description:
+        "Start paying for a Stockroom plan for the user's company, or switch to another plan. Admins only. " +
+        "Returns a secure Stripe link for the user to open in their browser: payment happens on Stripe's page, never in the chat, so never ask the user for card details. " +
+        "The plan changes only after Stripe confirms the payment, usually within a minute; until then, don't tell the user the plan has changed. " +
+        `Plans: ${PLAN_IDS.join(", ")}; the result links to the page comparing them.`,
+      inputSchema: z.object({
+        plan: z.enum(PLAN_IDS, { error: `plan must be one of: ${PLAN_IDS.join(", ")}.` }).describe("The plan to pay for: starter, team or enterprise."),
+      }),
+      outputSchema: z.object({
+        kind: z.enum(["checkout", "portal", "already"]).describe("checkout: a new subscription; portal: a change to the current one; already: nothing to do."),
+        plan: z.string().describe("The plan asked for."),
+        price: z.string().describe("Its price, per company per month."),
+        url: z.string().optional().describe("The Stripe page for the user to open. Absent when kind is 'already'."),
+        trial_days: z.number().int().optional().describe("Free trial days included, if any."),
+        expires_at: z.string().optional().describe("When the Checkout link stops working (ISO 8601, UTC)."),
+        plans_page: z.string().describe("The page comparing every plan."),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        // Starts a payment page; nothing is charged or changed until the user
+        // pays on Stripe and Stripe confirms.
+        destructiveHint: false,
+        // Each call makes a new Checkout session.
+        idempotentHint: false,
+        // Talks to Stripe.
+        openWorldHint: true,
+      },
+    },
+    safelyWrite("upgrade_plan", ctx, async ({ plan }) => {
+      // Only an admin pays for the company. The company's creator is an
+      // admin here (src/auth.ts: creatorRole), so admin covers "the owner".
+      if (ctx.role !== "admin") return forbiddenForMembers("change the company's plan");
+      const plansPage = `${env.BETTER_AUTH_URL}/plans`;
+      let start;
+      try {
+        start = await startCheckout(ctx, plan);
+      } catch (err) {
+        // A setup problem (no key, a live key, prices not created) says
+        // what to fix; anything else goes to safely()'s generic answer.
+        if (err instanceof BillingNotConfigured) {
+          return toolError(`Payments aren't set up on this Stockroom server yet, so nothing was started. Tell the user that whoever runs the server must finish the Stripe setup. (${err.message})`);
+        }
+        throw err;
+      }
+      const price = formatPrice(start.plan);
+      if (start.kind === "already") {
+        return {
+          content: [{ type: "text", text: `The company is already on the ${start.plan.name} plan (${price}, status ${start.status}). Nothing to pay.` }],
+          structuredContent: { kind: start.kind, plan: start.plan.id, price, plans_page: plansPage },
+        };
+      }
+      if (start.kind === "portal") {
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `To switch from ${start.from.name} to ${start.plan.name} (${price}), ask the user to open this Stripe page and confirm the change: ${start.url} ` +
+                "Stripe shows any price difference before they confirm. The plan changes once Stripe confirms.",
+            },
+          ],
+          structuredContent: { kind: start.kind, plan: start.plan.id, price, url: start.url, plans_page: plansPage },
+        };
+      }
+      const trial = start.trialDays ? ` It starts with a ${start.trialDays}-day free trial.` : "";
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `Ask the user to open this secure Stripe Checkout page to pay for the ${start.plan.name} plan (${price}):${trial} ${start.url} ` +
+              `The link works until ${start.expiresAt}. Card details go only to Stripe, never through the chat. The plan changes once Stripe confirms the payment.`,
+          },
+        ],
+        structuredContent: {
+          kind: start.kind,
+          plan: start.plan.id,
+          price,
+          url: start.url,
+          ...(start.trialDays ? { trial_days: start.trialDays } : {}),
+          expires_at: start.expiresAt,
+          plans_page: plansPage,
+        },
+      };
+    }),
+  );
+
   // --- Widgets (step 9): the ui:// resources tools point to ---------------
   registerWidgets(server);
 
@@ -2186,7 +2284,11 @@ export default {
     if (pathname.startsWith("/api/auth/") || pathname.startsWith("/.well-known/")) {
       return getAuth().handler(request);
     }
-    // The sign-in, choose-company and consent pages.
+    // Step 20: Stripe's webhook. No token, because Stripe can't sign in: the
+    // signature, checked first thing in src/billing.ts, is the authentication.
+    if (pathname === "/stripe/webhook") return handleStripeWebhook(request);
+    // The sign-in, choose-company and consent pages, and (step 20) /plans
+    // and /billing/done.
     const page = renderPage(pathname);
     if (page) return page;
     // Every MCP request needs a valid token, except a browser's CORS

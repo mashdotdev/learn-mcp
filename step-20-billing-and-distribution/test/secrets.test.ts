@@ -27,7 +27,7 @@ const LEAKS: [string, RegExp][] = [
 
 // The secrets the Worker is given, by binding name. None may be a "var" in
 // wrangler.jsonc (vars are committed and shown in the dashboard).
-const SECRET_BINDINGS = ["BETTER_AUTH_SECRET", "BETTER_AUTH_SECRETS", "REQUEST_STATE_KEY", "HYPERDRIVE_URL", "HYPERDRIVE_ENT_RETAILER_URL", "DATABASE_URL", "DATABASE_URL_ENT_RETAILER"];
+const SECRET_BINDINGS = ["BETTER_AUTH_SECRET", "BETTER_AUTH_SECRETS", "REQUEST_STATE_KEY", "HYPERDRIVE_URL", "HYPERDRIVE_ENT_RETAILER_URL", "DATABASE_URL", "DATABASE_URL_ENT_RETAILER", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"];
 
 describe("no secret in the code or the committed config", () => {
   const files = {

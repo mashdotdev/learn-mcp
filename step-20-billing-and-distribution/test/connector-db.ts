@@ -1,6 +1,7 @@
 // Test-only: a raw connection as the connector role (the Worker's
 // HYPERDRIVE_URL secret), with NO company set and no transaction opened for you.
-// The server's code can't do this: src/db.ts only exports forTenant. The tests
+// The server's code can't do this: src/db.ts exports only forTenant (and, from
+// step 20, forLookup, which sets one lookup ID and no company). The tests
 // use it on purpose, to prove what the connector sees when a query runs
 // outside forTenant (nothing), and what a pooled connection keeps after a
 // transaction ends (no company).

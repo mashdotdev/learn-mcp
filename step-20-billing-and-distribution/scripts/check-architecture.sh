@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/check-architecture.sh
 #
-# Checks the five rules in ARCHITECTURE.md that a text search can check. It
+# Checks the six rules in ARCHITECTURE.md that a text search can check. It
 # is NOT a type checker and NOT a test: see "What this check cannot catch"
 # in ARCHITECTURE.md for what gets past it even when it reports success.
 # In particular, it cannot tell whether a KV/Durable Object call site got
@@ -104,6 +104,12 @@ check_excluding "db\\.ts" \
   "Rule 4: only db.ts imports \"pg\"" \
   "If only db.ts can import the driver, only db.ts can open a connection at all — that's what makes rule 1 possible. Import type { Db } from \"./db\" instead, and reach the database through forTenant."
 
+# --- Rule 6: only src/billing.ts talks to Stripe ---------------------------
+check_excluding "billing\\.ts" \
+  "from[[:space:]]+[\"']stripe[\"']|env\\.STRIPE_SECRET_KEY\\b|env\\.STRIPE_WEBHOOK_SECRET\\b" \
+  "Rule 6: only billing.ts imports \"stripe\" or reads the Stripe secrets" \
+  "The Stripe key can move money and the webhook secret decides which payments the server believes. Call a function in src/billing.ts instead of using Stripe or its secrets here."
+
 # --- Rule 5: no tool input schema has an orgId or userId field -------------
 INDEX="$SRC/index.ts"
 if [ ! -f "$INDEX" ]; then
@@ -126,5 +132,5 @@ if [ "$FAIL" -ne 0 ]; then
   exit 1
 fi
 
-echo "check-architecture: passed (5 rules checked; see ARCHITECTURE.md for what this cannot catch)."
+echo "check-architecture: passed (6 rules checked; see ARCHITECTURE.md for what this cannot catch)."
 exit 0

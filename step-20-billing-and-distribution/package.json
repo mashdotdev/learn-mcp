@@ -1,4 +1,4 @@
-﻿{
+{
   "name": "learn-mcp-step-20",
   "version": "0.1.0",
   "private": true,
@@ -28,6 +28,7 @@
     "auth:verify-email": "node scripts/verify-email.ts",
     "skills:check": "node scripts/check-skills.ts",
     "tenant:set-tier": "node --env-file-if-exists=.dev.vars scripts/set-tier.ts",
+    "stripe:setup": "node scripts/stripe-setup.ts",
     "check:architecture": "bash scripts/check-architecture.sh"
   },
   "dependencies": {
@@ -38,6 +39,7 @@
     "agents": "0.34.1",
     "better-auth": "1.7.29",
     "pg": "8.23.1",
+    "stripe": "23.3.0",
     "zod": "4.6.7"
   },
   "devDependencies": {

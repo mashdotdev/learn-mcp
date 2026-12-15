@@ -1,8 +1,8 @@
 -- 0019_sales_target_reached.sql
 --
--- RENAME sales.threshold_reached TO sales.target_reached (step 18)
+-- RENAME sales.threshold_reached TO sales.target_reached (step 17)
 --
--- The step 18 tool-choice evals showed the old name misled the model: the
+-- The step 17 tool-choice evals showed the old name misled the model: the
 -- event fires on the playbook's monthly_revenue_target, but "threshold" is
 -- the word company_settings uses for a single large order (sales_threshold).
 -- The new name says what it is. Its payload's field `threshold` becomes

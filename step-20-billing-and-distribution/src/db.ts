@@ -161,6 +161,70 @@ export async function forTenant<T>(
   });
 }
 
+// STOCKROOM'S OWN RECORDS ABOUT A COMPANY (step 20, migration 0020).
+//
+// A company's plan, its Checkout sessions and the Stripe events already
+// processed are Stockroom's records about its customer, not the customer's
+// business data, so they live in the shared database for every company,
+// enterprise ones too. forSharedRecords is forTenant aimed there: the same
+// transaction, the same company setting, the same row-level security. Only
+// the router (this file) names the database, so billing code never does.
+const SHARED_DB = "HYPERDRIVE";
+
+export function forSharedRecords<T>(
+  orgId: string,
+  fn: (db: Db) => Promise<T>,
+  options: { readOnly?: boolean } = {},
+): Promise<T> {
+  return forTenant({ orgId, dbBinding: SHARED_DB }, fn, options);
+}
+
+// THE ONE QUERY WITH NO COMPANY SET (step 20, migration 0020).
+//
+// Stripe's webhook arrives with no signed-in user, so it has no company to
+// pass to forTenant, and under forced row-level security the connector sees
+// no rows at all. It still has to find which company a Checkout session or a
+// subscription belongs to, from our own record. forLookup lets a service
+// identity do exactly that, and nothing more:
+//
+//   BEGIN READ ONLY
+//   SET LOCAL ROLE stockroom_billing                    -- the identity's role
+//   SELECT set_config('app.lookup_key', $1, true)       -- the one ID to find
+//   ...the lookup...                                    -- its policies show at
+//   COMMIT                                              -- most that ID's rows
+//
+// No tenant is set, so no company policy matches; the role's own policies
+// (0020) show only rows whose session or subscription ID is the lookup key,
+// and only their org_id and ID columns. Read-only, like any lookup. The
+// caller then sets the company it found (forSharedRecords) before it changes
+// anything. Always the shared database, where the billing tables are.
+export async function forLookup<T>(as: ServiceIdentity, lookupKey: string, fn: (db: Db) => Promise<T>): Promise<T> {
+  const dbBinding = SHARED_DB;
+  // An empty key would match nothing anyway, but say so rather than connect.
+  if (!lookupKey) throw new Error("forLookup needs the ID to look up.");
+  const connectionString = connectionStringFor(dbBinding);
+  console.log(JSON.stringify({ event: "db_lookup", actor: as.id, db: dbBinding }));
+  return tracing.enterSpan("db.forLookup", async (span) => {
+    span.setAttributes({ "stockroom.db": dbBinding, "stockroom.service_identity": as.dbRole, "stockroom.read_only": true });
+    return withDb(connectionString, as.id, async (db) => {
+      await db.query("BEGIN READ ONLY");
+      try {
+        await db.query(`SET LOCAL ROLE ${as.dbRole}`);
+        await db.query("SELECT set_config('app.lookup_key', $1, true), set_config('statement_timeout', '5000', true)", [lookupKey]);
+        const result = await fn(db);
+        await db.query("COMMIT");
+        return result;
+      } catch (err) {
+        await db.query("ROLLBACK").catch(() => undefined);
+        const e = err as { name?: string };
+        span.recordException({ name: e.name ?? "Error" });
+        span.setStatus({ code: "error" });
+        throw err;
+      }
+    });
+  });
+}
+
 // Opens one connection, runs `fn`, always closes it. Not exported: a query
 // run here directly would have no company set, so row-level security would
 // show it nothing. Everything goes through forTenant above.

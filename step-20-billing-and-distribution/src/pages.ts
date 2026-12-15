@@ -2,13 +2,16 @@
 //   /sign-in         sign in, or create an account
 //   /choose-company  pick a company (only for people in more than one)
 //   /consent         allow or deny the AI app
-// and one more, outside the connection flow:
+// and, outside the connection flow:
 //   /accept-invitation  join a company an admin invited you to (step 7)
+//   /plans              the three plans and how to upgrade (step 20)
+//   /billing/done       where Stripe Checkout sends a payer back (step 20)
 //
 // Better Auth redirects to each page with a signed copy of the OAuth request
 // in the query string. The page sends that back unchanged as oauth_query, and
 // Better Auth checks the signature and answers with the next URL to go to.
 // Plain HTML and a small script, so there's nothing to build or bundle.
+import { formatPrice, PLANS } from "./plans";
 import { SCOPE_DESCRIPTIONS } from "./scopes";
 
 const PAGES: Record<string, { title: string; body: string; script: string }> = {
@@ -128,6 +131,35 @@ const PAGES: Record<string, { title: string; body: string; script: string }> = {
       document.getElementById("allow").onclick = () => run(() => post("/oauth2/consent", { accept: true }));
       document.getElementById("deny").onclick = () => run(() => post("/oauth2/consent", { accept: false }));`,
   },
+  // Step 20: the plans page that every "limit reached" or "no plan" message
+  // links to. It only describes the plans: payment starts from the chat
+  // (upgrade_plan, for an admin), which creates a Checkout session on the
+  // server for the signed-in company, never from a page anyone could open.
+  "/plans": {
+    title: "Stockroom plans",
+    body: `
+      <h1>Stockroom plans</h1>
+      <p class="muted">Prices are per company, per month. Limits reset on the 1st of each month (UTC).</p>
+      <table>
+        <tr><th>Plan</th><th>Price</th><th>Tool calls</th><th>AI searches</th><th>Report-months</th><th>Import rows</th></tr>
+        ${Object.values(PLANS)
+          .map(
+            (p) =>
+              `<tr><td>${p.name}${p.trialDays ? ` (${p.trialDays}-day trial)` : ""}${p.dedicatedDatabase ? " with its own database" : ""}</td><td>${formatPrice(p)}</td><td>${p.limits.toolCalls.toLocaleString("en-US")}</td><td>${p.limits.aiSearches.toLocaleString("en-US")}</td><td>${p.limits.reportMonths}</td><td>${p.limits.importRows.toLocaleString("en-US")}</td></tr>`,
+          )
+          .join("")}
+      </table>
+      <p>To upgrade, an admin of your company asks the AI app: <em>"Upgrade Stockroom to the Team plan."</em> Stockroom opens a secure Stripe Checkout page in your browser. Card details go only to Stripe, never through the chat.</p>`,
+    script: "",
+  },
+  "/billing/done": {
+    title: "Payment received",
+    body: `
+      <h1>Thank you</h1>
+      <p>Stripe has your payment details. Your company's plan changes as soon as Stripe confirms the payment, usually within a minute.</p>
+      <p class="muted">You can close this tab and go back to your chat. Ask "what plan are we on?" to check.</p>`,
+    script: "",
+  },
   // Step 7: where an invitee accepts an invitation an admin made with the
   // invite_member tool (the admin sends them this link; the server sends no
   // email). The person signs in here, in their browser, and accepting goes
@@ -244,7 +276,9 @@ const STYLE = `
   input { display: block; width: 100%; box-sizing: border-box; padding: .5rem; margin-top: .25rem; font: inherit; }
   button { display: block; width: 100%; padding: .6rem; margin: .5rem 0; font: inherit; cursor: pointer; }
   .muted { opacity: .75; }
-  #error, .warning { color: #d33; }`;
+  #error, .warning { color: #d33; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; margin: 1rem 0; }
+  th, td { text-align: left; padding: .35rem .4rem; border-bottom: 1px solid color-mix(in srgb, currentColor 20%, transparent); }`;
 
 // Returns the page for this path, or null if the path isn't one of ours.
 export function renderPage(pathname: string): Response | null {

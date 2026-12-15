@@ -104,6 +104,14 @@ The context will be `TenantContext { orgId, userId, role, tier, requestId }`. It
 | Rate limits | Better Auth limits its `/api/auth` endpoints per IP address only. | Per-company limits with a per-person limit inside them, in step 11 (Durable Objects). |
 | Background work and Durable Objects | None yet. | Prompt 3 adds `TenantEnvelope { orgId, userId, requestId }` and `tenantObjectName(ctx)`. Every handler re-checks the envelope before touching data. |
 
+## Billing records (step 20)
+
+A company's plan (`company_plans`), the Checkout sessions the server created for it (`checkout_sessions`) and the Stripe events already processed (`stripe_events`) are Stockroom's records about its customer, not the customer's business data. So they live in the **shared** database for every company, enterprise ones included, reached through `forSharedRecords` in `src/db.ts` (forTenant aimed at the shared database). They are still business tables: `org_id` in every key, row-level security forced, one company policy for the connector, and every query names the company.
+
+- **Where the company comes from.** For a Checkout, from the verified token: `upgrade_plan` checks the caller is an admin and records the session against `ctx.orgId`. For a webhook, from that record only: the company of a session is the one that created it, and the company of a subscription is the one whose Checkout produced it. Stripe metadata and `client_reference_id` are never read.
+- **The one query with no company.** The webhook has no signed-in user, so forced row-level security shows it nothing. `forLookup` (`src/db.ts`) switches to the `stockroom_billing` service role for one read-only transaction and sets the one session or subscription ID to find. That role's policies show at most that ID's row, and only its `org_id` and ID columns (migration 0020). The webhook then sets the company it found and changes the plan as the connector.
+- **Proof.** `test/billing.test.ts` shows that a session created by company A applies to A even when its metadata names company B, and that the lookup role sees one row and can read nothing else. `test/role-check.test.ts` checks the role's policies and grants.
+
 ## Cross-tenant test results
 
 **Run on 2026-12-03, against the `step-07-dev` branches of both Neon projects. `npm test`: 13 files and 149 tests passed, none skipped. `npm run typecheck` passed.**
