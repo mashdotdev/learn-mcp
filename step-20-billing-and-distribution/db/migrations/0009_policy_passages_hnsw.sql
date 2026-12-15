@@ -1,0 +1,32 @@
+-- 0009: an HNSW index for search by meaning over policy passages (step 8).
+--
+-- What it is: HNSW (Hierarchical Navigable Small World) is a graph of every
+-- stored vector, each linked to its near neighbours. A search walks the graph
+-- towards the question's vector instead of measuring the distance to every
+-- row, so it reads a few hundred rows instead of all of them. It is
+-- approximate: it can, rarely, miss a true nearest neighbour. vector_cosine_ops
+-- builds it for the <=> (cosine distance) operator the search orders by.
+--
+-- When it matters: measured with EXPLAIN ANALYZE on the step-08-dev branch.
+-- At this bootcamp's size (a few dozen passages per company) Postgres reads
+-- the company's rows straight from the table and sorts them: well under a
+-- millisecond, and the planner rightly ignores this index. The index starts
+-- to pay off once a scan has to measure tens of thousands of vectors
+-- (4 KB each): that is a policy library of thousands of passages per
+-- database, not anything in this step. It is added now so the plan is ready
+-- and the migration exists in every tenant database before it is needed.
+--
+-- Tenancy: one graph holds every company's vectors in this database. The
+-- search still names the company and row-level security still filters every
+-- row, so the index can never return another company's passage; but an index
+-- scan finds the nearest vectors FIRST and filters by company after, so a
+-- small company in a big shared table could get fewer than 3 results. src/db.ts
+-- therefore turns on pgvector's iterative scan for each transaction
+-- (hnsw.iterative_scan = strict_order), which keeps walking the graph until
+-- enough of the caller's own rows are found, in exact distance order.
+--
+-- No CONCURRENTLY: the runner wraps each file in a transaction, where
+-- CREATE INDEX CONCURRENTLY isn't allowed. At this size the build takes
+-- milliseconds; on a large live table, build it CONCURRENTLY by hand instead.
+CREATE INDEX policy_passages_embedding_hnsw
+  ON policy_passages USING hnsw (embedding vector_cosine_ops);

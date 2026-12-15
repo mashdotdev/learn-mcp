@@ -1,0 +1,120 @@
+/* Shared look for every Stockroom widget. The host supplies its own design
+   tokens as CSS variables (--color-*, --font-*, --border-radius-*), applied by
+   useHostStyles, so a widget looks native in Claude and in ChatGPT. Each one
+   falls back to our own light or dark value for hosts that send none.
+
+   Light or dark follows the HOST's theme, which applyDocumentTheme writes as
+   data-theme on <html>, not the browser's preference: someone can run the
+   chat app dark on a light system. (We don't use light-dark() here: the CSS
+   minifier rewrites it to follow the browser's preference only.) Until the
+   host has said, the browser's preference is the best guess. */
+:root {
+  color-scheme: light;
+  --sr-fallback-bg: #ffffff;
+  --sr-fallback-bg-muted: #f5f5f4;
+  --sr-fallback-text: #1f1f1e;
+  --sr-fallback-text-muted: #5f5f5a;
+  --sr-fallback-border: #e2e2de;
+  --sr-fallback-accent: #2563eb;
+  --sr-fallback-danger: #b42318;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --sr-fallback-bg: #1f1f1e;
+  --sr-fallback-bg-muted: #2a2a28;
+  --sr-fallback-text: #f5f5f4;
+  --sr-fallback-text-muted: #b5b5ae;
+  --sr-fallback-border: #3a3a37;
+  --sr-fallback-accent: #7aa2ff;
+  --sr-fallback-danger: #ff8a80;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --sr-fallback-bg: #1f1f1e;
+    --sr-fallback-bg-muted: #2a2a28;
+    --sr-fallback-text: #f5f5f4;
+    --sr-fallback-text-muted: #b5b5ae;
+    --sr-fallback-border: #3a3a37;
+    --sr-fallback-accent: #7aa2ff;
+    --sr-fallback-danger: #ff8a80;
+  }
+}
+
+/* What the widgets use: the host's token if it sent one, else our fallback
+   for the current theme. Below the theme rules so these always win over
+   nothing and lose to nothing: they only read the variables above. */
+:root {
+  --sr-bg: var(--color-background-primary, var(--sr-fallback-bg));
+  --sr-bg-muted: var(--color-background-secondary, var(--sr-fallback-bg-muted));
+  --sr-text: var(--color-text-primary, var(--sr-fallback-text));
+  --sr-text-muted: var(--color-text-secondary, var(--sr-fallback-text-muted));
+  --sr-border: var(--color-border-primary, var(--sr-fallback-border));
+  --sr-accent: var(--color-text-info, var(--sr-fallback-accent));
+  --sr-danger: var(--color-text-danger, var(--sr-fallback-danger));
+  --sr-radius: var(--border-radius-md, 8px);
+  --sr-font: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+  --sr-font-mono: var(--font-mono, ui-monospace, "Cascadia Mono", monospace);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--sr-bg);
+  color: var(--sr-text);
+  font-family: var(--sr-font);
+  font-size: var(--font-text-sm-size, 14px);
+  line-height: var(--font-text-sm-line-height, 1.45);
+}
+
+/* The --sr-safe-* insets are set by use-stockroom-app.ts when the host
+   reports any (phones); elsewhere they are 0. */
+#root {
+  padding: calc(12px + var(--sr-safe-top, 0px)) calc(12px + var(--sr-safe-right, 0px))
+    calc(12px + var(--sr-safe-bottom, 0px)) calc(12px + var(--sr-safe-left, 0px));
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: var(--sr-bg-muted);
+  border: 1px solid var(--sr-border);
+  border-radius: var(--sr-radius);
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+/* Keyboard users must always see where they are. */
+:focus-visible {
+  outline: 2px solid var(--sr-accent);
+  outline-offset: 2px;
+}
+
+.sr-muted {
+  color: var(--sr-text-muted);
+}
+
+.sr-error {
+  color: var(--sr-danger);
+}
+
+/* In the accessibility tree, off the screen. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
