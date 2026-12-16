@@ -4,6 +4,9 @@
 // shortcuts, so the tests exercise the same path as a real connection.
 import { env, exports } from "cloudflare:workers";
 import { createAuth, ORG_CLAIM } from "../src/auth";
+import { companyUsage } from "../src/company-usage";
+import type { PlanId } from "../src/plans";
+import { withOwnerDb } from "./owner-db";
 
 // Matches BETTER_AUTH_URL in vitest.config.ts. Requests must come from this
 // origin, because Better Auth rejects cross-site POSTs.
@@ -91,7 +94,17 @@ export const ALL_SCOPES = "openid offline_access stockroom:read stockroom:write 
 
 // Signs up a brand-new user (which also creates their personal company) and
 // connects a client, returning the access token and who it is for.
-export async function connectNewUser(name = "Test User", scope = ALL_SCOPES): Promise<Connection> {
+//
+// Step 20: every tool call checks the company's plan, so the new company is
+// given one, as if Stripe's webhook had recorded it: Enterprise, whose limits
+// no test reaches by accident (and a 12-month report is under a quarter of
+// them, so it needs no confirmation). Pass { plan: null } for a company
+// with no plan, or another plan to test its limits.
+export async function connectNewUser(
+  name = "Test User",
+  scope = ALL_SCOPES,
+  { plan = "enterprise", status = "active" }: { plan?: PlanId | null; status?: string } = {},
+): Promise<Connection> {
   const call = browser();
   const reg = await call("/api/auth/oauth2/register", {
     json: {
@@ -145,8 +158,24 @@ export async function connectNewUser(name = "Test User", scope = ALL_SCOPES): Pr
     },
   });
   const claims = JSON.parse(atob(token.data.access_token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+  if (plan) await givePlan(claims.org_id, plan, status);
   // Every new company starts on the shared tier (its D1 tenants row).
   return { token: token.data.access_token, userId: claims.sub, orgId: claims.org_id, email, dbBinding: "HYPERDRIVE" };
+}
+
+// Records a plan for a company in the shared database, as the Stripe webhook
+// would, and gives the company's usage object the same copy, so its first
+// call doesn't spend a Neon round trip reading it back. Billing records live
+// in the shared database for every company.
+export async function givePlan(orgId: string, plan: PlanId, status = "active") {
+  await withOwnerDb((db) =>
+    db.query(
+      `INSERT INTO company_plans (org_id, plan_id, status) VALUES ($1, $2, $3)
+       ON CONFLICT (org_id) DO UPDATE SET plan_id = EXCLUDED.plan_id, status = EXCLUDED.status, updated_at = now()`,
+      [orgId, plan, status],
+    ),
+  );
+  await companyUsage({ orgId }).setPlan(plan, status);
 }
 
 // Changes a member's role directly in D1, as an admin screen would.

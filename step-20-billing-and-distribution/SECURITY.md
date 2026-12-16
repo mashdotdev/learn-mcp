@@ -451,6 +451,8 @@ Do this after a suspected key leak, or after `BETTER_AUTH_SECRET` has been rotat
 
 The webhook (`POST /stripe/webhook`) needs no token because Stripe can't sign in: its signature is the authentication. The server checks it on the raw body before reading anything, refuses a timestamp more than 5 minutes off (a captured request can't be replayed later), answers a bad signature with a bare 400, processes each event ID once, and ignores an event older than the plan change already applied. A plan changes only through this path, never because a tool, a widget or a page says someone paid.
 
+**Payment stays outside the chat.** When the user asks to upgrade, `upgrade_plan` returns `input_required` with a **URL-mode** elicitation that opens Stripe's page in their browser: never a form, which the spec forbids for payment details. Its `requestState` is sealed by the step 16 codec (`src/confirm.ts`) and bound to the company, user, tool and arguments, so a retry from anyone else, or for another plan, is refused and starts nothing. The user's answer only says whether the page was opened; it is never taken as payment. A client without URL mode gets the plain link. The plans widget has no checkout, only a button that opens the plans page.
+
 ## 13. Rate limits and the audit log
 
 **Rate limits** (`src/user-state.ts`, `RATE_LIMITS`).
@@ -465,7 +467,8 @@ The webhook (`POST /stripe/webhook`) needs no token because Stripe can't sign in
   | `read` | 120 | Every other tool, and every other MCP request (`tools/list`, `tasks/get`, `events/poll`, the skills ...) |
 
 - A tool over its limit gets a tool error saying which limit, that nothing was done, and when to try again. Another method gets HTTP 429, `Retry-After` and a JSON-RPC error.
-- Still open (risk 6): no limit per IP before sign-in, and no quota per company. Both are planned with step 20's per-company plans.
+- Step 20 adds a **monthly quota per company**, by plan: tool calls, searches by meaning, report-months and import rows, counted in the company's `CompanyUsage` Durable Object (`src/plan-check.ts`). A call refused by it is audited as `plan_limited` (migration 0021). An action that uses over a quarter of a month's limit, such as a year-long report on Team, asks the user first with a form-mode confirmation that says how much it uses.
+- Still open (risk 6): no limit per IP before sign-in.
 
 **Audit log** (migration 0018, `src/audit.ts`).
 

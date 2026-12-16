@@ -109,7 +109,10 @@ export default defineConfig({
   ],
   // The first run on a fresh clone pre-bundles dependencies and can pass 5 s.
   test: {
-    testTimeout: 30_000,
+    // Step 20: 60 s, was 30. Every test company is now given a plan in Neon
+    // (test/oauth.ts, givePlan), one more round trip from a laptop per
+    // company, which pushed the longest Neon tests past 30 s.
+    testTimeout: 60_000,
     // beforeAll/afterAll create and delete whole test companies on Neon
     // (the data matrix copies the demo data twice), many round trips from a
     // laptop while other test files run at the same time.

@@ -65,7 +65,7 @@
       "id": "879923e2b02a4ee3bf9421f808b0a6a5",
     },
   ],
-  // Durable Objects (steps 11 and 15). Class names are the same in every
+  // Durable Objects (steps 11, 15 and 20). Class names are the same in every
   // environment; each environment's Worker is a separate deployment, so
   // object state is isolated per environment automatically. Names are built
   // from the tenant helpers (org:<orgId>:user:<userId>, org:<orgId>).
@@ -73,6 +73,7 @@
     "bindings": [
       { "name": "USER_STATE", "class_name": "UserState" },
       { "name": "COMPANY_EVENTS", "class_name": "CompanyEvents" },
+      { "name": "COMPANY_USAGE", "class_name": "CompanyUsage" },
     ],
   },
   // Tells Cloudflare about new Durable Object classes, with SQLite storage
@@ -81,6 +82,8 @@
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["UserState"] },
     { "tag": "v2", "new_sqlite_classes": ["CompanyEvents"] },
+    // Step 20: monthly usage per company (src/company-usage.ts).
+    { "tag": "v3", "new_sqlite_classes": ["CompanyUsage"] },
   ],
   // Outbox sweeper cron: every 5 minutes, publishes events whose queue
   // message was lost, and deletes events older than 7 days. One of the 5
@@ -223,6 +226,7 @@
         "bindings": [
           { "name": "USER_STATE", "class_name": "UserState" },
           { "name": "COMPANY_EVENTS", "class_name": "CompanyEvents" },
+          { "name": "COMPANY_USAGE", "class_name": "CompanyUsage" },
         ],
       },
       "ai": {
@@ -303,6 +307,7 @@
         "bindings": [
           { "name": "USER_STATE", "class_name": "UserState" },
           { "name": "COMPANY_EVENTS", "class_name": "CompanyEvents" },
+          { "name": "COMPANY_USAGE", "class_name": "CompanyUsage" },
         ],
       },
       "ai": {
@@ -333,13 +338,16 @@
   //   DATABASE_URL_ENT_RETAILER -> step-20-dev branch (enterprise,
   //                              learn-mcp-ent-retailer-2)
   //
-  // Neon branches per environment, each created from step 19's branch of the
-  // same environment, so a step 20 migration never breaks step 19 while it
-  // is graded:
-  //   learn-mcp-2:        step-20-dev, step-20-staging, step-20 (= production)
-  //   ent-retailer-2:     step-20-dev, step-20-staging, step-20 (= production)
-  // Both projects are near the Neon free-plan limit of 10 branches: delete
-  // graded steps' branches in the Neon Console first (docs/costs-and-cleanup.md).
+  // Neon branches per environment. Dev stays beside steps 13 to 19; staging
+  // and production moved to two new projects, because learn-mcp-2 reached the
+  // Free plan's 10 branches and none of its branches can be deleted without
+  // deleting step-20-dev (a branch with children can't be deleted). Their
+  // schema was built from scratch by db:migrate:all (0001 to 0021).
+  //   dev:         learn-mcp-2 / step-20-dev, learn-mcp-ent-retailer-2 / step-20-dev
+  //   staging:     learn-mcp-3 / step-20-staging, learn-mcp-ent-retailer-3 / step-20-staging
+  //   production:  learn-mcp-3 / step-20, learn-mcp-ent-retailer-3 / step-20
+  // Owner strings: .dev.vars (dev), .dev.vars.staging, .dev.vars.prod, all
+  // git-ignored. Step 21 (the capstone) starts its own new project.
   // The REPLACE_ME_* IDs above are filled in from `wrangler d1 create` and
   // `wrangler kv namespace create` when this step's resources are created.
 }

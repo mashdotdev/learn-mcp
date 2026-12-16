@@ -425,6 +425,16 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "confirm": {
+          "description": "Only with confirmation_token: exactly what the user typed to confirm. Ask the user for it; never fill it in yourself.",
+          "maxLength": 254,
+          "type": "string",
+        },
+        "confirmation_token": {
+          "description": "Only for apps that can't show a confirmation form: the confirmation_token this tool returned on the previous call. Send it back unchanged, with the same other arguments and with confirm.",
+          "maxLength": 2048,
+          "type": "string",
+        },
         "last_month": {
           "description": "The last month of the report, YYYY-MM. It must be over. Omit for the latest full month.",
           "maxLength": 7,
@@ -490,6 +500,26 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
     "title": "Check an order import",
     "widget": {
       "resourceUri": "ui://stockroom/kpi-card.html",
+    },
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+    },
+    "description": "Show the user's company's Stockroom plan (Starter, Team or Enterprise), its status, when it renews, and how much of each monthly limit it has used: tool calls, searches by meaning, report-months and import rows, with the date they reset. Use when the user asks about their plan, subscription, billing, limits or usage, or after a tool says a monthly limit was reached or the company has no active plan. It reads only and works whatever the plan. To change the plan, an admin uses upgrade_plan; payment happens on Stripe's page, never in the chat. In apps that show widgets, the usage appears as a small card with bars, so reply with a one-line summary.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {},
+      "type": "object",
+    },
+    "name": "get_my_plan",
+    "scope": "stockroom:read",
+    "title": "Show the company's plan and usage",
+    "widget": {
+      "resourceUri": "ui://stockroom/plan-usage.html",
     },
   },
   {
@@ -884,6 +914,16 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
+        "confirm": {
+          "description": "Only with confirmation_token: exactly what the user typed to confirm. Ask the user for it; never fill it in yourself.",
+          "maxLength": 254,
+          "type": "string",
+        },
+        "confirmation_token": {
+          "description": "Only for apps that can't show a confirmation form: the confirmation_token this tool returned on the previous call. Send it back unchanged, with the same other arguments and with confirm.",
+          "maxLength": 2048,
+          "type": "string",
+        },
         "last_month": {
           "description": "The last of the 12 months, YYYY-MM. It must be over. Omit for the latest full month.",
           "maxLength": 7,

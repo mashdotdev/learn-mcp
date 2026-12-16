@@ -37,7 +37,7 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { clientSupportsFormElicitation } from "./report-tasks";
+import { clientSupportsFormElicitation, clientSupportsUrlElicitation } from "./report-tasks";
 import type { TenantContext } from "./tenant";
 
 // How long a confirmation stays valid. Long enough to read the form and type
@@ -49,7 +49,7 @@ export const CONFIRM_KEY = "confirm";
 
 // Which path a seal was made for. It is part of the sealed payload, so a
 // form's requestState can't be sent back as a two-call token, or the reverse.
-type Via = "form" | "token";
+type Via = "form" | "token" | "url";
 interface Sealed {
   via: Via;
 }
@@ -296,4 +296,62 @@ async function ask(codec: ReturnType<typeof confirmationCodec>, request: ServerC
       structuredContent: { confirmation_required: true, summary: c.summary, confirm_word: c.word, confirmation_token: token, expires_at: expiresAt },
     },
   };
+}
+
+// --- Opening a link for the user (step 20, URL mode) -----------------------------
+//
+// For payment the user leaves the chat: the client opens a page (Stripe
+// Checkout) in their browser, and the chat never sees a card number. The
+// spec requires URL mode for this; a form must never ask for payment details.
+//
+// The first call returns `input_required` with a URL-mode elicitation and a
+// sealed `requestState`, minted by the same codec and bound to the same
+// company, user, tool and arguments as a confirmation. The client asks the
+// user whether to open the page, then retries the call with their answer.
+// That answer only says whether the page was opened: it is never taken as
+// proof of payment. The plan changes only when Stripe's webhook says so.
+//
+// A client that declared no URL support gets the link as plain text instead
+// (the tool's fallback), and so does a model that can't follow up.
+
+export const LINK_KEY = "open_link";
+
+export { clientSupportsUrlElicitation };
+
+export type LinkAnswer =
+  // The first call (or a retry with no answer yet): open the link.
+  | { kind: "ask" }
+  // The user answered the elicitation that this server sealed for this call.
+  | { kind: "answered"; action: "accept" | "decline" | "cancel" }
+  // The retry's seal didn't open: don't act on it.
+  | { kind: "refused"; result: CallToolResult };
+
+// On a retry, reads the user's answer to the link this call sent, after
+// checking the seal. On a first call, says to ask.
+export async function linkAnswer(tenant: TenantContext, request: ServerContext, tool: string, args: Record<string, unknown>): Promise<LinkAnswer> {
+  const state = request.mcpReq.requestState<unknown>();
+  const answered = request.mcpReq.inputResponses !== undefined && LINK_KEY in request.mcpReq.inputResponses;
+  if (state === undefined && !answered) return { kind: "ask" };
+  // refused() always builds an error result; only its type allows ok: true.
+  const deny = (why: Refusal): LinkAnswer => ({ kind: "refused", result: (refused(tool, why) as { result: CallToolResult }).result });
+  if (typeof state !== "string") return deny("missing");
+  const why = await open(confirmationCodec(await confirmationBinding(tenant, tool, args)), state, request, "url");
+  if (why) return deny(why);
+  const answer = inputResponse(request.mcpReq.inputResponses, LINK_KEY);
+  if (answer.kind !== "elicit") return { kind: "ask" };
+  return { kind: "answered", action: answer.action };
+}
+
+// Asks the client to open `url` for the user. Call only when
+// clientSupportsUrlElicitation(request.mcpReq) is true.
+export async function askToOpenLink(
+  tenant: TenantContext,
+  request: ServerContext,
+  link: { tool: string; args: Record<string, unknown>; message: string; url: string },
+): Promise<InputRequiredResult> {
+  const codec = confirmationCodec(await confirmationBinding(tenant, link.tool, link.args));
+  return inputRequired({
+    inputRequests: { [LINK_KEY]: inputRequired.elicitUrl({ message: link.message, url: link.url }) },
+    requestState: await codec.mint({ via: "url" }, request),
+  });
 }

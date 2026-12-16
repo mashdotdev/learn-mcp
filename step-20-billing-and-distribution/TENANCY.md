@@ -112,6 +112,15 @@ A company's plan (`company_plans`), the Checkout sessions the server created for
 - **The one query with no company.** The webhook has no signed-in user, so forced row-level security shows it nothing. `forLookup` (`src/db.ts`) switches to the `stockroom_billing` service role for one read-only transaction and sets the one session or subscription ID to find. That role's policies show at most that ID's row, and only its `org_id` and ID columns (migration 0020). The webhook then sets the company it found and changes the plan as the connector.
 - **Proof.** `test/billing.test.ts` shows that a session created by company A applies to A even when its metadata names company B, and that the lookup role sees one row and can read nothing else. `test/role-check.test.ts` checks the role's policies and grants.
 
+## Plans and monthly usage (step 20)
+
+Every tool call checks the company's plan and counts the call in its monthly usage, in `safely()` (`src/index.ts`, `src/plan-check.ts`), after the token, scope and rate-limit checks and before the tool runs.
+
+- **One counter per company.** Usage lives in the `CompanyUsage` Durable Object (`src/company-usage.ts`), named `org:<orgId>` with `tenantObjectName` from the verified company only, never from tool input. One company at its limit can never spend, block or read another's allowance.
+- **The plan comes from Neon.** The object keeps a copy of the company's plan from `company_plans`, re-read after 10 minutes (1 minute with no plan). The Stripe webhook drops the copy when it changes the plan, so the next call sees the change. Nothing the model, a widget or the user says changes it.
+- **Always open.** `get_my_plan`, `upgrade_plan` and `list_my_companies` skip the check, so a company with a lapsed plan can still see where it stands, pay, and switch company.
+- **Proof.** `test/plan-check.test.ts` covers the refusals, the limits, the webhook handover and the confirmations. The cross-tenant suite shows company A at its limit leaves company B working, and that `get_my_plan` shows each company only its own counts.
+
 ## Cross-tenant test results
 
 **Run on 2026-12-03, against the `step-07-dev` branches of both Neon projects. `npm test`: 13 files and 149 tests passed, none skipped. `npm run typecheck` passed.**

@@ -9,7 +9,8 @@ import { REASONS } from "../src/import-consumer";
 import { type ImportMessage, rowRanges } from "../src/imports";
 import worker from "../src/index";
 import { callTool } from "./mcp";
-import { type Connection, connectNewUser, removeMember, setRole } from "./oauth";
+import { type Connection, connectNewUser, givePlan, removeMember, setRole } from "./oauth";
+import { PLAN_LAPSED_REASON } from "../src/plan-check";
 import { withOwnerDb } from "./owner-db";
 
 const QUEUE = "learn-mcp-step-20-order-imports";
@@ -171,6 +172,16 @@ describe.skipIf(!env.DATABASE_URL)("the import consumer", () => {
       expect((await importOf(user)).status).toBe("refused");
     });
   }
+
+  // Step 20, prompt 5: the company cancels while its import waits in the
+  // queue. The consumer checks the plan before saving, so nothing is saved.
+  it("saves nothing when the company's plan is cancelled while the import is queued", async () => {
+    const { user, messages, orders } = await started("Cass Cancelled", csvOf(...Array.from({ length: 60 }, (_, i) => good(i + 1))));
+    await givePlan(user.orgId, "enterprise", "canceled");
+    expect(await deliver(QUEUE, messages)).toEqual({ acked: [0, 1], retried: [] });
+    expect(await importOf(user)).toEqual({ status: "refused", reason: PLAN_LAPSED_REASON });
+    expect(await ordersOf(user)).toBe(orders);
+  });
 
   it("retries only the message that hit a server problem, waiting longer each time", async () => {
     const broken = await started("Bea Broken", csvOf(good()));

@@ -16,6 +16,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import kpiCardHtml from "../widgets/dist/kpi-card.html";
 import orderFormHtml from "../widgets/dist/order-form.html";
 import ordersTableHtml from "../widgets/dist/orders-table.html";
+import planUsageHtml from "../widgets/dist/plan-usage.html";
 import salesChartHtml from "../widgets/dist/sales-chart.html";
 import taskStatusHtml from "../widgets/dist/task-status.html";
 
@@ -35,6 +36,7 @@ export const SALES_CHART_URI = "ui://stockroom/sales-chart.html";
 export const ORDER_FORM_URI = "ui://stockroom/order-form.html";
 export const TASK_STATUS_URI = "ui://stockroom/task-status.html";
 export const KPI_CARD_URI = "ui://stockroom/kpi-card.html";
+export const PLAN_USAGE_URI = "ui://stockroom/plan-usage.html";
 
 // Every widget the server serves. Add one entry per widget, built by
 // `npm run build:widgets`. The descriptions say when each one appears,
@@ -74,6 +76,13 @@ export const WIDGETS: Widget[] = [
     description:
       "The sales report status card (step 14), shown when get_report_status checks a report: its progress while the Workflow builds it (pages of orders read, the current step, or a wait for the user to confirm a long report), then the finished report: totals, revenue by month, top products and customers, and whether it is published.",
     html: taskStatusHtml,
+  },
+  {
+    name: "Plan and usage",
+    uri: PLAN_USAGE_URI,
+    description:
+      "The plan card (step 20), shown when get_my_plan answers a question about the company's plan or usage: the plan and its status, one bar per monthly limit (tool calls, searches by meaning, report-months, import rows) and when they reset, and a button that opens the plans page in the browser. It has no checkout: payment happens only on Stripe's page.",
+    html: planUsageHtml,
   },
 ];
 

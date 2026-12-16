@@ -80,6 +80,7 @@ export const TOOL_SCOPES: Readonly<Record<string, Scope>> = {
   bulk_import_orders: SCOPE.admin,
   // Step 20: starts a payment for the whole company. Also checks the admin role.
   upgrade_plan: SCOPE.admin,
+  get_my_plan: SCOPE.read,
   approve_report: SCOPE.admin,
   add_policy_document: SCOPE.admin,
 };

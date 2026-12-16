@@ -36,6 +36,23 @@ const Plan = z.object({
   dedicatedDatabase: z.boolean(),
 });
 export type Plan = z.infer<typeof Plan>;
+export type PlanLimits = Plan["limits"];
+
+// The Stripe subscription statuses that let a company use the server. past_due
+// keeps working while Stripe retries the card (its dunning emails tell the
+// customer); unpaid, canceled, paused and an unfinished Checkout don't.
+export const PLAN_USABLE_STATUSES = ["trialing", "active", "past_due"] as const;
+
+// What each limit is called in messages and the widget.
+export const METER_LABELS: Readonly<Record<keyof PlanLimits, string>> = Object.freeze({
+  toolCalls: "tool calls",
+  aiSearches: "searches by meaning",
+  reportMonths: "report-months",
+  importRows: "import rows",
+});
+
+// Above this share of a month's limit, one action asks the user first.
+export const LARGE_SHARE = 0.25;
 
 export const PLANS: Readonly<Record<PlanId, Plan>> = Object.freeze({
   starter: Plan.parse({

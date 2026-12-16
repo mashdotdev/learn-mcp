@@ -20,6 +20,7 @@ import { NonRetryableError } from "cloudflare:workflows";
 import { z } from "zod";
 import { type Db, forTenant } from "./db";
 import { getMembership } from "./members";
+import { PLAN_LAPSED_REASON, planStillActive } from "./plan-check";
 import { tenantForJob } from "./tenant";
 
 // One page is one step. On the free plan a step gets 10 ms of CPU, so Postgres
@@ -69,6 +70,8 @@ const CONFIRMATION_TIMEOUT = "24 hours";
 export const REPORT_REASONS = {
   tooManyOrders: `There are more than ${(PAGE_SIZE * MAX_PAGES).toLocaleString("en-US")} orders in this period, too many for one report.`,
   starterLeft: "The person who started it is no longer in the company.",
+  // Step 20 (src/plan-check.ts): the company cancelled while it was built.
+  planLapsed: PLAN_LAPSED_REASON,
   approverLostRole: "The person who approved it is no longer an admin of the company.",
   notApproved: `Nobody approved it within ${APPROVAL_TIMEOUT}.`,
   broke: "It couldn't be finished after several tries, because of a server problem.",
@@ -333,6 +336,12 @@ function saveReport(params: ReportParams, plan: Plan, totals: Computed): Promise
         params.reportId,
         REPORT_REASONS.starterLeft,
       ]);
+      return { status: "refused" };
+    }
+    // Step 20: and does the company still have a plan that lets it work? A
+    // cancellation while the report was being built stops it here, unsaved.
+    if (!(await planStillActive(params.tenant))) {
+      await db.query("UPDATE reports SET status = 'refused', reason = $3 WHERE org_id = $1 AND report_id = $2", [orgId, params.reportId, REPORT_REASONS.planLapsed]);
       return { status: "refused" };
     }
 

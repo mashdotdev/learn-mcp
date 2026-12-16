@@ -1,14 +1,16 @@
 import { env } from "cloudflare:workers";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
-import { type AuthInfo, type CallToolResult, McpServer } from "@modelcontextprotocol/server";
+import { type AuthInfo, type CallToolResult, McpServer, type ServerContext } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { createInsufficientScopeError } from "better-auth/oauth2";
 import { z } from "zod";
 import { type Auth, createAuth, ORG_CLAIM } from "./auth";
 import { BillingNotConfigured, handleStripeWebhook, startCheckout } from "./billing";
 import { inviteMember, listMyCompanies, removeMember } from "./company";
-import { confirmationInput, confirmFirst } from "./confirm";
+import { askToOpenLink, clientSupportsUrlElicitation, confirmationInput, confirmFirst, linkAnswer } from "./confirm";
+import { type Amounts, companyUsage, METERS } from "./company-usage";
+import { giveBack, isLargeShare, PLAN_EXEMPT_TOOLS, planRefusal, plansPageUrl, refreshPlan, shareText, usePlan } from "./plan-check";
 import { q as quoted, UNTRUSTED_FIELDS, UNTRUSTED_META_KEY, UNTRUSTED_NOTICE } from "./untrusted";
 import { CSV_COLUMNS, CSV_LIMITS, readOrdersCsv } from "./csv";
 import { forTenant } from "./db";
@@ -20,7 +22,7 @@ import { LIMITS, PassageError, splitIntoPassages } from "./passages";
 import { findPolicyDocument, replacePolicyDocument } from "./policy-documents";
 import { findCompanyMember, listCompanyMembers } from "./members";
 import { renderPage } from "./pages";
-import { formatPrice, PLAN_IDS } from "./plans";
+import { formatPrice, METER_LABELS, PLAN_IDS, PLAN_USABLE_STATUSES, PLANS } from "./plans";
 import { type CreatedOrder, createOrder, type CreateOrderResult, decodeCursor, listOrders, type NewOrderInput, ruleRefusal } from "./orders";
 import {
   answerQuestion,
@@ -71,7 +73,7 @@ import {
 } from "./tool-shapes";
 import { type Draft, RATE_LIMITS, type RateBucket, userState, WRITE_LIMIT } from "./user-state";
 import { type AuditOutcome, recordToolCall } from "./audit";
-import { KPI_CARD_URI, ORDER_FORM_URI, ORDERS_TABLE_URI, registerWidgets, SALES_CHART_URI, TASK_STATUS_URI } from "./widgets";
+import { KPI_CARD_URI, ORDER_FORM_URI, ORDERS_TABLE_URI, PLAN_USAGE_URI, registerWidgets, SALES_CHART_URI, TASK_STATUS_URI } from "./widgets";
 
 // Read-only tools only read, and only from the caller's own company.
 const READ_ONLY = {
@@ -147,14 +149,22 @@ function markUntrusted<Result extends object>(tool: string, result: Result): Res
 // 3. Step 18: takes one call from the user's rate limit for the tool's kind
 //    (`bucket`, src/user-state.ts) before the tool runs, and writes the call
 //    to the audit log (src/audit.ts) after, whatever the outcome.
+//
+// 4. Step 20: checks the company's plan and counts the call in its monthly
+//    usage (src/plan-check.ts), after the rate limit and before the tool
+//    runs. A call to a tool in the "ai" bucket also counts as a search by
+//    meaning. The tools in PLAN_EXEMPT_TOOLS skip this, so a company can
+//    always see its plan and pay. A call that fails because of a server
+//    fault gives its count back.
 function safely<Args extends unknown[], Result extends object>(
   tool: string,
   ctx: TenantContext,
   handler: (...args: Args) => Promise<Result>,
   bucket: RateBucket = "read",
-): (...args: Args) => Promise<Result | ReturnType<typeof toolError>> {
+): (...args: Args) => Promise<Result | ReturnType<typeof toolError> | ReturnType<typeof planRefusal>> {
   return async (...args) => {
     const started = Date.now();
+    let counted: { amounts: Amounts; month: string } | null = null;
     const finish = (outcome: AuditOutcome, extra: { error?: string; code?: string | null; constraint?: string | null } = {}) => {
       const durationMs = Date.now() - started;
       const line = JSON.stringify({ event: "tool_call", orgId: ctx.orgId, userId: ctx.userId, requestId: ctx.requestId, tool, outcome, durationMs, ...extra });
@@ -170,6 +180,15 @@ function safely<Args extends unknown[], Result extends object>(
       if (!limit.ok) {
         finish("rate_limited");
         return rateLimited(tool, bucket, limit.retryAfterSeconds);
+      }
+      if (!PLAN_EXEMPT_TOOLS.has(tool)) {
+        const amounts: Amounts = bucket === "ai" ? { toolCalls: 1, aiSearches: 1 } : { toolCalls: 1 };
+        const use = await usePlan(ctx, amounts);
+        if (!use.ok) {
+          finish("plan_limited");
+          return planRefusal(ctx, tool, use.refusal);
+        }
+        counted = { amounts, month: use.month };
       }
       const result = markUntrusted(tool, await handler(...args));
       // A confirmation request is "input_required" by either path: the
@@ -188,6 +207,9 @@ function safely<Args extends unknown[], Result extends object>(
     } catch (err) {
       const e = err as { name?: string; code?: string; constraint?: string };
       finish("failed", { error: e.name ?? "Error", code: e.code ?? null, constraint: e.constraint ?? null });
+      // Our fault, not the company's: the call doesn't count. If even that
+      // fails, the company loses one call, which is better than hiding the error.
+      if (counted) await giveBack(ctx, counted.amounts, counted.month).catch(() => {});
       return toolError(
         `${tool} failed because of a temporary server problem, not a problem with your input. Try once more, and if it fails again, tell the user the Stockroom data service is unavailable.`,
       );
@@ -218,6 +240,36 @@ function safelyWrite<Args extends unknown[], Result extends object>(
   handler: (...args: Args) => Promise<Result>,
 ) {
   return safely(tool, ctx, handler, "write");
+}
+
+// Step 20: what a report or an import uses beyond its one call (report-months,
+// import rows). Checks it fits in what is left this month; if it is a large
+// share of the plan's monthly limit, asks the user first with a form-mode
+// confirmation that says how much (src/confirm.ts); then counts it. The
+// caller gives it back with `undo` when nothing new was started.
+type Use = { ok: true; undo: () => Promise<void> } | { ok: false; result: CallToolResult | ReturnType<typeof planRefusal> };
+async function useShare(
+  ctx: TenantContext,
+  request: ServerContext,
+  c: { tool: string; args: Record<string, unknown>; meter: "reportMonths" | "importRows"; amount: number; what: string },
+): Promise<Use> {
+  const fits = await usePlan(ctx, { [c.meter]: c.amount }, { dryRun: true });
+  if (!fits.ok) return { ok: false, result: planRefusal(ctx, c.tool, fits.refusal) };
+  if (isLargeShare(fits.planId, c.meter, c.amount)) {
+    const confirmed = await confirmFirst(ctx, request, {
+      tool: c.tool,
+      args: c.args,
+      summary: `${c.what} uses ${shareText(fits.planId, c.meter, c.amount, fits.used[c.meter])}.`,
+      word: "CONFIRM",
+      label: `Type CONFIRM to use ${c.amount.toLocaleString("en-US")} ${METER_LABELS[c.meter]}`,
+    });
+    if (!confirmed.ok) return { ok: false, result: confirmed.result as CallToolResult };
+  }
+  // Counted now, not at the dry run: another call may have used some since,
+  // and then this one is refused rather than going over.
+  const taken = await usePlan(ctx, { [c.meter]: c.amount });
+  if (!taken.ok) return { ok: false, result: planRefusal(ctx, c.tool, taken.refusal) };
+  return { ok: true, undo: () => giveBack(ctx, { [c.meter]: c.amount }, taken.month) };
 }
 
 // --- Orders: what create_order and the draft tools share ----------------------
@@ -1300,15 +1352,29 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       // bound to a hash of this exact CSV, so a confirmed file can't be
       // swapped for another.
       const dates = file.rows.flatMap((r) => ("values" in r ? [r.values.order_date] : [])).sort();
+      // Step 20: the rows come from the plan's monthly import rows. Every
+      // import is confirmed already, so the form says how much it uses.
+      const rows = file.rows.length;
+      const fits = await usePlan(ctx, { importRows: rows }, { dryRun: true });
+      if (!fits.ok) return planRefusal(ctx, "bulk_import_orders", fits.refusal);
       const confirmed = await confirmFirst(ctx, request, {
         tool: "bulk_import_orders",
         args,
-        summary: `Import ${file.rows.length} order row(s)${dates.length > 0 ? `, dated ${dates[0]} to ${dates[dates.length - 1]},` : ""} into this company's sales records, at the unit prices in the file. Imported orders can't be removed with any Stockroom tool.`,
+        summary: `Import ${rows} order row(s)${dates.length > 0 ? `, dated ${dates[0]} to ${dates[dates.length - 1]},` : ""} into this company's sales records, at the unit prices in the file. Imported orders can't be removed with any Stockroom tool. This uses ${shareText(fits.planId, "importRows", rows, fits.used.importRows)}.`,
         word: "IMPORT",
         label: "Type IMPORT to import these orders",
       });
       if (!confirmed.ok) return confirmed.result;
-      const started = await startImport(ctx, file.rows);
+      const taken = await usePlan(ctx, { importRows: rows });
+      if (!taken.ok) return planRefusal(ctx, "bulk_import_orders", taken.refusal);
+      const undo = () => giveBack(ctx, { importRows: rows }, taken.month);
+      const started = await startImport(ctx, file.rows).catch(async (err: unknown) => {
+        await undo();
+        throw err;
+      });
+      // Only a new import uses the plan: a resumed or repeated file was
+      // counted when it started.
+      if (!started.ok || started.outcome !== "started") await undo();
       if (!started.ok) {
         return toolError(
           started.reason === "colleague"
@@ -1400,6 +1466,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           .regex(/^20[0-9]{2}-(0[1-9]|1[0-2])$/, { error: "last_month must be a month like '2026-11'." })
           .optional()
           .describe("The last of the 12 months, YYYY-MM. It must be over. Omit for the latest full month."),
+        ...confirmationInput,
       }),
       outputSchema: z.object({
         run_id: z.string(),
@@ -1417,12 +1484,28 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safelyWrite("start_sales_report", ctx, async ({ last_month }) => {
+    safelyWrite("start_sales_report", ctx, async (args, request) => {
+      const { last_month } = args;
       const period = reportPeriod(last_month);
       if (!period) {
         return toolError(`last_month (${last_month}) isn't over yet, so its figures aren't complete. Omit last_month for the latest full month. Nothing was started.`);
       }
-      const started = await startReport(ctx, period);
+      // Step 20: 12 report-months from the plan, confirmed if that is a
+      // large share of the month's limit.
+      const use = await useShare(ctx, request, {
+        tool: "start_sales_report",
+        args,
+        meter: "reportMonths",
+        amount: 12,
+        what: `A 12-month sales report (${period.start} to ${period.end})`,
+      });
+      if (!use.ok) return use.result;
+      const started = await startReport(ctx, period).catch(async (err: unknown) => {
+        await use.undo();
+        throw err;
+      });
+      // Only a newly started report uses the plan; one already running doesn't.
+      if (!started.ok || started.outcome !== "started") await use.undo();
       if (!started.ok) {
         return toolError("The report couldn't be started because of a temporary server problem. Try once more, and if it fails again, tell the user.");
       }
@@ -1456,6 +1539,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           .max(24, { error: "months can be at most 24." })
           .optional()
           .describe(`How many full months, ending with last_month: 1 to 24. Omit for 12. Over ${MONTHS_WITHOUT_CONFIRMATION}, the user is asked to confirm the size first.`),
+        ...confirmationInput,
       }),
       annotations: {
         // Same as start_sales_report: it writes a report, adds only, and calling
@@ -1466,7 +1550,8 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: false,
       },
     },
-    safelyWrite("generate_sales_report", ctx, async ({ last_month, months = 12 }, request): Promise<CallToolResult> => {
+    safelyWrite("generate_sales_report", ctx, async (args, request): Promise<CallToolResult> => {
+      const { last_month, months = 12 } = args;
       // Over 12 months, the user must confirm the size through the task's
       // input_required question, so the client must support both tasks and
       // form elicitation. Checked first, so nothing is started.
@@ -1479,9 +1564,24 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       if (!period) {
         return toolError(`last_month (${last_month}) isn't over yet, so its figures aren't complete. Omit last_month for the latest full month. Nothing was started.`);
       }
+      // Step 20: one report-month per month covered, confirmed if that is a
+      // large share of the plan's monthly limit.
+      const use = await useShare(ctx, request, {
+        tool: "generate_sales_report",
+        args,
+        meter: "reportMonths",
+        amount: months,
+        what: `A ${months}-month sales report (${period.start} to ${period.end})`,
+      });
+      if (!use.ok) return use.result as CallToolResult;
       // The report row is committed and its run started before we answer, so
       // the task already exists when the client first asks about it.
-      const started = await startReport(ctx, period);
+      const started = await startReport(ctx, period).catch(async (err: unknown) => {
+        await use.undo();
+        throw err;
+      });
+      // Only a newly started report uses the plan; one already running doesn't.
+      if (!started.ok || started.outcome !== "started") await use.undo();
       if (!started.ok) {
         return toolError("The report couldn't be started because of a temporary server problem. Try once more, and if it fails again, tell the user.");
       }
@@ -1930,7 +2030,9 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         plan: z.enum(PLAN_IDS, { error: `plan must be one of: ${PLAN_IDS.join(", ")}.` }).describe("The plan to pay for: starter, team or enterprise."),
       }),
       outputSchema: z.object({
-        kind: z.enum(["checkout", "portal", "already"]).describe("checkout: a new subscription; portal: a change to the current one; already: nothing to do."),
+        kind: z
+          .enum(["checkout", "portal", "already", "opened", "not_opened"])
+          .describe("checkout: a new subscription; portal: a change to the current one; already: nothing to do; opened / not_opened: the user's answer when their app offered to open the Stripe page (nothing is paid until Stripe confirms)."),
         plan: z.string().describe("The plan asked for."),
         price: z.string().describe("Its price, per company per month."),
         url: z.string().optional().describe("The Stripe page for the user to open. Absent when kind is 'already'."),
@@ -1949,11 +2051,34 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         openWorldHint: true,
       },
     },
-    safelyWrite("upgrade_plan", ctx, async ({ plan }) => {
+    safelyWrite("upgrade_plan", ctx, async (args, request) => {
       // Only an admin pays for the company. The company's creator is an
       // admin here (src/auth.ts: creatorRole), so admin covers "the owner".
       if (ctx.role !== "admin") return forbiddenForMembers("change the company's plan");
-      const plansPage = `${env.BETTER_AUTH_URL}/plans`;
+      const { plan } = args;
+      const plansPage = plansPageUrl();
+
+      // A retry after the client asked the user to open the Stripe page
+      // (src/confirm.ts, URL mode). The answer says only whether the page was
+      // opened, never that anything was paid, and no new session is made.
+      const answer = await linkAnswer(ctx, request, "upgrade_plan", args);
+      if (answer.kind === "refused") return answer.result;
+      if (answer.kind === "answered") {
+        const asked = PLANS[plan];
+        const opened = answer.action === "accept";
+        return {
+          content: [
+            {
+              type: "text",
+              text: opened
+                ? `The user opened Stripe's page for the ${asked.name} plan. Nothing has changed yet: the plan changes only when Stripe confirms the payment, usually within a minute of paying. Don't say it has changed; get_my_plan shows the current plan.`
+                : `The user didn't open Stripe's page, so nothing was paid or changed. Don't ask again unless they want to upgrade; the plans are at ${plansPage}.`,
+            },
+          ],
+          structuredContent: { kind: opened ? ("opened" as const) : ("not_opened" as const), plan: asked.id, price: formatPrice(asked), plans_page: plansPage },
+        };
+      }
+
       let start;
       try {
         start = await startCheckout(ctx, plan);
@@ -1972,6 +2097,23 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           structuredContent: { kind: start.kind, plan: start.plan.id, price, plans_page: plansPage },
         };
       }
+
+      // A client that can open links asks the user to open Stripe's page
+      // itself: URL mode, never a form, because this is a payment.
+      if (clientSupportsUrlElicitation(request.mcpReq)) {
+        const trialNote = start.kind === "checkout" && start.trialDays ? ` It starts with a ${start.trialDays}-day free trial.` : "";
+        return askToOpenLink(ctx, request, {
+          tool: "upgrade_plan",
+          args,
+          url: start.url,
+          message:
+            start.kind === "portal"
+              ? `Open Stripe's page to switch this company from ${start.from.name} to ${start.plan.name} (${price}). Stripe shows any price difference before you confirm.`
+              : `Open Stripe's secure Checkout page to pay for the ${start.plan.name} plan (${price}).${trialNote} Card details go only to Stripe.`,
+        });
+      }
+
+      // The fallback: the link as plain text, for the user to open.
       if (start.kind === "portal") {
         return {
           content: [
@@ -2004,6 +2146,81 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           expires_at: start.expiresAt,
           plans_page: plansPage,
         },
+      };
+    }),
+  );
+
+  // What the company pays for and has used this month. Exempt from the plan
+  // check (src/plan-check.ts), so it answers even when the plan has lapsed or
+  // a limit is reached. Reads the plan from Neon, not the usage object's
+  // copy, and refreshes that copy while it is there.
+  registerAppTool(
+    server,
+    "get_my_plan",
+    {
+      title: "Show the company's plan and usage",
+      description:
+        "Show the user's company's Stockroom plan (Starter, Team or Enterprise), its status, when it renews, and how much of each monthly limit it has used: tool calls, searches by meaning, report-months and import rows, with the date they reset. " +
+        "Use when the user asks about their plan, subscription, billing, limits or usage, or after a tool says a monthly limit was reached or the company has no active plan. " +
+        "It reads only and works whatever the plan. To change the plan, an admin uses upgrade_plan; payment happens on Stripe's page, never in the chat. " +
+        "In apps that show widgets, the usage appears as a small card with bars, so reply with a one-line summary.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        plan: z
+          .object({ id: z.string(), name: z.string(), price: z.string() })
+          .nullable()
+          .describe("The plan, or null if the company hasn't chosen one."),
+        status: z.string().nullable().describe("Stripe's subscription status: trialing, active, past_due, canceled ..., or null with no plan."),
+        usable: z.boolean().describe("Whether tools work: true for trialing, active and past_due."),
+        renews_on: z.string().nullable().describe("When the current period (or trial) ends, YYYY-MM-DD."),
+        month: z.string().describe("The month being counted, YYYY-MM, in UTC."),
+        resets_on: z.string().describe("When this month's counts go back to zero, YYYY-MM-DD."),
+        meters: z.array(
+          z.object({
+            meter: z.enum(["toolCalls", "aiSearches", "reportMonths", "importRows"]),
+            label: z.string(),
+            used: z.number().int(),
+            limit: z.number().int().nullable().describe("The month's limit, or null with no usable plan."),
+          }),
+        ),
+        can_upgrade: z.boolean().describe("Whether this user may change the plan (company admins only)."),
+        plans_page: z.string().describe("The page comparing every plan, to open in a browser."),
+      }),
+      annotations: READ_ONLY,
+      _meta: { ui: { resourceUri: PLAN_USAGE_URI } },
+    },
+    safely("get_my_plan", ctx, async () => {
+      const current = await refreshPlan(ctx);
+      const usage = await companyUsage(ctx).usage();
+      const plan = current ? PLANS[current.planId] : null;
+      const usable = current !== null && (PLAN_USABLE_STATUSES as readonly string[]).includes(current.status);
+      const meters = METERS.map((meter) => ({
+        meter,
+        label: METER_LABELS[meter],
+        used: usage.used[meter],
+        limit: plan && usable ? plan.limits[meter] : null,
+      }));
+      const structured = {
+        plan: plan ? { id: plan.id, name: plan.name, price: formatPrice(plan) } : null,
+        status: current?.status ?? null,
+        usable,
+        renews_on: current?.currentPeriodEnd?.slice(0, 10) ?? null,
+        month: usage.month,
+        resets_on: usage.resetsOn,
+        meters,
+        can_upgrade: ctx.role === "admin",
+        plans_page: plansPageUrl(),
+      };
+      const lines = meters.map((m) => `${m.label}: ${m.used.toLocaleString("en-US")}${m.limit === null ? "" : ` of ${m.limit.toLocaleString("en-US")}`}`).join("; ");
+      const head = !plan
+        ? "The company has no Stockroom plan yet, so only get_my_plan, upgrade_plan and list_my_companies work."
+        : usable
+          ? `The company is on the ${plan.name} plan (${formatPrice(plan)}), status ${current!.status}${structured.renews_on ? `, renewing on ${structured.renews_on}` : ""}.`
+          : `The company's ${plan.name} plan is ${current!.status.replace("_", " ")}, so only get_my_plan, upgrade_plan and list_my_companies work.`;
+      const next = ctx.role === "admin" ? "upgrade_plan changes the plan, on Stripe's page." : "Only a company admin can change the plan.";
+      return {
+        content: [{ type: "text", text: `${head} Used in ${usage.month} (resets on ${usage.resetsOn}): ${lines}. ${next} Plans: ${structured.plans_page}` }],
+        structuredContent: structured,
       };
     }),
   );
@@ -2249,6 +2466,7 @@ const getMcpGate = () =>
 // these exports.
 export { UserState } from "./user-state";
 export { CompanyEvents } from "./company-events";
+export { CompanyUsage } from "./company-usage";
 
 // The Workflow class (step 13), found the same way.
 export { GenerateSalesReport } from "./report-workflow";

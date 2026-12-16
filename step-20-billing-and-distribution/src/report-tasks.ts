@@ -152,6 +152,13 @@ export function clientSupportsFormElicitation(mcpReq: { envelope?: object }): bo
   return e !== undefined && (e.form !== undefined || e.url === undefined);
 }
 
+// True if it can open a link for the user: `elicitation: { url: {} }` (step
+// 20, the Stripe Checkout page). URL mode is for anything sensitive, such as
+// a payment, which must never be asked for in a form.
+export function clientSupportsUrlElicitation(mcpReq: { envelope?: object }): boolean {
+  return clientCapabilities(mcpReq).elicitation?.url !== undefined;
+}
+
 // --- The task view of a report ---------------------------------------------
 type Lookup = { kind: "found"; task: ReportTask } | { kind: "not_found" } | { kind: "expired" };
 

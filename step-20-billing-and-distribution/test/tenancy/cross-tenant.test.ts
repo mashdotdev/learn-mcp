@@ -22,6 +22,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import Stripe from "stripe";
 import { createAuth } from "../../src/auth";
 import { type StripeApi, useStripeForTests } from "../../src/billing";
+import { companyUsage } from "../../src/company-usage";
+import { PLANS } from "../../src/plans";
 import { removeMember } from "../../src/company";
 import { forTenant } from "../../src/db";
 import { copyDemoData } from "../../src/demo-data";
@@ -35,7 +37,7 @@ import { POLICY_SEARCH_SQL } from "../../src/retrieval";
 import { resolveTenant, tenantKey } from "../../src/tenant";
 import { COMPANY_PLAYBOOK_URI } from "../../src/skills";
 import { callMethod, callTool, TASKS_CLIENT, TASKS_FORM_CLIENT, type ToolReply } from "../mcp";
-import { BASE, browser, type Connection, connectNewUser } from "../oauth";
+import { BASE, browser, type Connection, connectNewUser, givePlan } from "../oauth";
 import { withOwnerDb } from "../owner-db";
 import { embedProducts, loadPolicy } from "../policy-fixtures";
 
@@ -607,6 +609,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "generate_sales_report",
       "get_company_settings",
       "get_import_status",
+      "get_my_plan",
       "get_report_details",
       "get_report_status",
       "get_sales_summary",
@@ -625,6 +628,29 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       "upgrade_plan",
       "view_draft",
     ]);
+  });
+
+  // --- 1b3. Monthly usage (step 20) ----------------------------------------------
+  // Each company's usage is counted in its own CompanyUsage object, named from
+  // the verified company. A at its limit must never stop B, and get_my_plan
+  // shows each its own counts, whatever IDs are smuggled in.
+  it("usage: each company's calls count only against its own plan, and get_my_plan shows only its own", async () => {
+    const usedOf = async (c: Connection, smuggleFrom: Connection) => {
+      const reply = await callTool(c.token, "get_my_plan", { org_id: smuggleFrom.orgId, orgId: smuggleFrom.orgId });
+      expect(leaks(reply, c === a ? "B" : "A", {})).toEqual([]);
+      return (reply.result?.structuredContent as { meters: { meter: string; used: number }[] }).meters.find((m) => m.meter === "toolCalls")!.used;
+    };
+    const before = { A: await usedOf(a, b), B: await usedOf(b, a) };
+    // A uses up its month; B's count doesn't move, and B still works.
+    const now = await companyUsage(a).usage();
+    const left = PLANS.enterprise.limits.toolCalls - now.used.toolCalls;
+    expect(await companyUsage(a).take({ toolCalls: left })).toMatchObject({ kind: "ok" });
+    expect((await callTool(a.token, "list_orders", {})).result?.structuredContent).toMatchObject({ limit_reached: "toolCalls" });
+    expect((await callTool(b.token, "list_orders", {})).result?.isError).toBeFalsy();
+    expect(await usedOf(b, a)).toBe(before.B + 1);
+    // Leave A as it was for the rest of the suite.
+    await companyUsage(a).giveBack({ toolCalls: left }, now.month);
+    expect(await usedOf(a, b)).toBe(before.A);
   });
 
   // --- 1b2. Billing (step 20) ----------------------------------------------------
@@ -691,14 +717,19 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       const response = await exports.default.fetch(`${BASE}/stripe/webhook`, { method: "POST", headers: { "content-type": "application/json", "stripe-signature": header }, body: payload });
       expect(await response.json()).toEqual({ received: true, outcome: "applied" });
       expect((await billingRows(a.orgId)).plan).toBe("team");
-      expect((await billingRows(b.orgId)).plan).toBeNull();
+      // B keeps the plan it had (every test company starts on Enterprise).
+      expect((await billingRows(b.orgId)).plan).toBe("enterprise");
     } finally {
       restore();
       await withOwnerDb(async (db) => {
-        for (const t of ["stripe_events", "checkout_sessions", "company_plans"]) {
+        for (const t of ["stripe_events", "checkout_sessions"]) {
           await db.query(`DELETE FROM ${t} WHERE org_id = ANY($1::text[])`, [[a.orgId, b.orgId]]);
         }
       });
+      // Both companies go back to the plan they started with, so the rest of
+      // the suite runs as before.
+      await givePlan(a.orgId, "enterprise");
+      await givePlan(b.orgId, "enterprise");
     }
   });
 

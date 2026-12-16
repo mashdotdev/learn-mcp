@@ -115,6 +115,8 @@ const MATRIX: Record<string, Row> = {
     smoke: { deep: "test/billing.test.ts" },
   },
   get_import_status: { adminOnly: false, valid: {}, invalid: { args: { import_id: "42" }, field: "import_id" }, smoke: "ok" },
+  // Step 20: the plan and this month's usage. No arguments to get wrong.
+  get_my_plan: { adminOnly: false, valid: {}, invalid: null, smoke: "ok" },
   // Sales reports (a Workflow, and an MCP task).
   start_sales_report: {
     adminOnly: false,

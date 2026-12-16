@@ -11,9 +11,11 @@
 import { env, exports } from "cloudflare:workers";
 import Stripe from "stripe";
 import { afterAll, describe, expect, it } from "vitest";
-import { checkTestKey, getCompanyPlan, startCheckout, type StripeApi } from "../src/billing";
+import { checkTestKey, getCompanyPlan, startCheckout, type StripeApi, useStripeForTests } from "../src/billing";
 import { PLANS } from "../src/plans";
 import { withConnectorNoTenant } from "./connector-db";
+import { callTool } from "./mcp";
+import { ALL_SCOPES, connectNewUser, joinCompany, setRole } from "./oauth";
 import { withOwnerDb } from "./owner-db";
 
 const rand = () => crypto.randomUUID().replace(/-/g, "");
@@ -332,6 +334,36 @@ describe.skipIf(!env.DATABASE_URL)("plans and payment, on Neon", () => {
       expect((await deliver(stripeEvent("customer.subscription.updated", subscription(`sub_${rand()}`, "stockroom_enterprise_monthly")))).outcome).toBe("unknown_subscription");
       expect((await deliver(stripeEvent("customer.subscription.updated", subscription(subId, "someone_elses_price")))).outcome).toBe("unknown_price");
       expect(await getCompanyPlan(ctx)).toMatchObject({ planId: "team", status: "active" });
+    });
+  });
+
+  // Step 20, prompt 5: only an owner or admin pays for the company. Through
+  // /mcp, with real sign-ins, so the role comes from the database as in use.
+  describe("who may upgrade", () => {
+    it("refuses a member, and an admin demoted to member, before anything reaches Stripe", async () => {
+      const boss = await connectNewUser("Olga Owner", ALL_SCOPES, { plan: null });
+      made.push(boss.orgId);
+      const member = await joinCompany(await connectNewUser("Mo Member"), boss, "member");
+      const demoted = await joinCompany(await connectNewUser("Dee Demoted"), boss, "admin");
+      await setRole(demoted, "member");
+      const { stripe, calls } = fakeStripe();
+      const restore = useStripeForTests(stripe);
+      try {
+        for (const who of [member, demoted]) {
+          const reply = await callTool(who.token, "upgrade_plan", { plan: "enterprise" });
+          expect(reply.result?.isError).toBe(true);
+          expect(reply.result?.content[0]?.text).toContain("only company admins can change the company's plan");
+        }
+        // Nothing was started, nothing recorded, and the plan is unchanged.
+        expect(calls.checkouts).toHaveLength(0);
+        expect(await owner<{ n: number }>("SELECT count(*)::int AS n FROM checkout_sessions WHERE org_id = $1", [boss.orgId])).toEqual([{ n: 0 }]);
+        expect(await getCompanyPlan(boss)).toBeNull();
+        // The owner (an admin) may.
+        expect((await callTool(boss.token, "upgrade_plan", { plan: "enterprise" })).result?.structuredContent).toMatchObject({ kind: "checkout" });
+        expect(calls.checkouts).toHaveLength(1);
+      } finally {
+        restore();
+      }
     });
   });
 

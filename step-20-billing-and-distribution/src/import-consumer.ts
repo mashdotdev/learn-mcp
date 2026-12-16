@@ -18,6 +18,7 @@ import { z } from "zod";
 import type { CsvRow } from "./csv";
 import { type Db, forTenant } from "./db";
 import { getMembership } from "./members";
+import { PLAN_LAPSED_REASON, planStillActive } from "./plan-check";
 import { ORDER_LIMITS } from "./order-limits";
 import { nextOrderNumber } from "./orders";
 import { kickPublish, recordTargetReached } from "./outbox";
@@ -133,6 +134,12 @@ async function saveRows(message: Message): Promise<Outcome> {
           ? "The person who started it is no longer a company admin."
           : "The person who started it is no longer in the company.",
       ]);
+      return "refused";
+    }
+    // Step 20: and does the company still have a plan that lets it work? A
+    // cancellation while the import was queued stops it here.
+    if (!(await planStillActive(tenant))) {
+      await db.query("UPDATE imports SET status = 'refused', reason = $3 WHERE org_id = $1 AND import_id = $2", [tenant.orgId, importId, PLAN_LAPSED_REASON]);
       return "refused";
     }
 

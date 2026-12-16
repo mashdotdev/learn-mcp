@@ -17,6 +17,7 @@
     "db:migrate": "node --env-file-if-exists=.dev.vars scripts/migrate.ts",
     "db:status": "node --env-file-if-exists=.dev.vars scripts/migrate.ts --status",
     "db:migrate:all": "node --env-file-if-exists=.dev.vars scripts/migrate-all.ts",
+    "db:migrate:all:staging": "node --env-file=.dev.vars.staging scripts/migrate-all.ts",
     "db:migrate:all:prod": "node --env-file=.dev.vars.prod scripts/migrate-all.ts",
     "db:seed": "node --env-file-if-exists=.dev.vars scripts/seed-my-company.ts",
     "embed": "node --env-file-if-exists=.env.workers-ai --env-file-if-exists=.dev.vars scripts/embed.ts",

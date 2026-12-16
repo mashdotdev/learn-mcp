@@ -24,6 +24,7 @@
 // server can never charge a real card.
 import Stripe from "stripe";
 import { env } from "cloudflare:workers";
+import { companyUsage } from "./company-usage";
 import { type Db, forLookup, forSharedRecords } from "./db";
 import { type Plan, type PlanId, PLANS, planForLookupKey } from "./plans";
 import { STRIPE_WEBHOOK } from "./service-identity";
@@ -268,6 +269,15 @@ export async function handleStripeWebhook(request: Request): Promise<Response> {
 
   try {
     const { outcome, orgId } = await applyStripeEvent(event);
+    // The plan changed in Neon: the company's usage object drops its copy,
+    // so the very next tool call reads the new plan. If this fails, the copy
+    // expires on its own within PLAN_TTL_MS (src/company-usage.ts), so the
+    // event is still acknowledged: Stripe retrying wouldn't help.
+    if (outcome === "applied" && orgId) {
+      await companyUsage({ orgId })
+        .forgetPlan()
+        .catch(() => console.error(JSON.stringify({ event: "plan_copy_not_dropped", actor: STRIPE_WEBHOOK.id, orgId })));
+    }
     console.log(JSON.stringify({ event: "stripe_webhook", actor: STRIPE_WEBHOOK.id, stripeEvent: event.id, type: event.type, outcome, orgId }));
     return Response.json({ received: true, outcome });
   } catch (err) {

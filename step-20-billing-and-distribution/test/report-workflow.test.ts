@@ -10,7 +10,7 @@ import { salesSummary } from "../src/questions";
 import { computeTotals, CONFIRMATION_EVENT, PAGE_SIZE, REPORT_REASONS, type ReportContent } from "../src/report-workflow";
 import { reportPeriod } from "../src/reports";
 import { callMethod, callTool, TASKS_CLIENT, TASKS_FORM_CLIENT } from "./mcp";
-import { type Connection, connectNewUser, removeMember, setRole } from "./oauth";
+import { type Connection, connectNewUser, givePlan, removeMember, setRole } from "./oauth";
 import { withOwnerDb } from "./owner-db";
 
 const START = "2025-12-01";
@@ -196,6 +196,14 @@ describe.skipIf(!env.DATABASE_URL)("the sales report Workflow", () => {
     await addOrders(user, PAGE_SIZE * 20);
     expect(await run(user, { until: "errored" })).toMatchObject({ status: "failed", reason: REPORT_REASONS.tooManyOrders });
   }, 120_000);
+
+  // Step 20, prompt 5: the company cancels while its report is queued. The
+  // Workflow checks the plan right before saving, so nothing is saved.
+  it("saves nothing if the company's plan was cancelled while the report was queued", async () => {
+    const user = await newCompany("Cass Cancelled");
+    await givePlan(user.orgId, "enterprise", "canceled");
+    expect(await run(user)).toMatchObject({ status: "refused", reason: REPORT_REASONS.planLapsed, content: null });
+  }, 60_000);
 
   it("saves nothing if the person who started it has been removed", async () => {
     const admin = await newCompany("Ada Admin", false);
