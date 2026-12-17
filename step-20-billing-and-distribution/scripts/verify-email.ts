@@ -2,7 +2,8 @@
 // invitation sent to that address (see TENANCY.md, "Invitations").
 //
 //   npm run auth:verify-email -- sam@example.com            local D1 (wrangler dev)
-//   npm run auth:verify-email -- sam@example.com --remote   the deployed D1
+//   npm run auth:verify-email -- sam@example.com --remote   the staging D1
+//   (add --env production for the production D1)
 //
 // Why this exists: this server sends no email, so it can't verify an address
 // itself, and Better Auth only lets a verified address accept an invitation
@@ -17,8 +18,8 @@
 // the protection.
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { scriptTarget } from "./tenant-databases.ts";
 
-const D1_DATABASE = "learn-mcp-step-20-auth";
 const ROOT = join(import.meta.dirname, "..");
 const WRANGLER = join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
 
@@ -39,8 +40,7 @@ const out = execFileSync(
     WRANGLER,
     "d1",
     "execute",
-    D1_DATABASE,
-    target,
+    ...scriptTarget(target).d1Args,
     "--json",
     "--command",
     `update "user" set "emailVerified" = 1, "updatedAt" = datetime('now') where lower("email") = '${email}'`,
@@ -50,6 +50,6 @@ const out = execFileSync(
 const changes = (JSON.parse(out) as { meta?: { changes?: number } }[])[0]?.meta?.changes ?? 0;
 console.log(
   changes > 0
-    ? `Verified ${email} (${target.slice(2)} D1). They can now accept invitations sent to it.`
-    : `No account uses ${email} (${target.slice(2)} D1). They must create one first, on the invitation page.`,
+    ? `Verified ${email} (${scriptTarget(target).name} D1). They can now accept invitations sent to it.`
+    : `No account uses ${email} (${scriptTarget(target).name} D1). They must create one first, on the invitation page.`,
 );

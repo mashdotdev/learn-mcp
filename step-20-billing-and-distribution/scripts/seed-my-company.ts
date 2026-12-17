@@ -6,8 +6,9 @@
 //   npm run db:seed -- --org <organizationId> --remote
 //
 // Your company lives in the auth database (D1), so you must sign up first:
-// - --remote reads the deployed Worker's D1 and writes to the deployed
-//   branches (step-20), with owner strings from .dev.vars.prod.
+// - --remote reads a deployed Worker's D1 and writes to that environment's
+//   branches: staging (.dev.vars.staging) by default, production
+//   (.dev.vars.prod) with --env production.
 // - --local reads `wrangler dev`'s local D1 and writes to the dev branches
 //   (step-20-dev), with owner strings from .dev.vars.
 // Step 7: the data goes to the database the company's D1 tenants row names

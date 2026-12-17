@@ -2,7 +2,8 @@
 //
 //   npm run tenant:set-tier -- --org <organizationId> --binding HYPERDRIVE_ENT_RETAILER --remote
 //   npm run tenant:set-tier -- --org <organizationId> --binding HYPERDRIVE --remote      (back to shared)
-//   (--local instead of --remote for wrangler dev's D1 and the dev branches)
+//   (--remote is staging; add --env production for production. --local is
+//   wrangler dev's D1 and the dev branches)
 //
 // The binding decides the tier (HYPERDRIVE = shared, HYPERDRIVE_ENT_* =
 // enterprise), from scripts/tenant-databases.ts. The tenant router reads the
@@ -18,9 +19,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import pg from "pg";
-import { TENANT_DATABASES } from "./tenant-databases.ts";
+import { scriptTarget, TENANT_DATABASES } from "./tenant-databases.ts";
 
-const D1_DATABASE = "learn-mcp-step-20-auth";
 const ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const BUSINESS_TABLES = [
   "categories",
@@ -40,7 +40,7 @@ const arg = (name: string) => {
 };
 
 function d1<T>(sql: string, where: string): T[] {
-  const out = execFileSync(process.execPath, [WRANGLER, "d1", "execute", D1_DATABASE, where, "--json", "--command", sql], {
+  const out = execFileSync(process.execPath, [WRANGLER, "d1", "execute", ...scriptTarget(where as "--remote" | "--local").d1Args, "--json", "--command", sql], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -68,7 +68,8 @@ async function main(): Promise<void> {
 
   // Refuse to strand data in the database the company is leaving.
   const leaving = TENANT_DATABASES.find((d) => d.binding === current.db_binding);
-  const vars = remote ? (existsSync(".dev.vars.prod") ? parseEnv(readFileSync(".dev.vars.prod", "utf8")) : {}) : process.env;
+  const { varsFile } = scriptTarget(where);
+  const vars = varsFile ? (existsSync(varsFile) ? parseEnv(readFileSync(varsFile, "utf8")) : {}) : process.env;
   const url = leaving && vars[leaving.ownerUrlVar];
   if (!url) throw new Error(`Can't check the database it is leaving: ${leaving?.ownerUrlVar ?? current.db_binding} is not set.`);
   const client = new pg.Client({ connectionString: url, connectionTimeoutMillis: 15_000 });

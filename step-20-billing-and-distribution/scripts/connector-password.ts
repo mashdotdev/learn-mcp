@@ -4,9 +4,12 @@
 // whenever you want to rotate the password.
 //
 //   npm run db:connector -- --dev    dev branch: writes the string into .dev.vars
-//   npm run db:connector -- --prod   deployed branch: creates or updates the Hyperdrive config,
-//                                    or the Worker secret of a database that has none
-//                                    (deploy the Worker first: a secret needs one)
+//   npm run db:connector -- --staging  staging branch: sets the staging Worker's secret
+//   npm run db:connector -- --prod     production branch: sets the production Worker's secret,
+//                                      or creates or updates the Hyperdrive config
+//                                      (deploy the Worker first: a secret needs one)
+// Step 18 split the Worker into environments, so each deployed mode reads its
+// own owner file and sets the secret on its own Worker (wrangler --env).
 //
 // Add --tenant <binding> for a database other than the shared one, e.g.
 //   npm run db:connector -- --dev --tenant HYPERDRIVE_ENT_RETAILER
@@ -14,8 +17,9 @@
 // scripts/tenant-databases.ts. Each database gets its own connector password.
 //
 // It connects as the owner. --dev reads the owner string from .dev.vars (or
-// the environment), --prod from .dev.vars.prod (both git-ignored), and --prod
-// refuses if that string still points at your dev branch.
+// the environment), --staging from .dev.vars.staging, --prod from
+// .dev.vars.prod (all git-ignored). A deployed mode refuses if its string
+// still points at your dev branch.
 //
 // The password is never printed, logged or written to a file in git. It
 // exists only in the database, in .dev.vars (gitignored) and in Cloudflare's
@@ -32,7 +36,11 @@ const ROLE = "stockroom_app";
 
 const ROOT = join(import.meta.dirname, "..");
 const DEV_VARS = join(ROOT, ".dev.vars");
-const PROD_VARS = join(ROOT, ".dev.vars.prod");
+// Each deployed mode: where its owner strings live, and its Wrangler environment.
+const DEPLOYED = {
+  staging: { vars: join(ROOT, ".dev.vars.staging"), file: ".dev.vars.staging", env: "staging" },
+  prod: { vars: join(ROOT, ".dev.vars.prod"), file: ".dev.vars.prod", env: "production" },
+} as const;
 const WRANGLER = join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
 
 function describeTarget(url: URL): string {
@@ -102,22 +110,30 @@ function wrangler(args: string[], input?: string): string {
 }
 
 async function main(): Promise<void> {
-  const mode = process.argv.includes("--prod") ? "prod" : process.argv.includes("--dev") ? "dev" : undefined;
-  if (!mode) throw new Error("Pass --dev (dev branch, writes .dev.vars) or --prod (deployed branch, updates Hyperdrive).");
+  const mode = process.argv.includes("--prod")
+    ? "prod"
+    : process.argv.includes("--staging")
+      ? "staging"
+      : process.argv.includes("--dev")
+        ? "dev"
+        : undefined;
+  if (!mode) throw new Error("Pass --dev (writes .dev.vars), --staging or --prod (set that Worker's secret).");
+  const deployed = mode === "dev" ? undefined : DEPLOYED[mode];
   const target = chooseDatabase();
   const devVars = readVars(DEV_VARS);
-  const ownerString =
-    mode === "prod" ? readVars(PROD_VARS)[target.ownerUrlVar] : process.env[target.ownerUrlVar] ?? devVars[target.ownerUrlVar];
+  const ownerString = deployed
+    ? readVars(deployed.vars)[target.ownerUrlVar]
+    : process.env[target.ownerUrlVar] ?? devVars[target.ownerUrlVar];
   if (!ownerString) {
-    throw new Error(`${target.ownerUrlVar} is not set. Add its owner connection string to ${mode === "prod" ? ".dev.vars.prod" : ".dev.vars"}.`);
+    throw new Error(`${target.ownerUrlVar} is not set. Add its owner connection string to ${deployed?.file ?? ".dev.vars"}.`);
   }
   const owner = new URL(ownerString);
 
-  if (mode === "prod") {
-    // Guard against pointing production at the dev branch by accident.
+  if (deployed) {
+    // Guard against pointing a deployed Worker at the dev branch by accident.
     const dev = devVars[target.ownerUrlVar];
     if (dev && new URL(dev).host === owner.host) {
-      throw new Error(`${target.ownerUrlVar} in .dev.vars.prod is your dev branch. Put the deployed branch's owner string there.`);
+      throw new Error(`${target.ownerUrlVar} in ${deployed.file} is your dev branch. Put the deployed branch's owner string there.`);
     }
   }
   console.log(`Database: ${describeTarget(owner)} (${target.binding}, ${mode})`);
@@ -157,7 +173,7 @@ async function main(): Promise<void> {
   }
   console.log(`Password set for ${ROLE}; signed in as it, with no BYPASSRLS.`);
 
-  if (mode === "dev") {
+  if (!deployed) {
     const localVar = localConnectionVar(target);
     setDevVar(localVar, local.toString());
     console.log(`Wrote ${localVar} to .dev.vars (wrangler dev and the tests connect with it).`);
@@ -168,11 +184,11 @@ async function main(): Promise<void> {
   if (!target.hyperdriveName) {
     const name = secretVar(target.binding);
     try {
-      wrangler(["secret", "put", name], local.toString());
+      wrangler(["secret", "put", name, "--env", deployed.env], local.toString());
     } catch {
       throw new Error(`Wrangler couldn't set the secret ${name}. Deploy the Worker first, and check you are logged in (npx wrangler whoami).`);
     }
-    console.log(`Set the Worker secret ${name}.`);
+    console.log(`Set the ${deployed.env} Worker's secret ${name}.`);
     return;
   }
 

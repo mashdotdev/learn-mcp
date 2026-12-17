@@ -2,8 +2,9 @@
 // write a company's data as the owner: npm run db:seed and npm run embed.
 //
 // The company lives in the auth database (D1), so you must sign up first:
-// - --remote reads the deployed Worker's D1, and the owner strings of the
-//   deployed branches (step-20) come from .dev.vars.prod.
+// - --remote reads a deployed Worker's D1 and that environment's owner
+//   strings: staging (.dev.vars.staging) by default, or production
+//   (.dev.vars.prod) with --env production. See scriptTarget.
 // - --local reads `wrangler dev`'s local D1, and the owner strings of the dev
 //   branches (step-20-dev) come from .dev.vars.
 // The database is the one the company's D1 tenants row names (the shared one,
@@ -13,9 +14,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
-import { type TenantDatabase, TENANT_DATABASES } from "./tenant-databases.ts";
-
-const D1_DATABASE = "learn-mcp-step-20-auth";
+import { scriptTarget, type TenantDatabase, TENANT_DATABASES } from "./tenant-databases.ts";
 // Strict, because these values end up in a D1 command (wrangler d1 execute
 // takes no query parameters). Anything else is refused before it gets there.
 const EMAIL = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
@@ -50,7 +49,7 @@ function queryD1<T>(sql: string, where: Where): T[] {
   const wrangler = join(import.meta.dirname, "..", "node_modules", "wrangler", "bin", "wrangler.js");
   const out = execFileSync(
     process.execPath,
-    [wrangler, "d1", "execute", D1_DATABASE, where, "--json", "--command", sql],
+    [wrangler, "d1", "execute", ...scriptTarget(where).d1Args, "--json", "--command", sql],
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
   );
   const parsed = JSON.parse(out) as { results: T[] }[];
@@ -97,11 +96,9 @@ export function companyDatabase(company: Company, where: Where): { target: Tenan
   const [row] = queryD1<{ db_binding: string }>(`SELECT db_binding FROM tenants WHERE org_id = '${company.id}'`, where);
   const target = TENANT_DATABASES.find((d) => d.binding === row?.db_binding);
   if (!target) throw new Error(`"${company.name}" has no usable tenants row in the ${where.slice(2)} auth database.`);
-  const remote = where === "--remote";
-  const vars = remote
-    ? existsSync(".dev.vars.prod") ? parseEnv(readFileSync(".dev.vars.prod", "utf8")) : {}
-    : process.env;
+  const { varsFile } = scriptTarget(where);
+  const vars = varsFile ? (existsSync(varsFile) ? parseEnv(readFileSync(varsFile, "utf8")) : {}) : process.env;
   const url = vars[target.ownerUrlVar];
-  if (!url) throw new Error(`${target.ownerUrlVar} is not set in ${remote ? ".dev.vars.prod" : ".dev.vars"}.`);
+  if (!url) throw new Error(`${target.ownerUrlVar} is not set in ${varsFile ?? ".dev.vars"}.`);
   return { target, url, host: new URL(url).host };
 }
