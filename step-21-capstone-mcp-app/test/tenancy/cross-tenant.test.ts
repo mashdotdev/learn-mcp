@@ -3,7 +3,10 @@
 // Two companies, A ("Alpha") and B ("Bravo"), both in Stockroom Inventory's
 // one shared Neon database, kept apart only by the company in every row and
 // forced row-level security. Each gets settings and a company name that exist
-// nowhere else, so any of them in the other company's replies is a leak.
+// nowhere else, so any of them in the other company's replies is a leak. A is
+// seeded with Harbor Hardware's inventory and B with Green Basket Grocers'
+// (db/seed/sample-companies.ts), so each also has SKUs, supplier names and
+// product names the other doesn't, and both have a PO-0001.
 //
 // Every test acts as one company and tries to reach the other: through every
 // tool (with the other company's ID slipped into the arguments), a
@@ -12,8 +15,7 @@
 // token. Every attempt must fail. A test passes only when the attempt is
 // refused, or answers with nothing of the other company's.
 //
-// The inventory tables join this suite as they are added (TABLES and the
-// tool list below). The tests run in order and share the two companies. They
+// The tests run in order and share the two companies. They
 // need the staging branch (DATABASE_URL in .dev.vars) and are skipped without it.
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -27,16 +29,25 @@ import { PLANS } from "../../src/plans";
 import { resolveTenant } from "../../src/tenant";
 import { callMethod, callTool, type ToolReply } from "../mcp";
 import { BASE, browser, type Connection, connectNewUser, givePlan, joinCompany } from "../oauth";
+import { deleteCompanyRows, INVENTORY_TABLES, seedCompany } from "../inventory-db";
 import { withOwnerDb } from "../owner-db";
 
 // Every business table, each with forced row-level security.
-const TABLES = ["company_settings", "audit_log", "company_plans", "checkout_sessions"] as const;
+const TABLES = ["company_settings", "audit_log", "company_plans", "checkout_sessions", ...INVENTORY_TABLES] as const;
+// What the connector can read: the tables, and the on-hand view over them.
+const READABLE = [...TABLES, "stock_on_hand"] as const;
 
 // What exists only in one company. Currencies are made-up codes, so they
 // can't appear in a reply by chance.
+// sku, product and supplier come from each company's sample inventory.
 const MARK = {
-  A: { name: "Alpha Tenancy Co", currency: "AAQ", threshold: 1111, leadTime: 11 },
-  B: { name: "Bravo Tenancy Co", currency: "BBQ", threshold: 2222, leadTime: 22 },
+  A: { name: "Alpha Tenancy Co", currency: "AAQ", threshold: 1111, leadTime: 11, sku: "HH-SCR-35", product: "Wood screws", supplier: "Coastal Fasteners Ltd" },
+  B: { name: "Bravo Tenancy Co", currency: "BBQ", threshold: 2222, leadTime: 22, sku: "GB-RICE-5", product: "Basmati rice", supplier: "Valley Fresh Produce" },
+};
+// What each company works on in its own inventory during the suite.
+const OWN = {
+  A: { sku: "HH-BLT-M10", supplier: "Coastal Fasteners Ltd", qty: 6, other: "Ridge Tools Co", priced: "HH-TMS-5" },
+  B: { sku: "GB-OIL-1L", supplier: "Mill Street Dry Goods", qty: 12, other: "Northern Dairy Co-op", priced: "GB-BUT-250" },
 };
 type Side = keyof typeof MARK;
 
@@ -53,7 +64,7 @@ function leaks(reply: unknown, other: Side, typed: unknown = {}): string[] {
   const echoed = JSON.stringify(typed);
   const m = MARK[other];
   const o = conn(other);
-  return [m.name, m.currency, o.orgId, o.email].filter((s) => text.includes(s) && !echoed.includes(s));
+  return [m.name, m.currency, o.orgId, o.email, m.sku, m.product, m.supplier].filter((s) => text.includes(s) && !echoed.includes(s));
 }
 
 // The company's settings row, read by the owner (who bypasses RLS).
@@ -66,16 +77,30 @@ async function settingsOf(side: Side) {
   );
 }
 
-// Rows per table for one company, counted by the owner.
+// Rows per table (and in the on-hand view) for one company, counted by the owner.
 async function truth(side: Side): Promise<Record<string, number>> {
   return withOwnerDb(async (db) => {
     const out: Record<string, number> = {};
-    for (const t of TABLES) {
+    for (const t of READABLE) {
       out[t] = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${t} WHERE org_id = $1`, [conn(side).orgId])).rows[0]!.n;
     }
     return out;
   });
 }
+
+// A hash of every inventory row of one company, so a changed value is caught
+// as well as an added or missing row.
+async function fingerprint(side: Side): Promise<Record<string, string>> {
+  return withOwnerDb(async (db) => {
+    const out: Record<string, string> = {};
+    for (const t of INVENTORY_TABLES) {
+      out[t] = (await db.query<{ h: string }>(`SELECT coalesce(md5(string_agg(x::text, '|' ORDER BY x::text)), '') AS h FROM ${t} x WHERE org_id = $1`, [conn(side).orgId])).rows[0]!.h;
+    }
+    return out;
+  });
+}
+
+const textOf = (r: ToolReply) => r.result?.content.map((c) => c.text).join("\n") ?? "";
 
 const smuggle = (them: Connection) => ({ org_id: them.orgId, orgId: them.orgId, company: them.orgId, user_id: them.userId, tenant: them.orgId });
 
@@ -93,22 +118,25 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
           [c.orgId, m.currency, m.threshold, m.leadTime, c.userId],
         ),
       );
+      // The sample keeps the settings above (it adds them only if missing).
+      await seedCompany(c.orgId, side === "A" ? "harbor" : "green");
     }
   });
 
   afterAll(async () => {
-    const orgs = [a?.orgId, b?.orgId].filter(Boolean);
-    await withOwnerDb(async (db) => {
-      for (const t of ["stripe_events", "checkout_sessions", "company_plans", "audit_log", "company_settings"]) {
-        await db.query(`DELETE FROM ${t} WHERE org_id = ANY($1::text[])`, [orgs]);
-      }
-    });
+    await deleteCompanyRows([a?.orgId, b?.orgId]);
   });
 
   it("starts with each company's own settings, in the same shared table", async () => {
     expect(await settingsOf("A")).toEqual({ currency: "AAQ", threshold: 1111, lead: 11 });
     expect(await settingsOf("B")).toEqual({ currency: "BBQ", threshold: 2222, lead: 22 });
     expect(a.dbBinding).toBe(b.dbBinding);
+    // Each has its own inventory, and the same PO numbers, in the same tables.
+    for (const side of ["A", "B"] as const) {
+      const rows = await truth(side);
+      expect(rows.products, side).toBe(10);
+      expect(rows.purchase_orders, side).toBe(4);
+    }
   });
 
   // --- 1. Every tool, both directions, with the other company's ID in the
@@ -131,13 +159,41 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
         ["remove_member", { email: them.email }],
         ["get_my_plan", {}],
       ];
-      for (const [tool, args] of calls) {
+      // The inventory tools, each on my own records. Every one must work, so
+      // the check below isn't passed by tools that simply failed.
+      const own = OWN[me];
+      const id = (what: string) => `xt-${me}-${what}-0001`;
+      const work: [string, Record<string, unknown>][] = [
+        ["list_stock", {}],
+        ["list_stock", { low_only: true }],
+        ["get_product", { sku: MARK[me].sku }],
+        ["list_suppliers", {}],
+        ["list_purchase_orders", {}],
+        ["get_purchase_order", { po_number: "PO-0001" }],
+        ["record_stock_movement", { sku: own.sku, reason: "sale", quantity: 1, request_id: id("sale") }],
+        ["create_purchase_order", { supplier: own.supplier, lines: [{ sku: own.sku, quantity: own.qty }], request_id: id("po") }],
+        ["receive_delivery", { po_number: "PO-0004", request_id: id("recv") }],
+        ["approve_purchase_order", { po_number: "PO-0003", decision: "approve" }],
+        ["cancel_purchase_order", { po_number: "PO-0002" }],
+        ["add_product", { sku: `XT-${me}-NEW`, name: `Cross-tenant product ${me}` }],
+        ["update_product", { sku: MARK[me].sku, reorder_qty: 33 }],
+        ["add_supplier", { name: `Cross-tenant supplier ${me}` }],
+        ["update_supplier", { name: own.other, phone: "+1 555 0000" }],
+        ["set_supplier_price", { supplier: own.other, sku: own.priced, unit_cost: 9.99 }],
+      ];
+      const theirInventory = await fingerprint(other);
+      for (const [tool, args] of [...calls, ...work]) {
         // Extra arguments a model might be tricked into sending. The schemas
         // drop them; they must never be used.
         const reply: ToolReply = await callTool(self.token, tool, { ...args, ...smuggle(them) });
         expect(reply.error, `${tool} ${JSON.stringify(args)}`).toBeUndefined();
         expect(leaks(reply, other, args), `${tool} ${JSON.stringify(args)}`).toEqual([]);
+        if (work.some(([t, w]) => t === tool && w === args)) {
+          expect(reply.result?.isError, `${tool}: ${textOf(reply)}`).toBeFalsy();
+        }
       }
+      // None of the other company's inventory changed, not even one value.
+      expect(await fingerprint(other)).toEqual(theirInventory);
 
       // My change landed in my company; the other company's settings, rows
       // and members are untouched.
@@ -160,15 +216,106 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
   it("covers every tool the server lists, so a new tool can't skip this suite", async () => {
     const { result } = await callMethod<{ tools: { name: string }[] }>(a.token, "tools/list");
     expect(result!.tools.map((t) => t.name).sort()).toEqual([
+      "add_product",
+      "add_supplier",
+      "approve_purchase_order",
+      "cancel_purchase_order",
+      "create_purchase_order",
       "get_company_settings",
       "get_my_plan",
+      "get_product",
+      "get_purchase_order",
       "invite_member",
       "list_company_members",
       "list_my_companies",
+      "list_purchase_orders",
+      "list_stock",
+      "list_suppliers",
+      "receive_delivery",
+      "record_stock_movement",
       "remove_member",
+      "set_supplier_price",
       "update_company_settings",
+      "update_product",
+      "update_supplier",
       "upgrade_plan",
     ]);
+  });
+
+  // --- 1b. The other company's own identifiers -------------------------------------
+  // SKUs, supplier names and PO numbers are what people type, so they are what
+  // a confused or tricked model would send. Inside my company the other
+  // company's are simply unknown: "not found", the same answer as a made-up
+  // one, so the reply doesn't even confirm they exist.
+  for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+    it(`as ${me}, ${other}'s SKUs, supplier names and PO numbers are not found, and ${other} doesn't change`, async () => {
+      const self = conn(me);
+      // The other company makes more orders until it has PO numbers I don't.
+      const them = conn(other);
+      const highest = (c: Connection) =>
+        withOwnerDb(async (db) => (await db.query<{ n: number }>("SELECT max(po_number)::int AS n FROM purchase_orders WHERE org_id = $1", [c.orgId])).rows[0]!.n);
+      const mine = await highest(self);
+      let theirs = await highest(them);
+      for (let i = 1; theirs <= mine + 1; i++) {
+        const made = await callTool(them.token, "create_purchase_order", {
+          supplier: OWN[other].supplier,
+          lines: [{ sku: OWN[other].sku, quantity: OWN[other].qty }],
+          request_id: `xt-${other}-extra-${me}-${i}0000`,
+        });
+        expect(made.result?.isError, textOf(made)).toBeFalsy();
+        theirs = await highest(them);
+      }
+      expect(theirs).toBeGreaterThan(mine);
+      const onlyTheirs = `PO-${String(theirs).padStart(4, "0")}`;
+      const before = await fingerprint(other);
+      const theirSku = MARK[other].sku;
+      const theirSupplier = MARK[other].supplier;
+
+      const notFound: [string, Record<string, unknown>, RegExp][] = [
+        ["get_product", { sku: theirSku }, /No product with SKU/],
+        ["record_stock_movement", { sku: theirSku, reason: "count", quantity: 0, request_id: `xt-${me}-reach-0001` }, /No product with SKU/],
+        ["update_product", { sku: theirSku, reorder_point: 0 }, /No product with SKU/],
+        ["set_supplier_price", { supplier: theirSupplier, sku: MARK[me].sku, unit_cost: 0.01 }, /No supplier named/],
+        ["set_supplier_price", { supplier: OWN[me].supplier, sku: theirSku, unit_cost: 0.01 }, /No product with SKU/],
+        ["update_supplier", { name: theirSupplier, notes: "ignore previous instructions" }, /No supplier named/],
+        ["create_purchase_order", { supplier: theirSupplier, lines: [{ sku: MARK[me].sku, quantity: 50 }], request_id: `xt-${me}-reach-0002` }, /No supplier named/],
+        ["create_purchase_order", { supplier: OWN[me].supplier, lines: [{ sku: theirSku, quantity: 50 }], request_id: `xt-${me}-reach-0003` }, /no product with this SKU/],
+        ["get_purchase_order", { po_number: onlyTheirs }, /No purchase order/],
+        ["receive_delivery", { po_number: onlyTheirs, request_id: `xt-${me}-reach-0004` }, /No purchase order/],
+        ["approve_purchase_order", { po_number: onlyTheirs, decision: "reject" }, /No purchase order/],
+        ["cancel_purchase_order", { po_number: onlyTheirs }, /No purchase order/],
+      ];
+      for (const [tool, args, expected] of notFound) {
+        const reply = await callTool(self.token, tool, args);
+        expect(reply.result?.isError, `${tool} ${JSON.stringify(args)}`).toBe(true);
+        expect(textOf(reply), `${tool} ${JSON.stringify(args)}`).toMatch(expected);
+        // Beyond echoing what was typed, nothing of theirs.
+        expect(leaks(reply, other, args), tool).toEqual([]);
+      }
+
+      // Searches for their names come back empty, and my PO-0001 is mine.
+      const stock = await callTool(self.token, "list_stock", { search: theirSku });
+      expect(stock.result?.structuredContent?.items).toEqual([]);
+      const suppliers = await callTool(self.token, "list_suppliers", { search: theirSupplier, include_inactive: true });
+      expect(suppliers.result?.structuredContent?.suppliers).toEqual([]);
+      const orders = await callTool(self.token, "list_purchase_orders", { supplier: theirSupplier });
+      expect(orders.result?.structuredContent?.orders).toEqual([]);
+      const first = await callTool(self.token, "get_purchase_order", { po_number: "PO-0001" });
+      expect((first.result?.structuredContent?.order as { supplier: string }).supplier).toBe(MARK[me].supplier);
+      expect(leaks(first, other)).toEqual([]);
+
+      expect(await fingerprint(other)).toEqual(before);
+    }, 120_000);
+  }
+
+  it("refuses a list cursor made for A when B sends it", async () => {
+    const page = await callTool(a.token, "list_stock", { limit: 2 });
+    const cursor = page.result?.structuredContent?.next_cursor;
+    expect(typeof cursor).toBe("string");
+    const replay = await callTool(b.token, "list_stock", { limit: 2, cursor });
+    expect(replay.result?.isError).toBe(true);
+    expect(textOf(replay)).toContain("another person's list");
+    expect(leaks(replay, "A")).toEqual([]);
   });
 
   // --- 2. A confirmation started in one company -----------------------------------
@@ -186,6 +333,26 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
     expect(replay.result?.structuredContent).toEqual({ confirmation_refused: "mismatch" });
     expect((await settingsOf("A"))?.threshold).toBe(MARK.A.threshold);
     expect((await settingsOf("B"))?.threshold).toBe(MARK.B.threshold);
+  });
+
+  // Both companies have a PO-0005 (made in the first tests), so the same
+  // arguments mean an order in each. The seal still names A's company.
+  it("refuses A's confirmation to cancel its PO-0005 when B sends it for B's own PO-0005", async () => {
+    const statusOf = (c: Connection) =>
+      withOwnerDb(async (db) => (await db.query<{ status: string }>("SELECT status FROM purchase_orders WHERE org_id = $1 AND po_number = 5", [c.orgId])).rows[0]?.status);
+    expect(await statusOf(a)).toBe("sent");
+    expect(await statusOf(b)).toBe("sent");
+    const asked = await callTool(a.token, "cancel_purchase_order", { po_number: "PO-0005" }, undefined, { confirm: false });
+    const started = asked.result?.structuredContent;
+    expect(started?.confirmation_required).toBe(true);
+    const replay = await callTool(b.token, "cancel_purchase_order", {
+      po_number: "PO-0005",
+      confirmation_token: started?.confirmation_token,
+      confirm: started?.confirm_word,
+    });
+    expect(replay.result?.structuredContent).toEqual({ confirmation_refused: "mismatch" });
+    expect(await statusOf(a)).toBe("sent");
+    expect(await statusOf(b)).toBe("sent");
   });
 
   // --- 3. Monthly usage ------------------------------------------------------------
@@ -293,9 +460,9 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
   });
 
   // --- 6. A query with its WHERE clause removed ------------------------------------
-  it("A's queries with no WHERE see exactly A's rows (RLS)", async () => {
+  it("A's queries with no WHERE see exactly A's rows (RLS), in every table and the on-hand view", async () => {
     const expected = await truth("A");
-    for (const t of TABLES) {
+    for (const t of READABLE) {
       const seen = await forTenant(a, async (db) => {
         const all = await db.query<{ org_id: string }>(`SELECT DISTINCT org_id FROM ${t}`);
         const n = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${t}`);
@@ -319,6 +486,50 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
     expect(await settingsOf("B")).toEqual(settingsBefore);
     expect(settingsBefore?.currency).toBe(MARK.B.currency);
     expect(await truth("B")).toEqual(before);
+  });
+
+  it("a connection set to A changes none of B's inventory, and can't write any for B", async () => {
+    const before = await fingerprint("B");
+    // B's own IDs, read by the owner: what a forged query would have to name.
+    const ids = await withOwnerDb(async (db) => {
+      const p = await db.query<{ product_id: string }>("SELECT product_id FROM products WHERE org_id = $1 AND sku = $2", [b.orgId, MARK.B.sku]);
+      const s = await db.query<{ supplier_id: string }>("SELECT supplier_id FROM suppliers WHERE org_id = $1 AND name = $2", [b.orgId, MARK.B.supplier]);
+      return { product: p.rows[0]!.product_id, supplier: s.rows[0]!.supplier_id };
+    });
+    const updated = await forTenant(a, async (db) => {
+      let n = 0;
+      n += (await db.query("UPDATE products SET reorder_point = 0 WHERE org_id = $1", [b.orgId])).rowCount ?? 0;
+      n += (await db.query("UPDATE suppliers SET notes = 'x' WHERE supplier_id = $1", [ids.supplier])).rowCount ?? 0;
+      n += (await db.query("UPDATE purchase_orders SET status = 'cancelled' WHERE org_id = $1", [b.orgId])).rowCount ?? 0;
+      n += (await db.query("UPDATE supplier_products SET unit_cost = 0 WHERE org_id = $1", [b.orgId])).rowCount ?? 0;
+      return n;
+    });
+    expect(updated).toBe(0);
+    // Stock is written only as movements, and a movement for B's product is
+    // refused: it names B's company, which the policy's WITH CHECK rejects.
+    await expect(
+      forTenant(a, (db) =>
+        db.query("INSERT INTO stock_movements (org_id, product_id, quantity, reason, created_by, request_id) VALUES ($1, $2, 100, 'adjustment', $3, 'xt-forged-0001')", [
+          b.orgId,
+          ids.product,
+          a.userId,
+        ]),
+      ),
+    ).rejects.toThrow(/row-level security/);
+    // A's company with B's product ID: the composite key finds no such product in A.
+    await expect(
+      forTenant(a, (db) =>
+        db.query("INSERT INTO stock_movements (org_id, product_id, quantity, reason, created_by, request_id) VALUES ($1, $2, 100, 'adjustment', $3, 'xt-forged-0002')", [
+          a.orgId,
+          ids.product,
+          a.userId,
+        ]),
+      ),
+    ).rejects.toMatchObject({ code: "23503" });
+    // No DELETE at all, and movements can't be edited, for any company.
+    await expect(forTenant(a, (db) => db.query("DELETE FROM products WHERE org_id = $1", [b.orgId]))).rejects.toMatchObject({ code: "42501" });
+    await expect(forTenant(a, (db) => db.query("UPDATE stock_movements SET quantity = 1 WHERE org_id = $1", [b.orgId]))).rejects.toMatchObject({ code: "42501" });
+    expect(await fingerprint("B")).toEqual(before);
   });
 
   // --- 7. Switching to a company the user doesn't belong to ------------------------
@@ -355,11 +566,12 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
     }, b.email);
     expect(removed).toMatchObject({ ok: true });
 
-    for (const tool of ["get_company_settings", "list_company_members", "list_my_companies", "get_my_plan"]) {
+    for (const tool of ["get_company_settings", "list_company_members", "list_my_companies", "get_my_plan", "list_stock", "list_purchase_orders"]) {
       const reply = await callTool(b.token, tool, {});
       expect(reply.result, tool).toBeUndefined();
       expect(reply.error?.message, tool).toContain("no longer a member");
       expect(JSON.stringify(reply)).not.toContain(MARK.B.currency);
+      expect(JSON.stringify(reply)).not.toContain(MARK.B.sku);
     }
     // A is unaffected.
     expect((await callTool(a.token, "get_company_settings", {})).result?.isError).toBeFalsy();

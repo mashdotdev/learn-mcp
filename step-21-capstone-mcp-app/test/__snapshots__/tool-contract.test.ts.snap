@@ -7,6 +7,287 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false,
+      "readOnlyHint": false,
+    },
+    "description": "Add a product to the company's catalog. Company managers only; staff get a permission error. It starts with 0 on hand: record what is on the shelf with record_stock_movement (reason count). Give each supplier's price with set_supplier_price before ordering it. A SKU already in use is refused.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "category": {
+          "maxLength": 60,
+          "minLength": 1,
+          "type": "string",
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string",
+        },
+        "preferred_supplier": {
+          "description": "The usual supplier's name, as list_suppliers shows it.",
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string",
+        },
+        "reorder_point": {
+          "description": "Reorder when on hand falls to this or below (default 0).",
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer",
+        },
+        "reorder_qty": {
+          "description": "How many to order when it does (default 1).",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+        },
+        "sku": {
+          "description": "The product's SKU, such as HH-SCR-35 (capitals or not).",
+          "maxLength": 40,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+          "type": "string",
+        },
+        "unit": {
+          "description": "How it is counted: each (default), box, kg, bag ...",
+          "maxLength": 20,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "sku",
+        "name",
+      ],
+      "type": "object",
+    },
+    "name": "add_product",
+    "scope": "stockroom:admin",
+    "title": "Add a product",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+    },
+    "description": "Add a supplier to the company. Company managers only; staff get a permission error. lead_time_days is how many days it usually takes to deliver; leave it out to use the company's default. A name already in use (any case) is refused. Then give its prices with set_supplier_price.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "email": {
+          "format": "email",
+          "maxLength": 254,
+          "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+          "type": "string",
+        },
+        "lead_time_days": {
+          "maximum": 180,
+          "minimum": 1,
+          "type": "integer",
+        },
+        "name": {
+          "description": "The supplier's name, unique in the company.",
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string",
+        },
+        "notes": {
+          "maxLength": 1000,
+          "type": "string",
+        },
+        "payment_terms": {
+          "description": "e.g. Net 30.",
+          "maxLength": 120,
+          "type": "string",
+        },
+        "phone": {
+          "maxLength": 40,
+          "type": "string",
+        },
+      },
+      "required": [
+        "name",
+      ],
+      "type": "object",
+    },
+    "name": "add_supplier",
+    "scope": "stockroom:admin",
+    "title": "Add a supplier",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+    },
+    "description": "Approve or reject a purchase order that is awaiting approval. Company managers only; staff get a permission error. Approving makes it final and marks it sent, with an expected date from the supplier's lead time (Stockroom sends no email: the user sends it to the supplier). Rejecting closes it for good; give the reason in note. The user confirms by typing the PO number before anything changes: call it with the decision they gave, and it asks them. Use list_purchase_orders with status awaiting_approval to find what waits.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "confirm": {
+          "description": "Only with confirmation_token: exactly what the user typed to confirm. Ask the user for it; never fill it in yourself.",
+          "maxLength": 254,
+          "type": "string",
+        },
+        "confirmation_token": {
+          "description": "Only for apps that can't show a confirmation form: the confirmation_token this tool returned on the previous call. Send it back unchanged, with the same other arguments and with confirm.",
+          "maxLength": 2048,
+          "type": "string",
+        },
+        "decision": {
+          "enum": [
+            "approve",
+            "reject",
+          ],
+          "type": "string",
+        },
+        "note": {
+          "description": "For a rejection, why (optional, but helps the person who created it).",
+          "maxLength": 500,
+          "type": "string",
+        },
+        "po_number": {
+          "description": "The purchase order's number, such as PO-0012 (12 also works).",
+          "maxLength": 20,
+          "pattern": "^\\s*(?:[Pp][Oo][-\\s#]*)?#?\\s*0*([1-9]\\d{0,8})\\s*$",
+          "type": "string",
+        },
+      },
+      "required": [
+        "po_number",
+        "decision",
+      ],
+      "type": "object",
+    },
+    "name": "approve_purchase_order",
+    "scope": "stockroom:admin",
+    "title": "Approve or reject a purchase order",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+    },
+    "description": "Cancel a purchase order that nothing has been received against (awaiting approval, approved or sent). Company managers only; staff get a permission error. A partly delivered order can't be cancelled. If it was already sent, the user must tell the supplier too (Stockroom sends no email). The user confirms by typing the PO number before it is cancelled: call it with the order they named, and it asks them. Can't be undone.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "confirm": {
+          "description": "Only with confirmation_token: exactly what the user typed to confirm. Ask the user for it; never fill it in yourself.",
+          "maxLength": 254,
+          "type": "string",
+        },
+        "confirmation_token": {
+          "description": "Only for apps that can't show a confirmation form: the confirmation_token this tool returned on the previous call. Send it back unchanged, with the same other arguments and with confirm.",
+          "maxLength": 2048,
+          "type": "string",
+        },
+        "po_number": {
+          "description": "The purchase order's number, such as PO-0012 (12 also works).",
+          "maxLength": 20,
+          "pattern": "^\\s*(?:[Pp][Oo][-\\s#]*)?#?\\s*0*([1-9]\\d{0,8})\\s*$",
+          "type": "string",
+        },
+        "reason": {
+          "description": "Why it is cancelled (optional).",
+          "maxLength": 500,
+          "type": "string",
+        },
+      },
+      "required": [
+        "po_number",
+      ],
+      "type": "object",
+    },
+    "name": "cancel_purchase_order",
+    "scope": "stockroom:admin",
+    "title": "Cancel a purchase order",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+    },
+    "description": "Create a purchase order to one supplier for one or more products, priced from that supplier's price list (get_product shows each supplier's price and minimum order). If the total is at or above the company's approval threshold (0 means always), it waits for a manager to approve it with approve_purchase_order; otherwise it is final at once, marked sent, with an expected date from the supplier's lead time. Stockroom sends no email: tell the user to send a sent order to the supplier. Anyone in the company may create one. Pass a new request_id per order; retrying with the same one returns the first order instead of a second.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "lines": {
+          "description": "What to order: each product's SKU and quantity, once per SKU.",
+          "items": {
+            "properties": {
+              "quantity": {
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer",
+              },
+              "sku": {
+                "description": "The product's SKU, such as HH-SCR-35 (capitals or not).",
+                "maxLength": 40,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+                "type": "string",
+              },
+            },
+            "required": [
+              "sku",
+              "quantity",
+            ],
+            "type": "object",
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array",
+        },
+        "note": {
+          "description": "A note for the order (optional), e.g. a delivery instruction.",
+          "maxLength": 500,
+          "type": "string",
+        },
+        "request_id": {
+          "description": "A key you make up for this one action, 8 to 64 letters, digits, - or _ (a UUID is ideal). If the call fails or times out, retry with the SAME key and the action happens only once. A new action needs a new key.",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_-]{8,64}$",
+          "type": "string",
+        },
+        "supplier": {
+          "description": "The supplier's name, as list_suppliers shows it (any case).",
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "supplier",
+        "lines",
+        "request_id",
+      ],
+      "type": "object",
+    },
+    "name": "create_purchase_order",
+    "scope": "stockroom:write",
+    "title": "Create a purchase order",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
       "readOnlyHint": true,
     },
     "description": "Get the user's company's settings: its currency (ISO code such as USD), the purchase-order approval threshold (orders of this amount or more wait for a manager; 0 means every order does), and the delivery lead time in days assumed for a supplier with none of its own. Use before presenting money amounts, when the user asks whether an order needs approval, or when they ask about the company's settings. If the settings haven't been set, it says so: don't assume defaults.",
@@ -41,6 +322,64 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
     "widget": {
       "resourceUri": "ui://stockroom/plan-usage.html",
     },
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+    },
+    "description": "Get one product by SKU: on hand, reorder point and quantity, how many are on order, every supplier's price and minimum order (cheapest first), and its last 10 stock movements. Use when the user asks about one product, before reordering it, or to check its price from each supplier. Find the SKU with list_stock if the user gives a name.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "sku": {
+          "description": "The product's SKU, such as HH-SCR-35 (capitals or not).",
+          "maxLength": 40,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+          "type": "string",
+        },
+      },
+      "required": [
+        "sku",
+      ],
+      "type": "object",
+    },
+    "name": "get_product",
+    "scope": "stockroom:read",
+    "title": "Get a product",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+    },
+    "description": "Get one purchase order by number (PO-0012, or 12): supplier, status, each line ordered and received, the total, when it was sent and is expected, whether it is overdue, and any note. Use when the user asks about one order, before approving, cancelling or receiving it.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "po_number": {
+          "description": "The purchase order's number, such as PO-0012 (12 also works).",
+          "maxLength": 20,
+          "pattern": "^\\s*(?:[Pp][Oo][-\\s#]*)?#?\\s*0*([1-9]\\d{0,8})\\s*$",
+          "type": "string",
+        },
+      },
+      "required": [
+        "po_number",
+      ],
+      "type": "object",
+    },
+    "name": "get_purchase_order",
+    "scope": "stockroom:read",
+    "title": "Get a purchase order",
+    "widget": null,
   },
   {
     "annotations": {
@@ -131,6 +470,279 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
   },
   {
     "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+    },
+    "description": "List the company's purchase orders, newest first, a page at a time, with supplier, status, total, expected date and whether each is overdue. Filter by status (awaiting_approval lists what waits for a manager), by part of the supplier's name, overdue_only (sent, past the expected date, not fully received) or open_only (not yet closed). Every reply also counts how many orders await approval, are overdue and are open. Use get_purchase_order for one order's lines.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "cursor": {
+          "description": "Only to get the next page: the next_cursor the previous page returned, unchanged.",
+          "maxLength": 512,
+          "type": "string",
+        },
+        "limit": {
+          "default": 20,
+          "description": "How many to return on this page, 1 to 50 (default 20).",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer",
+        },
+        "open_only": {
+          "default": false,
+          "description": "Only orders awaiting approval, approved, sent or partly received.",
+          "type": "boolean",
+        },
+        "overdue_only": {
+          "default": false,
+          "type": "boolean",
+        },
+        "status": {
+          "enum": [
+            "awaiting_approval",
+            "approved",
+            "sent",
+            "partially_received",
+            "received",
+            "rejected",
+            "cancelled",
+            "expired",
+          ],
+          "type": "string",
+        },
+        "supplier": {
+          "description": "Part of the supplier's name.",
+          "maxLength": 120,
+          "type": "string",
+        },
+      },
+      "type": "object",
+    },
+    "name": "list_purchase_orders",
+    "scope": "stockroom:read",
+    "title": "List purchase orders",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+    },
+    "description": "List the company's active products with how many are on hand, their reorder point and preferred supplier, by SKU, a page at a time. low_only lists only products at or below their reorder point (what needs reordering). Use when the user asks what is in stock, what is running low, or how many of something they have; use get_product for one product's suppliers, prices and recent movements. Every reply also says how many products are low in all.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "category": {
+          "description": "Only this category (exact name, any case).",
+          "maxLength": 60,
+          "type": "string",
+        },
+        "cursor": {
+          "description": "Only to get the next page: the next_cursor the previous page returned, unchanged.",
+          "maxLength": 512,
+          "type": "string",
+        },
+        "limit": {
+          "default": 20,
+          "description": "How many to return on this page, 1 to 50 (default 20).",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer",
+        },
+        "low_only": {
+          "default": false,
+          "description": "Only products at or below their reorder point.",
+          "type": "boolean",
+        },
+        "search": {
+          "description": "Part of a product's name or SKU.",
+          "maxLength": 80,
+          "type": "string",
+        },
+      },
+      "type": "object",
+    },
+    "name": "list_stock",
+    "scope": "stockroom:read",
+    "title": "List stock",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+    },
+    "description": "List the company's suppliers by name, a page at a time, with contact details, lead time, payment terms, notes, how many products each has a price for and how many orders are open with it. Use when the user asks who supplies what, for a supplier's details, or to find the exact supplier name for create_purchase_order. Inactive suppliers are left out unless include_inactive is true.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "cursor": {
+          "description": "Only to get the next page: the next_cursor the previous page returned, unchanged.",
+          "maxLength": 512,
+          "type": "string",
+        },
+        "include_inactive": {
+          "default": false,
+          "type": "boolean",
+        },
+        "limit": {
+          "default": 20,
+          "description": "How many to return on this page, 1 to 50 (default 20).",
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer",
+        },
+        "search": {
+          "description": "Part of a supplier's name.",
+          "maxLength": 80,
+          "type": "string",
+        },
+      },
+      "type": "object",
+    },
+    "name": "list_suppliers",
+    "scope": "stockroom:read",
+    "title": "List suppliers",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+    },
+    "description": "Record a supplier's delivery against a sent purchase order: the quantities go into stock. Leave out lines when everything still outstanding arrived; pass lines (SKU and quantity) for a partial delivery. More than is outstanding is refused (record any extra with record_stock_movement as an adjustment). The order becomes partially received or received. Anyone in the company may record one. Pass a new request_id per delivery; retrying with the same one never adds the stock twice.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "lines": {
+          "description": "Only for a partial delivery: what arrived, each SKU once. Leave out if everything outstanding arrived.",
+          "items": {
+            "properties": {
+              "quantity": {
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer",
+              },
+              "sku": {
+                "description": "The product's SKU, such as HH-SCR-35 (capitals or not).",
+                "maxLength": 40,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+                "type": "string",
+              },
+            },
+            "required": [
+              "sku",
+              "quantity",
+            ],
+            "type": "object",
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array",
+        },
+        "note": {
+          "description": "A note (optional), e.g. the delivery note number or a damaged box.",
+          "maxLength": 500,
+          "type": "string",
+        },
+        "po_number": {
+          "description": "The purchase order's number, such as PO-0012 (12 also works).",
+          "maxLength": 20,
+          "pattern": "^\\s*(?:[Pp][Oo][-\\s#]*)?#?\\s*0*([1-9]\\d{0,8})\\s*$",
+          "type": "string",
+        },
+        "request_id": {
+          "description": "A key you make up for this one action, 8 to 64 letters, digits, - or _ (a UUID is ideal). If the call fails or times out, retry with the SAME key and the action happens only once. A new action needs a new key.",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_-]{8,64}$",
+          "type": "string",
+        },
+      },
+      "required": [
+        "po_number",
+        "request_id",
+      ],
+      "type": "object",
+    },
+    "name": "receive_delivery",
+    "scope": "stockroom:write",
+    "title": "Receive a delivery",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+    },
+    "description": "Record stock going out or coming back for one product, outside purchase orders (use receive_delivery for a supplier's delivery). reason and quantity: sale or damage = how many went out (positive); return = how many came back (positive); adjustment = a signed correction (+5 found, -2 missing); count = the quantity counted on the shelf (0 or more), which sets the stock to it. Stock can't go below zero: a movement that would is refused. Anyone in the company may record one. Pass a new request_id per movement; retrying with the same one never records it twice.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "note": {
+          "description": "Why, in a few words (optional), e.g. the customer or what was damaged.",
+          "maxLength": 500,
+          "type": "string",
+        },
+        "quantity": {
+          "description": "See the description: positive for sale, damage and return; signed for adjustment; the counted level for count.",
+          "maximum": 1000000,
+          "minimum": -1000000,
+          "type": "integer",
+        },
+        "reason": {
+          "enum": [
+            "sale",
+            "return",
+            "damage",
+            "adjustment",
+            "count",
+          ],
+          "type": "string",
+        },
+        "request_id": {
+          "description": "A key you make up for this one action, 8 to 64 letters, digits, - or _ (a UUID is ideal). If the call fails or times out, retry with the SAME key and the action happens only once. A new action needs a new key.",
+          "maxLength": 64,
+          "pattern": "^[A-Za-z0-9_-]{8,64}$",
+          "type": "string",
+        },
+        "sku": {
+          "description": "The product's SKU, such as HH-SCR-35 (capitals or not).",
+          "maxLength": 40,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+          "type": "string",
+        },
+      },
+      "required": [
+        "sku",
+        "reason",
+        "quantity",
+        "request_id",
+      ],
+      "type": "object",
+    },
+    "name": "record_stock_movement",
+    "scope": "stockroom:write",
+    "title": "Record a stock movement",
+    "widget": null,
+  },
+  {
+    "annotations": {
       "destructiveHint": true,
       "idempotentHint": true,
       "openWorldHint": false,
@@ -167,6 +779,78 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
     "name": "remove_member",
     "scope": "stockroom:admin",
     "title": "Remove someone from the company",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+    },
+    "description": "Add or replace what one supplier charges for one product, in the company's currency, with its minimum order quantity. New purchase orders to that supplier use it; orders already made keep their prices. Company managers only; staff get a permission error. Replacing an existing price asks the user to type UPDATE first: call it with the values they gave, and it asks them. A new price is saved at once.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "confirm": {
+          "description": "Only with confirmation_token: exactly what the user typed to confirm. Ask the user for it; never fill it in yourself.",
+          "maxLength": 254,
+          "type": "string",
+        },
+        "confirmation_token": {
+          "description": "Only for apps that can't show a confirmation form: the confirmation_token this tool returned on the previous call. Send it back unchanged, with the same other arguments and with confirm.",
+          "maxLength": 2048,
+          "type": "string",
+        },
+        "min_order_qty": {
+          "default": 1,
+          "description": "The fewest the supplier accepts per order (default 1).",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+        },
+        "sku": {
+          "description": "The product's SKU, such as HH-SCR-35 (capitals or not).",
+          "maxLength": 40,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+          "type": "string",
+        },
+        "supplier": {
+          "description": "The supplier's name, as list_suppliers shows it.",
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string",
+        },
+        "supplier_sku": {
+          "anyOf": [
+            {
+              "maxLength": 40,
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+          "description": "The supplier's own code for it.",
+        },
+        "unit_cost": {
+          "description": "Price per unit, in the company's currency.",
+          "maximum": 9999999999.99,
+          "minimum": 0,
+          "type": "number",
+        },
+      },
+      "required": [
+        "supplier",
+        "sku",
+        "unit_cost",
+      ],
+      "type": "object",
+    },
+    "name": "set_supplier_price",
+    "scope": "stockroom:admin",
+    "title": "Set a supplier's price",
     "widget": null,
   },
   {
@@ -215,6 +899,198 @@ exports[`the tool contract (tools/list) > matches the committed snapshot: names,
     "name": "update_company_settings",
     "scope": "stockroom:admin",
     "title": "Update company settings",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+    },
+    "description": "Change a product's name, unit, category, reorder point or quantity, preferred supplier, or make it inactive or active again (inactive products leave list_stock and can't be ordered). Pass only what changes; null clears category or preferred_supplier. Company managers only; staff get a permission error. Stock levels change only through stock movements, never here. The user confirms by typing the SKU before it is saved: call it with the changes they gave, and it asks them.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "active": {
+          "type": "boolean",
+        },
+        "category": {
+          "anyOf": [
+            {
+              "maxLength": 60,
+              "minLength": 1,
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+        },
+        "confirm": {
+          "description": "Only with confirmation_token: exactly what the user typed to confirm. Ask the user for it; never fill it in yourself.",
+          "maxLength": 254,
+          "type": "string",
+        },
+        "confirmation_token": {
+          "description": "Only for apps that can't show a confirmation form: the confirmation_token this tool returned on the previous call. Send it back unchanged, with the same other arguments and with confirm.",
+          "maxLength": 2048,
+          "type": "string",
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string",
+        },
+        "preferred_supplier": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "minLength": 1,
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+        },
+        "reorder_point": {
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer",
+        },
+        "reorder_qty": {
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+        },
+        "sku": {
+          "description": "The product's SKU, such as HH-SCR-35 (capitals or not).",
+          "maxLength": 40,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$",
+          "type": "string",
+        },
+        "unit": {
+          "maxLength": 20,
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "sku",
+      ],
+      "type": "object",
+    },
+    "name": "update_product",
+    "scope": "stockroom:admin",
+    "title": "Update a product",
+    "widget": null,
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+    },
+    "description": "Change a supplier's name, email, phone, lead time, payment terms or notes, or make it inactive or active again (inactive suppliers can't be ordered from). Pass only what changes; null clears an optional field. Company managers only; staff get a permission error. The user confirms by typing UPDATE before it is saved: call it with the changes they gave, and it asks them.",
+    "hasOutputSchema": true,
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "active": {
+          "type": "boolean",
+        },
+        "confirm": {
+          "description": "Only with confirmation_token: exactly what the user typed to confirm. Ask the user for it; never fill it in yourself.",
+          "maxLength": 254,
+          "type": "string",
+        },
+        "confirmation_token": {
+          "description": "Only for apps that can't show a confirmation form: the confirmation_token this tool returned on the previous call. Send it back unchanged, with the same other arguments and with confirm.",
+          "maxLength": 2048,
+          "type": "string",
+        },
+        "email": {
+          "anyOf": [
+            {
+              "format": "email",
+              "maxLength": 254,
+              "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+        },
+        "lead_time_days": {
+          "anyOf": [
+            {
+              "maximum": 180,
+              "minimum": 1,
+              "type": "integer",
+            },
+            {
+              "type": "null",
+            },
+          ],
+          "description": "null: use the company's default.",
+        },
+        "name": {
+          "description": "The supplier's current name.",
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string",
+        },
+        "new_name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "type": "string",
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+        },
+        "payment_terms": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+        },
+        "phone": {
+          "anyOf": [
+            {
+              "maxLength": 40,
+              "type": "string",
+            },
+            {
+              "type": "null",
+            },
+          ],
+        },
+      },
+      "required": [
+        "name",
+      ],
+      "type": "object",
+    },
+    "name": "update_supplier",
+    "scope": "stockroom:admin",
+    "title": "Update a supplier",
     "widget": null,
   },
   {

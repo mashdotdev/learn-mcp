@@ -30,6 +30,37 @@ import { FIRST_SAVE_DEFAULTS, getSettings, type Settings, updateSettings } from 
 import { resolveTenant, type TenantContext, tenantAuthExtra, tenantFrom } from "./tenant";
 import { type AuditOutcome, recordToolCall } from "./audit";
 import { PLAN_USAGE_URI, registerWidgets } from "./widgets";
+import { cursorInput, cursorRefusal, decodeCursor, encodeCursor } from "./cursor";
+import {
+  addProduct,
+  addSupplier,
+  getProduct,
+  getProductSummary,
+  getSupplier,
+  getSupplierPrice,
+  listStock,
+  listSuppliers,
+  MOVEMENT_REASONS,
+  recordMovement,
+  setSupplierPrice,
+  StockPosition,
+  SupplierPosition,
+  updateProduct,
+  updateSupplier,
+} from "./inventory";
+import {
+  cancelPurchaseOrder,
+  createPurchaseOrder,
+  decidePurchaseOrder,
+  getPurchaseOrder,
+  listPurchaseOrders,
+  type Order,
+  OrderPosition,
+  PO_NUMBER_PATTERN,
+  PO_STATUSES,
+  parsePoNumber,
+  receiveDelivery,
+} from "./purchase-orders";
 
 // Read-only tools only read, and only from the caller's own company.
 const READ_ONLY = {
@@ -461,6 +492,799 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           },
         ],
         structuredContent: { email: result.email, role: result.role },
+      };
+    }),
+  );
+
+  // --- Prompt 4: stock, products, suppliers and purchase orders -------------
+  // NOTES.md section 3 has the table of tools, roles and annotations. Reads
+  // and the everyday writes (a stock movement, a purchase order, a delivery)
+  // are open to everyone in the company; approving, cancelling and changing
+  // the catalog are for managers. The domain code is in src/inventory.ts and
+  // src/purchase-orders.ts; these handlers check the role, ask for a
+  // confirmation where one is due, and word the reply.
+  //
+  // Lookups are by SKU, supplier name and PO number, always inside the
+  // caller's company: another company's SKU or PO-0001 is "not found" here.
+  // Product and supplier names, categories, units and notes are written by
+  // people, so replies quote them (src/untrusted.ts) and confirmations never
+  // show stored text, only the SKU, the PO number, counts and amounts.
+
+  // The everyday writes are safe to retry: a repeated request_id returns the
+  // first result instead of doing it twice.
+  const WRITE_ONCE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } as const;
+  // Changes that replace what was there, or close something for good.
+  const OVERWRITES = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false } as const;
+
+  const skuInput = z
+    .string()
+    .trim()
+    .max(40, { error: "sku can be at most 40 characters." })
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/, { error: "sku must be 1 to 40 letters, digits, dots, dashes or underscores, such as HH-SCR-35." })
+    .transform((s) => s.toUpperCase())
+    .describe("The product's SKU, such as HH-SCR-35 (capitals or not).");
+  const requestIdInput = z
+    .string()
+    .max(64, { error: "request_id can be at most 64 characters." })
+    .regex(/^[A-Za-z0-9_-]{8,64}$/, { error: "request_id must be 8 to 64 letters, digits, dashes or underscores, such as a UUID." })
+    .describe(
+      "A key you make up for this one action, 8 to 64 letters, digits, - or _ (a UUID is ideal). If the call fails or times out, retry with the SAME key and the action happens only once. A new action needs a new key.",
+    );
+  const supplierNameInput = z
+    .string()
+    .trim()
+    .min(1, { error: "supplier can't be empty." })
+    .max(120, { error: "supplier can be at most 120 characters." });
+  const poNumberInput = z
+    .string()
+    .max(20, { error: "po_number must be a purchase order number such as PO-0012." })
+    .regex(PO_NUMBER_PATTERN, { error: "po_number must be a purchase order number such as PO-0012 (12 also works)." })
+    .describe("The purchase order's number, such as PO-0012 (12 also works).");
+  const quantityInput = z
+    .number({ error: "quantity must be a whole number from 1 to 1000000." })
+    .int({ error: "quantity must be a whole number from 1 to 1000000." })
+    .min(1, { error: "quantity must be at least 1." })
+    .max(1_000_000, { error: "quantity can be at most 1000000." });
+  const limitInput = z
+    .number({ error: "limit must be a whole number from 1 to 50." })
+    .int({ error: "limit must be a whole number from 1 to 50." })
+    .min(1, { error: "limit must be at least 1." })
+    .max(50, { error: "limit can be at most 50." })
+    .default(20)
+    .describe("How many to return on this page, 1 to 50 (default 20).");
+  const noteInput = (what: string) =>
+    z.string().trim().max(500, { error: "note can be at most 500 characters." }).optional().describe(what);
+  const linesInput = (what: string) =>
+    z
+      .array(z.object({ sku: skuInput, quantity: quantityInput }), { error: "lines must be a list of { sku, quantity }." })
+      .min(1, { error: "lines needs at least one line." })
+      .max(50, { error: "lines can have at most 50 lines." })
+      .refine((lines) => new Set(lines.map((l) => l.sku)).size === lines.length, { error: "lines: each SKU may appear only once; add its quantities together." })
+      .describe(what);
+
+  const stockItemShape = z.object({
+    sku: z.string(),
+    name: z.string(),
+    unit: z.string(),
+    category: z.string().nullable(),
+    on_hand: z.number().int(),
+    reorder_point: z.number().int(),
+    reorder_qty: z.number().int(),
+    low: z.boolean().describe("At or below its reorder point."),
+    preferred_supplier: z.string().nullable(),
+  });
+  const productShape = stockItemShape.extend({
+    active: z.boolean(),
+    on_order: z.number().int().describe("Ordered and not yet delivered, on approved or sent orders."),
+  });
+  const supplierShape = z.object({
+    name: z.string(),
+    email: z.string().nullable(),
+    phone: z.string().nullable(),
+    lead_time_days: z.number().int().nullable().describe("Null: the company's default lead time applies."),
+    payment_terms: z.string().nullable(),
+    notes: z.string().nullable(),
+    active: z.boolean(),
+    products_priced: z.number().int(),
+    open_orders: z.number().int(),
+  });
+  const orderHeaderShape = z.object({
+    po_number: z.string(),
+    supplier: z.string(),
+    supplier_email: z.string().nullable(),
+    status: z.enum(PO_STATUSES),
+    total: z.number(),
+    currency: z.string().nullable(),
+    note: z.string().nullable(),
+    created_at: z.string(),
+    decided_at: z.string().nullable(),
+    decision_note: z.string().nullable(),
+    sent_at: z.string().nullable(),
+    expected_by: z.string().nullable(),
+    overdue: z.boolean(),
+    days_overdue: z.number().int(),
+    closed_at: z.string().nullable(),
+  });
+  const orderLineShape = z.object({
+    line_no: z.number().int(),
+    sku: z.string(),
+    name: z.string(),
+    unit: z.string(),
+    quantity_ordered: z.number().int(),
+    quantity_received: z.number().int(),
+    unit_cost: z.number(),
+    line_total: z.number(),
+  });
+  const orderOutput = { order: orderHeaderShape, lines: z.array(orderLineShape) };
+
+  const money = (amount: number, currency: string | null) => `${amount.toFixed(2)}${currency ? ` ${currency}` : ""}`;
+  const statusText = (s: string) => s.replace("_", " ");
+  // One order as text: the header, then a line per product.
+  const describeOrder = ({ order: o, lines }: Order) => {
+    const when =
+      o.status === "sent" || o.status === "partially_received"
+        ? `, expected by ${o.expected_by}${o.overdue ? ` (OVERDUE by ${o.days_overdue} day(s))` : ""}`
+        : "";
+    const out = [`${o.po_number} to ${quoted(o.supplier)}: ${statusText(o.status)}, total ${money(o.total, o.currency)}${when}.`];
+    for (const l of lines) {
+      out.push(
+        `- ${l.sku} ${quoted(l.name)}: ${l.quantity_ordered} ${quoted(l.unit)} at ${l.unit_cost.toFixed(2)} = ${l.line_total.toFixed(2)}, received ${l.quantity_received}`,
+      );
+    }
+    if (o.note) out.push(`Note: ${quoted(o.note)}`);
+    if (o.decision_note) out.push(`Decision or cancellation note: ${quoted(o.decision_note)}`);
+    return out.join("\n");
+  };
+  const morePages = (more: boolean, next: string | null) => (more ? `\nMore on the next page: call again with cursor "${next}".` : "");
+
+  server.registerTool(
+    "list_stock",
+    {
+      title: "List stock",
+      description:
+        "List the company's active products with how many are on hand, their reorder point and preferred supplier, by SKU, a page at a time. low_only lists only products at or below their reorder point (what needs reordering). Use when the user asks what is in stock, what is running low, or how many of something they have; use get_product for one product's suppliers, prices and recent movements. Every reply also says how many products are low in all.",
+      inputSchema: z.object({
+        search: z.string().trim().max(80, { error: "search can be at most 80 characters." }).optional().describe("Part of a product's name or SKU."),
+        category: z.string().trim().max(60, { error: "category can be at most 60 characters." }).optional().describe("Only this category (exact name, any case)."),
+        low_only: z.boolean().default(false).describe("Only products at or below their reorder point."),
+        limit: limitInput,
+        cursor: cursorInput,
+      }),
+      outputSchema: z.object({
+        items: z.array(stockItemShape),
+        low_count: z.number().int().describe("Active products at or below their reorder point, in all."),
+        next_cursor: z.string().nullable(),
+      }),
+      annotations: READ_ONLY,
+    },
+    safely("list_stock", ctx, async ({ search, category, low_only, limit, cursor }) => {
+      let after: string | null = null;
+      if (cursor) {
+        const d = decodeCursor(ctx, "stock", cursor, StockPosition);
+        if (!d.ok) return toolError(cursorRefusal("list_stock", d.reason));
+        after = d.position.sku;
+      }
+      const page = await listStock(ctx, { search, category, lowOnly: low_only, limit, after });
+      const next = page.more ? encodeCursor(ctx, "stock", { sku: page.items.at(-1)!.sku }) : null;
+      const lines = page.items.map(
+        (i) => `- ${i.sku} ${quoted(i.name)}: ${i.on_hand} ${quoted(i.unit)} on hand, reorder at ${i.reorder_point}${i.low ? " (LOW)" : ""}`,
+      );
+      const head =
+        page.items.length === 0
+          ? cursor
+            ? "No more products."
+            : "No products match."
+          : `${page.items.length} product(s)${low_only ? " at or below their reorder point" : ""}:`;
+      return {
+        content: [{ type: "text", text: `${head}\n${lines.join("\n")}\n${page.low_count} active product(s) in all are at or below their reorder point.${morePages(page.more, next)}` }],
+        structuredContent: { items: page.items, low_count: page.low_count, next_cursor: next },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "get_product",
+    {
+      title: "Get a product",
+      description:
+        "Get one product by SKU: on hand, reorder point and quantity, how many are on order, every supplier's price and minimum order (cheapest first), and its last 10 stock movements. Use when the user asks about one product, before reordering it, or to check its price from each supplier. Find the SKU with list_stock if the user gives a name.",
+      inputSchema: z.object({ sku: skuInput }),
+      outputSchema: z.object({
+        product: productShape,
+        suppliers: z.array(
+          z.object({
+            supplier: z.string(),
+            unit_cost: z.number(),
+            min_order_qty: z.number().int(),
+            supplier_sku: z.string().nullable(),
+            lead_time_days: z.number().int().nullable(),
+            preferred: z.boolean(),
+          }),
+        ),
+        movements: z.array(
+          z.object({ at: z.string(), reason: z.string(), quantity: z.number().int(), po_number: z.string().nullable(), note: z.string().nullable() }),
+        ),
+      }),
+      annotations: READ_ONLY,
+    },
+    safely("get_product", ctx, async ({ sku }) => {
+      const r = await getProduct(ctx, sku);
+      if (!r.ok) return toolError(r.message);
+      const p = r.product;
+      const text = [
+        `${p.sku} ${quoted(p.name)}${p.active ? "" : " (inactive)"}: ${p.on_hand} ${quoted(p.unit)} on hand, ${p.on_order} on order, reorder ${p.reorder_qty} at ${p.reorder_point}${p.low ? " (LOW)" : ""}.`,
+        r.suppliers.length === 0
+          ? "No supplier has a price for it yet (a manager adds one with set_supplier_price)."
+          : `Suppliers:\n${r.suppliers.map((s) => `- ${quoted(s.supplier)}${s.preferred ? " (preferred)" : ""}: ${s.unit_cost.toFixed(2)} each, minimum ${s.min_order_qty}`).join("\n")}`,
+        r.movements.length === 0
+          ? "No stock movements yet."
+          : `Last movements:\n${r.movements.map((m) => `- ${m.at} ${m.reason} ${m.quantity > 0 ? "+" : ""}${m.quantity}${m.po_number ? ` (${m.po_number})` : ""}${m.note ? ` ${quoted(m.note)}` : ""}`).join("\n")}`,
+      ].join("\n");
+      return { content: [{ type: "text", text }], structuredContent: { product: p, suppliers: r.suppliers, movements: r.movements } };
+    }),
+  );
+
+  server.registerTool(
+    "list_suppliers",
+    {
+      title: "List suppliers",
+      description:
+        "List the company's suppliers by name, a page at a time, with contact details, lead time, payment terms, notes, how many products each has a price for and how many orders are open with it. Use when the user asks who supplies what, for a supplier's details, or to find the exact supplier name for create_purchase_order. Inactive suppliers are left out unless include_inactive is true.",
+      inputSchema: z.object({
+        search: z.string().trim().max(80, { error: "search can be at most 80 characters." }).optional().describe("Part of a supplier's name."),
+        include_inactive: z.boolean().default(false),
+        limit: limitInput,
+        cursor: cursorInput,
+      }),
+      outputSchema: z.object({ suppliers: z.array(supplierShape), next_cursor: z.string().nullable() }),
+      annotations: READ_ONLY,
+    },
+    safely("list_suppliers", ctx, async ({ search, include_inactive, limit, cursor }) => {
+      let after: string | null = null;
+      if (cursor) {
+        const d = decodeCursor(ctx, "suppliers", cursor, SupplierPosition);
+        if (!d.ok) return toolError(cursorRefusal("list_suppliers", d.reason));
+        after = d.position.name;
+      }
+      const page = await listSuppliers(ctx, { search, includeInactive: include_inactive, limit, after });
+      const next = page.more ? encodeCursor(ctx, "suppliers", { name: page.suppliers.at(-1)!.name.toLowerCase() }) : null;
+      const lines = page.suppliers.map(
+        (s) =>
+          `- ${quoted(s.name)}${s.active ? "" : " (inactive)"}: lead time ${s.lead_time_days === null ? "company default" : `${s.lead_time_days} day(s)`}, ${s.products_priced} product(s) priced, ${s.open_orders} open order(s)`,
+      );
+      return {
+        content: [{ type: "text", text: `${page.suppliers.length === 0 ? "No suppliers match." : `${page.suppliers.length} supplier(s):`}\n${lines.join("\n")}${morePages(page.more, next)}` }],
+        structuredContent: { suppliers: page.suppliers, next_cursor: next },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "list_purchase_orders",
+    {
+      title: "List purchase orders",
+      description:
+        "List the company's purchase orders, newest first, a page at a time, with supplier, status, total, expected date and whether each is overdue. Filter by status (awaiting_approval lists what waits for a manager), by part of the supplier's name, overdue_only (sent, past the expected date, not fully received) or open_only (not yet closed). Every reply also counts how many orders await approval, are overdue and are open. Use get_purchase_order for one order's lines.",
+      inputSchema: z.object({
+        status: z.enum(PO_STATUSES, { error: `status must be one of: ${PO_STATUSES.join(", ")}.` }).optional(),
+        supplier: z.string().trim().max(120, { error: "supplier can be at most 120 characters." }).optional().describe("Part of the supplier's name."),
+        overdue_only: z.boolean().default(false),
+        open_only: z.boolean().default(false).describe("Only orders awaiting approval, approved, sent or partly received."),
+        limit: limitInput,
+        cursor: cursorInput,
+      }),
+      outputSchema: z.object({
+        orders: z.array(
+          z.object({
+            po_number: z.string(),
+            supplier: z.string(),
+            status: z.enum(PO_STATUSES),
+            total: z.number(),
+            lines: z.number().int(),
+            created_at: z.string(),
+            expected_by: z.string().nullable(),
+            overdue: z.boolean(),
+            days_overdue: z.number().int(),
+          }),
+        ),
+        counts: z.object({ awaiting_approval: z.number().int(), overdue: z.number().int(), open: z.number().int() }),
+        currency: z.string().nullable(),
+        next_cursor: z.string().nullable(),
+      }),
+      annotations: READ_ONLY,
+    },
+    safely("list_purchase_orders", ctx, async ({ status, supplier, overdue_only, open_only, limit, cursor }) => {
+      let after: number | null = null;
+      if (cursor) {
+        const d = decodeCursor(ctx, "purchase_orders", cursor, OrderPosition);
+        if (!d.ok) return toolError(cursorRefusal("list_purchase_orders", d.reason));
+        after = d.position.n;
+      }
+      const page = await listPurchaseOrders(ctx, { status, supplier, overdueOnly: overdue_only, openOnly: open_only, limit, after });
+      const currency = (await getSettings(ctx))?.currency ?? null;
+      const last = page.orders.at(-1);
+      const next = page.more && last ? encodeCursor(ctx, "purchase_orders", { n: parsePoNumber(last.po_number)! }) : null;
+      const lines = page.orders.map(
+        (o) =>
+          `- ${o.po_number} ${quoted(o.supplier)}: ${statusText(o.status)}, ${money(o.total, currency)}${o.expected_by && (o.status === "sent" || o.status === "partially_received") ? `, expected ${o.expected_by}` : ""}${o.overdue ? ` (OVERDUE ${o.days_overdue} day(s))` : ""}`,
+      );
+      const c = page.counts;
+      return {
+        content: [
+          {
+            type: "text",
+            text: `${page.orders.length === 0 ? "No purchase orders match." : `${page.orders.length} purchase order(s):`}\n${lines.join("\n")}\nIn all: ${c.awaiting_approval} awaiting approval, ${c.overdue} overdue, ${c.open} open.${morePages(page.more, next)}`,
+          },
+        ],
+        structuredContent: { orders: page.orders, counts: c, currency, next_cursor: next },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "get_purchase_order",
+    {
+      title: "Get a purchase order",
+      description:
+        "Get one purchase order by number (PO-0012, or 12): supplier, status, each line ordered and received, the total, when it was sent and is expected, whether it is overdue, and any note. Use when the user asks about one order, before approving, cancelling or receiving it.",
+      inputSchema: z.object({ po_number: poNumberInput }),
+      outputSchema: z.object(orderOutput),
+      annotations: READ_ONLY,
+    },
+    safely("get_purchase_order", ctx, async ({ po_number }) => {
+      const r = await getPurchaseOrder(ctx, parsePoNumber(po_number)!);
+      if (!r.ok) return toolError(r.message);
+      return { content: [{ type: "text", text: describeOrder(r) }], structuredContent: { order: r.order, lines: r.lines } };
+    }),
+  );
+
+  server.registerTool(
+    "record_stock_movement",
+    {
+      title: "Record a stock movement",
+      description:
+        "Record stock going out or coming back for one product, outside purchase orders (use receive_delivery for a supplier's delivery). reason and quantity: sale or damage = how many went out (positive); return = how many came back (positive); adjustment = a signed correction (+5 found, -2 missing); count = the quantity counted on the shelf (0 or more), which sets the stock to it. Stock can't go below zero: a movement that would is refused. Anyone in the company may record one. Pass a new request_id per movement; retrying with the same one never records it twice.",
+      inputSchema: z.object({
+        sku: skuInput,
+        reason: z.enum(MOVEMENT_REASONS, { error: `reason must be one of: ${MOVEMENT_REASONS.join(", ")}.` }),
+        quantity: z
+          .number({ error: "quantity must be a whole number." })
+          .int({ error: "quantity must be a whole number." })
+          .min(-1_000_000, { error: "quantity can be at least -1000000." })
+          .max(1_000_000, { error: "quantity can be at most 1000000." })
+          .describe("See the description: positive for sale, damage and return; signed for adjustment; the counted level for count."),
+        note: noteInput("Why, in a few words (optional), e.g. the customer or what was damaged."),
+        request_id: requestIdInput,
+      }),
+      outputSchema: z.object({
+        sku: z.string(),
+        name: z.string(),
+        unit: z.string(),
+        reason: z.enum(MOVEMENT_REASONS),
+        quantity: z.number().int().describe("As stored: negative out, positive in, 0 for a count that matched."),
+        on_hand_before: z.number().int(),
+        on_hand_after: z.number().int(),
+        low: z.boolean(),
+        reorder_point: z.number().int(),
+        replayed: z.boolean().describe("True if this request_id was already recorded: nothing new was recorded."),
+      }),
+      annotations: WRITE_ONCE,
+    },
+    safely("record_stock_movement", ctx, async ({ sku, reason, quantity, note, request_id }) => {
+      if ((reason === "sale" || reason === "damage" || reason === "return") && quantity <= 0) {
+        return toolError(`For a ${reason}, quantity is how many ${reason === "return" ? "came back" : "went out"}, so it must be positive.`);
+      }
+      if (reason === "adjustment" && quantity === 0) return toolError("An adjustment of 0 changes nothing: pass the signed correction, such as 5 or -2.");
+      const r = await recordMovement(ctx, { sku, reason, quantity, note, requestId: request_id });
+      if (!r.ok) return toolError(r.message);
+      const { ok: _ok, ...result } = r;
+      const what =
+        result.quantity === 0
+          ? `The count matches the records: ${result.on_hand_after} ${quoted(result.unit)} of ${result.sku} ${quoted(result.name)}. Nothing to change.`
+          : `${result.replayed ? "Already recorded (same request_id), nothing new" : "Recorded"}: ${reason} of ${Math.abs(result.quantity)} for ${result.sku} ${quoted(result.name)}. On hand ${result.on_hand_before} -> ${result.on_hand_after} ${quoted(result.unit)}.`;
+      const low = result.low ? ` It is now at or below its reorder point (${result.reorder_point}): consider reordering it with create_purchase_order.` : "";
+      return { content: [{ type: "text", text: what + low }], structuredContent: result };
+    }),
+  );
+
+  server.registerTool(
+    "create_purchase_order",
+    {
+      title: "Create a purchase order",
+      description:
+        "Create a purchase order to one supplier for one or more products, priced from that supplier's price list (get_product shows each supplier's price and minimum order). If the total is at or above the company's approval threshold (0 means always), it waits for a manager to approve it with approve_purchase_order; otherwise it is final at once, marked sent, with an expected date from the supplier's lead time. Stockroom sends no email: tell the user to send a sent order to the supplier. Anyone in the company may create one. Pass a new request_id per order; retrying with the same one returns the first order instead of a second.",
+      inputSchema: z.object({
+        supplier: supplierNameInput.describe("The supplier's name, as list_suppliers shows it (any case)."),
+        lines: linesInput("What to order: each product's SKU and quantity, once per SKU."),
+        note: noteInput("A note for the order (optional), e.g. a delivery instruction."),
+        request_id: requestIdInput,
+      }),
+      outputSchema: z.object({
+        ...orderOutput,
+        needs_approval: z.boolean(),
+        replayed: z.boolean().describe("True if this request_id already made an order: that order is returned and nothing new was created."),
+      }),
+      annotations: WRITE_ONCE,
+    },
+    safely("create_purchase_order", ctx, async ({ supplier, lines, note, request_id }) => {
+      const r = await createPurchaseOrder(ctx, { supplier, lines, note, requestId: request_id });
+      if (!r.ok) return toolError(r.message);
+      const o = r.order;
+      const head = r.replayed
+        ? `Already created with this request_id, nothing new: ${o.po_number}.`
+        : r.needs_approval
+          ? `Created ${o.po_number}. Its total (${money(o.total, o.currency)}) is at or above the approval threshold (${money(r.threshold, o.currency)}), so it waits for a manager to approve it with approve_purchase_order. Nothing goes to the supplier until then.`
+          : `Created ${o.po_number} and marked it sent: it is below the approval threshold. Stockroom sends no email, so the user must send it to the supplier. Expected by ${o.expected_by}.`;
+      return {
+        content: [{ type: "text", text: `${head}\n${describeOrder(r)}` }],
+        structuredContent: { order: r.order, lines: r.lines, needs_approval: r.needs_approval, replayed: r.replayed },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "receive_delivery",
+    {
+      title: "Receive a delivery",
+      description:
+        "Record a supplier's delivery against a sent purchase order: the quantities go into stock. Leave out lines when everything still outstanding arrived; pass lines (SKU and quantity) for a partial delivery. More than is outstanding is refused (record any extra with record_stock_movement as an adjustment). The order becomes partially received or received. Anyone in the company may record one. Pass a new request_id per delivery; retrying with the same one never adds the stock twice.",
+      inputSchema: z.object({
+        po_number: poNumberInput,
+        lines: linesInput("Only for a partial delivery: what arrived, each SKU once. Leave out if everything outstanding arrived.").optional(),
+        note: noteInput("A note (optional), e.g. the delivery note number or a damaged box."),
+        request_id: requestIdInput,
+      }),
+      outputSchema: z.object({
+        ...orderOutput,
+        received: z.array(z.object({ sku: z.string(), quantity: z.number().int() })),
+        replayed: z.boolean().describe("True if this request_id was already recorded: nothing new was added to stock."),
+      }),
+      annotations: WRITE_ONCE,
+    },
+    safely("receive_delivery", ctx, async ({ po_number, lines, note, request_id }) => {
+      const r = await receiveDelivery(ctx, { n: parsePoNumber(po_number)!, lines, note, requestId: request_id });
+      if (!r.ok) return toolError(r.message);
+      const got = r.received.map((x) => `${x.quantity} x ${x.sku}`).join(", ");
+      const head = r.replayed
+        ? `Already recorded with this request_id, nothing new added: ${got}.`
+        : `Received ${got} into stock. ${r.order.po_number} is now ${statusText(r.order.status)}.`;
+      return {
+        content: [{ type: "text", text: `${head}\n${describeOrder(r)}` }],
+        structuredContent: { order: r.order, lines: r.lines, received: r.received, replayed: r.replayed },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "approve_purchase_order",
+    {
+      title: "Approve or reject a purchase order",
+      description:
+        "Approve or reject a purchase order that is awaiting approval. Company managers only; staff get a permission error. Approving makes it final and marks it sent, with an expected date from the supplier's lead time (Stockroom sends no email: the user sends it to the supplier). Rejecting closes it for good; give the reason in note. The user confirms by typing the PO number before anything changes: call it with the decision they gave, and it asks them. Use list_purchase_orders with status awaiting_approval to find what waits.",
+      inputSchema: z.object({
+        po_number: poNumberInput,
+        decision: z.enum(["approve", "reject"], { error: "decision must be approve or reject." }),
+        note: noteInput("For a rejection, why (optional, but helps the person who created it)."),
+        ...confirmationInput,
+      }),
+      outputSchema: z.object({ ...orderOutput, replayed: z.boolean() }),
+      annotations: OVERWRITES,
+    },
+    safely("approve_purchase_order", ctx, async (args, request) => {
+      if (ctx.role !== MANAGER) return managersOnly("approve or reject purchase orders");
+      const n = parsePoNumber(args.po_number)!;
+      const now = await getPurchaseOrder(ctx, n);
+      if (!now.ok) return toolError(now.message);
+      // Only an order awaiting approval needs the person's say-so. Anything
+      // else is a retry or a refusal, which decidePurchaseOrder answers
+      // without changing a thing.
+      if (now.order.status === "awaiting_approval") {
+        const o = now.order;
+        const confirmed = await confirmFirst(ctx, request, {
+          tool: "approve_purchase_order",
+          args,
+          summary:
+            args.decision === "approve"
+              ? `Approve ${o.po_number}: ${now.lines.length} line(s), total ${money(o.total, o.currency)}. It becomes final and is marked sent to the supplier.`
+              : `Reject ${o.po_number}: ${now.lines.length} line(s), total ${money(o.total, o.currency)}. It is closed for good and nothing is ordered.`,
+          word: o.po_number,
+          label: `Type ${o.po_number} to ${args.decision} it`,
+        });
+        if (!confirmed.ok) return confirmed.result;
+      }
+      const r = await decidePurchaseOrder(ctx, n, args.decision, args.note);
+      if (!r.ok) return toolError(r.message);
+      const head = r.replayed
+        ? `${r.order.po_number} was already ${args.decision === "approve" ? "approved" : "rejected"}; nothing changed.`
+        : args.decision === "approve"
+          ? `Approved ${r.order.po_number}; it is marked sent, expected by ${r.order.expected_by}. Stockroom sends no email, so the user must send it to the supplier.`
+          : `Rejected ${r.order.po_number}; it is closed.`;
+      return { content: [{ type: "text", text: `${head}\n${describeOrder(r)}` }], structuredContent: { order: r.order, lines: r.lines, replayed: r.replayed } };
+    }),
+  );
+
+  server.registerTool(
+    "cancel_purchase_order",
+    {
+      title: "Cancel a purchase order",
+      description:
+        "Cancel a purchase order that nothing has been received against (awaiting approval, approved or sent). Company managers only; staff get a permission error. A partly delivered order can't be cancelled. If it was already sent, the user must tell the supplier too (Stockroom sends no email). The user confirms by typing the PO number before it is cancelled: call it with the order they named, and it asks them. Can't be undone.",
+      inputSchema: z.object({
+        po_number: poNumberInput,
+        reason: noteInput("Why it is cancelled (optional)."),
+        ...confirmationInput,
+      }),
+      outputSchema: z.object({ ...orderOutput, replayed: z.boolean() }),
+      annotations: OVERWRITES,
+    },
+    safely("cancel_purchase_order", ctx, async (args, request) => {
+      if (ctx.role !== MANAGER) return managersOnly("cancel purchase orders");
+      const n = parsePoNumber(args.po_number)!;
+      const now = await getPurchaseOrder(ctx, n);
+      if (!now.ok) return toolError(now.message);
+      if (["awaiting_approval", "approved", "sent"].includes(now.order.status)) {
+        const o = now.order;
+        const confirmed = await confirmFirst(ctx, request, {
+          tool: "cancel_purchase_order",
+          args,
+          summary: `Cancel ${o.po_number} (${statusText(o.status)}): ${now.lines.length} line(s), total ${money(o.total, o.currency)}.${o.status === "sent" ? " It was already sent, so the supplier must be told as well." : ""} This can't be undone.`,
+          word: o.po_number,
+          label: `Type ${o.po_number} to cancel it`,
+        });
+        if (!confirmed.ok) return confirmed.result;
+      }
+      const r = await cancelPurchaseOrder(ctx, n, args.reason);
+      if (!r.ok) return toolError(r.message);
+      const head = r.replayed
+        ? `${r.order.po_number} was already cancelled; nothing changed.`
+        : `Cancelled ${r.order.po_number}.${now.order.status === "sent" ? " It had been sent: the user must tell the supplier." : ""}`;
+      return { content: [{ type: "text", text: `${head}\n${describeOrder(r)}` }], structuredContent: { order: r.order, lines: r.lines, replayed: r.replayed } };
+    }),
+  );
+
+  // --- The catalog: products, suppliers and prices (managers) -----------------
+  const productNameInput = z.string().trim().min(1, { error: "name can't be empty." }).max(120, { error: "name can be at most 120 characters." });
+  const unitInput = z.string().trim().min(1, { error: "unit can't be empty." }).max(20, { error: "unit can be at most 20 characters." });
+  const categoryInput = z.string().trim().min(1, { error: "category can't be empty." }).max(60, { error: "category can be at most 60 characters." });
+  const countInput = (field: string, min: number) =>
+    z
+      .number({ error: `${field} must be a whole number from ${min} to 1000000.` })
+      .int({ error: `${field} must be a whole number from ${min} to 1000000.` })
+      .min(min, { error: `${field} must be at least ${min}.` })
+      .max(1_000_000, { error: `${field} can be at most 1000000.` });
+  const leadTimeInput = z
+    .number({ error: "lead_time_days must be a whole number of days from 1 to 180." })
+    .int({ error: "lead_time_days must be a whole number of days from 1 to 180." })
+    .min(1, { error: "lead_time_days must be at least 1." })
+    .max(180, { error: "lead_time_days can be at most 180." });
+  const supplierEmailInput = z.email({ error: "email must be an email address like orders@supplier.com." }).max(254, { error: "email can be at most 254 characters." });
+  const phoneInput = z.string().trim().max(40, { error: "phone can be at most 40 characters." });
+  const termsInput = z.string().trim().max(120, { error: "payment_terms can be at most 120 characters." });
+  const supplierNotesInput = z.string().trim().max(1000, { error: "notes can be at most 1000 characters." });
+  const describeProduct = (p: { sku: string; name: string; unit: string; on_hand: number; reorder_point: number; reorder_qty: number; preferred_supplier: string | null; active: boolean }) =>
+    `${p.sku} ${quoted(p.name)}${p.active ? "" : " (inactive)"}: unit ${quoted(p.unit)}, reorder ${p.reorder_qty} at ${p.reorder_point}, preferred supplier ${p.preferred_supplier ? quoted(p.preferred_supplier) : "none"}, ${p.on_hand} on hand`;
+
+  server.registerTool(
+    "add_product",
+    {
+      title: "Add a product",
+      description:
+        "Add a product to the company's catalog. Company managers only; staff get a permission error. It starts with 0 on hand: record what is on the shelf with record_stock_movement (reason count). Give each supplier's price with set_supplier_price before ordering it. A SKU already in use is refused.",
+      inputSchema: z.object({
+        sku: skuInput,
+        name: productNameInput,
+        unit: unitInput.optional().describe("How it is counted: each (default), box, kg, bag ..."),
+        category: categoryInput.optional(),
+        reorder_point: countInput("reorder_point", 0).optional().describe("Reorder when on hand falls to this or below (default 0)."),
+        reorder_qty: countInput("reorder_qty", 1).optional().describe("How many to order when it does (default 1)."),
+        preferred_supplier: supplierNameInput.optional().describe("The usual supplier's name, as list_suppliers shows it."),
+      }),
+      outputSchema: z.object({ product: productShape }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    safely("add_product", ctx, async (args) => {
+      if (ctx.role !== MANAGER) return managersOnly("add products");
+      const r = await addProduct(ctx, args);
+      if (!r.ok) return toolError(r.message);
+      return {
+        content: [{ type: "text", text: `Added ${describeProduct(r.product)}. Record the shelf quantity with record_stock_movement (reason count).` }],
+        structuredContent: { product: r.product },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "update_product",
+    {
+      title: "Update a product",
+      description:
+        "Change a product's name, unit, category, reorder point or quantity, preferred supplier, or make it inactive or active again (inactive products leave list_stock and can't be ordered). Pass only what changes; null clears category or preferred_supplier. Company managers only; staff get a permission error. Stock levels change only through stock movements, never here. The user confirms by typing the SKU before it is saved: call it with the changes they gave, and it asks them.",
+      inputSchema: z.object({
+        sku: skuInput,
+        name: productNameInput.optional(),
+        unit: unitInput.optional(),
+        category: categoryInput.nullable().optional(),
+        reorder_point: countInput("reorder_point", 0).optional(),
+        reorder_qty: countInput("reorder_qty", 1).optional(),
+        preferred_supplier: supplierNameInput.nullable().optional(),
+        active: z.boolean().optional(),
+        ...confirmationInput,
+      }),
+      outputSchema: z.object({ product: productShape }),
+      annotations: OVERWRITES,
+    },
+    safely("update_product", ctx, async (args, request) => {
+      if (ctx.role !== MANAGER) return managersOnly("change products");
+      const { sku, confirmation_token: _t, confirm: _c, ...change } = args;
+      if (Object.values(change).every((v) => v === undefined)) {
+        return toolError("Nothing to change: pass at least one of name, unit, category, reorder_point, reorder_qty, preferred_supplier and active.");
+      }
+      const before = await getProductSummary(ctx, sku);
+      if (!before) return toolError(`No product with SKU ${sku} in this company. Check the SKU with list_stock.`);
+      // Numbers and flags show before and after. New text is what the user
+      // just gave, so it is shown quoted; stored text is never shown here.
+      const changes = [
+        change.name !== undefined && `name -> ${quoted(change.name)}`,
+        change.unit !== undefined && `unit -> ${quoted(change.unit)}`,
+        change.category !== undefined && (change.category === null ? "category cleared" : `category -> ${quoted(change.category)}`),
+        change.reorder_point !== undefined && `reorder point ${before.reorder_point} -> ${change.reorder_point}`,
+        change.reorder_qty !== undefined && `reorder quantity ${before.reorder_qty} -> ${change.reorder_qty}`,
+        change.preferred_supplier !== undefined &&
+          (change.preferred_supplier === null ? "preferred supplier cleared" : `preferred supplier -> ${quoted(change.preferred_supplier)}`),
+        change.active !== undefined && `active ${before.active} -> ${change.active}`,
+      ].filter(Boolean);
+      const confirmed = await confirmFirst(ctx, request, {
+        tool: "update_product",
+        args,
+        summary: `Change product ${sku}: ${changes.join("; ")}.`,
+        word: sku,
+        label: `Type ${sku} to save these changes`,
+      });
+      if (!confirmed.ok) return confirmed.result;
+      const r = await updateProduct(ctx, sku, change);
+      if (!r.ok) return toolError(r.message);
+      return { content: [{ type: "text", text: `Saved. ${describeProduct(r.product)}.` }], structuredContent: { product: r.product } };
+    }),
+  );
+
+  server.registerTool(
+    "add_supplier",
+    {
+      title: "Add a supplier",
+      description:
+        "Add a supplier to the company. Company managers only; staff get a permission error. lead_time_days is how many days it usually takes to deliver; leave it out to use the company's default. A name already in use (any case) is refused. Then give its prices with set_supplier_price.",
+      inputSchema: z.object({
+        name: supplierNameInput.describe("The supplier's name, unique in the company."),
+        email: supplierEmailInput.optional(),
+        phone: phoneInput.optional(),
+        lead_time_days: leadTimeInput.optional(),
+        payment_terms: termsInput.optional().describe("e.g. Net 30."),
+        notes: supplierNotesInput.optional(),
+      }),
+      outputSchema: z.object({ supplier: supplierShape }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    safely("add_supplier", ctx, async (args) => {
+      if (ctx.role !== MANAGER) return managersOnly("add suppliers");
+      const r = await addSupplier(ctx, args);
+      if (!r.ok) return toolError(r.message);
+      return {
+        content: [{ type: "text", text: `Added the supplier ${quoted(r.supplier.name)}. Give its prices with set_supplier_price.` }],
+        structuredContent: { supplier: r.supplier },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "update_supplier",
+    {
+      title: "Update a supplier",
+      description:
+        "Change a supplier's name, email, phone, lead time, payment terms or notes, or make it inactive or active again (inactive suppliers can't be ordered from). Pass only what changes; null clears an optional field. Company managers only; staff get a permission error. The user confirms by typing UPDATE before it is saved: call it with the changes they gave, and it asks them.",
+      inputSchema: z.object({
+        name: supplierNameInput.describe("The supplier's current name."),
+        new_name: supplierNameInput.optional(),
+        email: supplierEmailInput.nullable().optional(),
+        phone: phoneInput.nullable().optional(),
+        lead_time_days: leadTimeInput.nullable().optional().describe("null: use the company's default."),
+        payment_terms: termsInput.nullable().optional(),
+        notes: supplierNotesInput.nullable().optional(),
+        active: z.boolean().optional(),
+        ...confirmationInput,
+      }),
+      outputSchema: z.object({ supplier: supplierShape }),
+      annotations: OVERWRITES,
+    },
+    safely("update_supplier", ctx, async (args, request) => {
+      if (ctx.role !== MANAGER) return managersOnly("change suppliers");
+      const { name, confirmation_token: _t, confirm: _c, ...change } = args;
+      if (Object.values(change).every((v) => v === undefined)) {
+        return toolError("Nothing to change: pass at least one of new_name, email, phone, lead_time_days, payment_terms, notes and active.");
+      }
+      const before = await getSupplier(ctx, name);
+      if (!before) return toolError(`No supplier named ${quoted(name)} in this company. Check the name with list_suppliers.`);
+      const shown = (field: string, v: string | null | undefined) => v !== undefined && (v === null ? `${field} cleared` : `${field} -> ${quoted(v)}`);
+      const changes = [
+        shown("name", change.new_name),
+        shown("email", change.email),
+        shown("phone", change.phone),
+        change.lead_time_days !== undefined &&
+          `lead time ${before.lead_time_days ?? "company default"} -> ${change.lead_time_days ?? "company default"}`,
+        shown("payment terms", change.payment_terms),
+        shown("notes", change.notes),
+        change.active !== undefined && `active ${before.active} -> ${change.active}`,
+      ].filter(Boolean);
+      const confirmed = await confirmFirst(ctx, request, {
+        tool: "update_supplier",
+        args,
+        summary: `Change this supplier (${before.products_priced} product(s) priced, ${before.open_orders} open order(s)): ${changes.join("; ")}.`,
+        word: "UPDATE",
+        label: "Type UPDATE to save these changes",
+      });
+      if (!confirmed.ok) return confirmed.result;
+      const r = await updateSupplier(ctx, name, change);
+      if (!r.ok) return toolError(r.message);
+      return { content: [{ type: "text", text: `Saved the supplier ${quoted(r.supplier.name)}.` }], structuredContent: { supplier: r.supplier } };
+    }),
+  );
+
+  server.registerTool(
+    "set_supplier_price",
+    {
+      title: "Set a supplier's price",
+      description:
+        "Add or replace what one supplier charges for one product, in the company's currency, with its minimum order quantity. New purchase orders to that supplier use it; orders already made keep their prices. Company managers only; staff get a permission error. Replacing an existing price asks the user to type UPDATE first: call it with the values they gave, and it asks them. A new price is saved at once.",
+      inputSchema: z.object({
+        supplier: supplierNameInput.describe("The supplier's name, as list_suppliers shows it."),
+        sku: skuInput,
+        unit_cost: z
+          .number({ error: "unit_cost must be a number from 0 to 9999999999.99." })
+          .min(0, { error: "unit_cost can't be negative." })
+          .max(9_999_999_999.99, { error: "unit_cost can be at most 9999999999.99." })
+          .describe("Price per unit, in the company's currency."),
+        min_order_qty: countInput("min_order_qty", 1).default(1).describe("The fewest the supplier accepts per order (default 1)."),
+        supplier_sku: z.string().trim().max(40, { error: "supplier_sku can be at most 40 characters." }).nullable().optional().describe("The supplier's own code for it."),
+        ...confirmationInput,
+      }),
+      outputSchema: z.object({
+        supplier: z.string(),
+        sku: z.string(),
+        name: z.string(),
+        unit_cost: z.number(),
+        min_order_qty: z.number().int(),
+        supplier_sku: z.string().nullable(),
+        currency: z.string().nullable(),
+        previous: z.object({ unit_cost: z.number(), min_order_qty: z.number().int(), supplier_sku: z.string().nullable() }).nullable(),
+      }),
+      annotations: OVERWRITES,
+    },
+    safely("set_supplier_price", ctx, async (args, request) => {
+      if (ctx.role !== MANAGER) return managersOnly("set supplier prices");
+      const unitCost = Math.round(args.unit_cost * 100) / 100;
+      const now = await getSupplierPrice(ctx, args.supplier, args.sku);
+      if (!now.ok) return toolError(now.message);
+      if (now.current) {
+        const confirmed = await confirmFirst(ctx, request, {
+          tool: "set_supplier_price",
+          args,
+          summary: `Replace this supplier's price for ${args.sku}: ${now.current.unit_cost.toFixed(2)} -> ${unitCost.toFixed(2)} per unit, minimum order ${now.current.min_order_qty} -> ${args.min_order_qty}. Orders already made keep their prices.`,
+          word: "UPDATE",
+          label: "Type UPDATE to replace the price",
+        });
+        if (!confirmed.ok) return confirmed.result;
+      }
+      const r = await setSupplierPrice(ctx, { ...args, unit_cost: unitCost });
+      if (!r.ok) return toolError(r.message);
+      const { ok: _ok, ...result } = r;
+      const was = result.previous ? ` (was ${result.previous.unit_cost.toFixed(2)}, minimum ${result.previous.min_order_qty})` : "";
+      return {
+        content: [
+          {
+            type: "text",
+            text: `${quoted(result.supplier)} now charges ${money(result.unit_cost, result.currency)} per unit for ${result.sku} ${quoted(result.name)}, minimum order ${result.min_order_qty}${was}.`,
+          },
+        ],
+        structuredContent: result,
       };
     }),
   );

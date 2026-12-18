@@ -13,6 +13,7 @@
     "typecheck": "wrangler types && tsc && tsc -p test && tsc -p scripts && tsc -p widgets",
     "typecheck:ci": "wrangler types --env-file .dev.vars.example && tsc && tsc -p test && tsc -p scripts && tsc -p widgets",
     "db:migrate": "node --env-file-if-exists=.dev.vars scripts/migrate.ts",
+    "db:seed": "node --env-file-if-exists=.dev.vars scripts/seed-sample-company.ts",
     "db:status": "node --env-file-if-exists=.dev.vars scripts/migrate.ts --status",
     "db:migrate:all": "node --env-file-if-exists=.dev.vars scripts/migrate-all.ts",
     "db:migrate:all:prod": "node --env-file=.dev.vars.prod scripts/migrate-all.ts",

@@ -19,7 +19,7 @@ import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { callMethod, callTool, type ToolReply } from "./mcp";
 import { type Connection, connectNewUser, joinCompany, setRole } from "./oauth";
-import { withOwnerDb } from "./owner-db";
+import { deleteCompanyRows, seedCompany } from "./inventory-db";
 
 interface Row {
   // Only company managers may call it.
@@ -63,6 +63,65 @@ const MATRIX: Record<string, Row> = {
   },
   // The plan and this month's usage.
   get_my_plan: { managerOnly: false, valid: {}, invalid: null, smoke: "ok" },
+
+  // Inventory. The smoke calls run in this order against a company seeded
+  // with Harbor Hardware (db/seed/sample-companies.ts): PO-0002 and PO-0004
+  // are sent, PO-0003 awaits approval.
+  list_stock: { managerOnly: false, valid: { low_only: true }, invalid: { args: { limit: 0 }, field: "limit" }, smoke: "ok" },
+  get_product: { managerOnly: false, valid: { sku: "hh-scr-35" }, invalid: { args: { sku: "bad sku!" }, field: "sku" }, smoke: "ok" },
+  list_suppliers: { managerOnly: false, valid: {}, invalid: { args: { limit: 99 }, field: "limit" }, smoke: "ok" },
+  list_purchase_orders: { managerOnly: false, valid: { open_only: true }, invalid: { args: { status: "lost" }, field: "status" }, smoke: "ok" },
+  get_purchase_order: { managerOnly: false, valid: { po_number: "PO-0001" }, invalid: { args: { po_number: "ABC" }, field: "po_number" }, smoke: "ok" },
+  record_stock_movement: {
+    managerOnly: false,
+    valid: { sku: "HH-BLT-M10", reason: "sale", quantity: 1, request_id: "matrix-sale-0001" },
+    invalid: { args: { sku: "HH-BLT-M10", reason: "stolen", quantity: 1, request_id: "matrix-bad-0001" }, field: "reason" },
+    smoke: "ok",
+  },
+  create_purchase_order: {
+    managerOnly: false,
+    valid: { supplier: "coastal fasteners ltd", lines: [{ sku: "HH-BLT-M10", quantity: 6 }], request_id: "matrix-po-0001" },
+    invalid: { args: { supplier: "Coastal Fasteners Ltd", lines: [], request_id: "matrix-bad-0002" }, field: "lines" },
+    smoke: "ok",
+  },
+  receive_delivery: {
+    managerOnly: false,
+    valid: { po_number: "4", request_id: "matrix-recv-0001" },
+    invalid: { args: { po_number: "PO-0004", request_id: "short" }, field: "request_id" },
+    smoke: "ok",
+  },
+  approve_purchase_order: {
+    managerOnly: true,
+    valid: { po_number: "PO-0003", decision: "approve" },
+    invalid: { args: { po_number: "PO-0003", decision: "maybe" }, field: "decision" },
+    smoke: "ok",
+  },
+  cancel_purchase_order: { managerOnly: true, valid: { po_number: "PO-0002" }, invalid: { args: { po_number: "nope" }, field: "po_number" }, smoke: "ok" },
+  add_product: {
+    managerOnly: true,
+    valid: { sku: "HH-MTX-1", name: "Matrix test product", reorder_point: 2, reorder_qty: 5 },
+    invalid: { args: { sku: "HH-MTX-2", name: "" }, field: "name" },
+    smoke: "ok",
+  },
+  update_product: { managerOnly: true, valid: { sku: "HH-SCR-35", reorder_point: 25 }, invalid: { args: { sku: "HH-SCR-35", reorder_qty: 0 }, field: "reorder_qty" }, smoke: "ok" },
+  add_supplier: {
+    managerOnly: true,
+    valid: { name: "Matrix Supplies", lead_time_days: 3 },
+    invalid: { args: { name: "Matrix Supplies", email: "not-an-email" }, field: "email" },
+    smoke: "ok",
+  },
+  update_supplier: {
+    managerOnly: true,
+    valid: { name: "Ridge Tools Co", lead_time_days: 9 },
+    invalid: { args: { name: "Ridge Tools Co", lead_time_days: 500 }, field: "lead_time_days" },
+    smoke: "ok",
+  },
+  set_supplier_price: {
+    managerOnly: true,
+    valid: { supplier: "Ridge Tools Co", sku: "HH-TMS-5", unit_cost: 4.8, min_order_qty: 6 },
+    invalid: { args: { supplier: "Ridge Tools Co", sku: "HH-TMS-5", unit_cost: -1 }, field: "unit_cost" },
+    smoke: "ok",
+  },
 };
 
 const textOf = (r: ToolReply) => r.result?.content.map((c) => c.text).join("\n") ?? "";
@@ -122,14 +181,12 @@ describe.skipIf(!env.DATABASE_URL)("the tool matrix: every tool answers a valid 
     made.push(manager.orgId);
     // Staff in the same company, for the tools everyone may use.
     staff = await joinCompany(await connectNewUser("Matrix Smoke Staff"), manager, "staff");
+    // Products, suppliers and orders for the inventory tools to act on.
+    await seedCompany(manager.orgId, "harbor");
   });
 
   afterAll(async () => {
-    await withOwnerDb(async (db) => {
-      for (const table of ["audit_log", "company_settings"]) {
-        await db.query(`DELETE FROM ${table} WHERE org_id = ANY($1::text[])`, [made]);
-      }
-    });
+    await deleteCompanyRows(made);
   });
 
   for (const [tool, row] of Object.entries(MATRIX)) {

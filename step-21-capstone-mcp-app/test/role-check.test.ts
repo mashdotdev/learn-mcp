@@ -8,8 +8,8 @@
 // views). The cross-tenant suite (tenancy/) shows what happens; this file
 // shows why, and catches mistakes that don't leak any rows yet.
 //
-// Every table a later migration adds (products, suppliers, purchase orders
-// and the rest, prompt 4) goes into BUSINESS_TABLES, or the last test fails.
+// Every table a migration adds goes into BUSINESS_TABLES, or the last test
+// fails.
 //
 // Runs against the staging branch; skipped without a DATABASE_URL.
 import { env } from "cloudflare:workers";
@@ -25,6 +25,14 @@ const BUSINESS_TABLES = [
   "company_plans",
   "checkout_sessions",
   "stripe_events",
+  // Inventory (migration 0005). The stock_on_hand view is checked by the
+  // views test below: it must be security_invoker.
+  "suppliers",
+  "products",
+  "supplier_products",
+  "purchase_orders",
+  "purchase_order_lines",
+  "stock_movements",
 ];
 // The Stripe webhook's service role (migration 0004) may look up one
 // session's or one subscription's company, by the ID set for its transaction.

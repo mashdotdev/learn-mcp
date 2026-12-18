@@ -111,22 +111,47 @@ async function listTools(): Promise<ListedTool[]> {
 
 describe("tool metadata", () => {
   // Hosts use these hints to decide what to auto-approve and what to confirm,
-  // so a wrong hint is a real bug, not a cosmetic one. Step 21 starts
-  // Stockroom Inventory from the company tools (members, settings, plan);
-  // the inventory tools are added in later prompts, each with its row here.
+  // so a wrong hint is a real bug, not a cosmetic one. Each tool a later
+  // prompt adds gets its row here.
   it("lists only the expected tools, with the right hints", async () => {
     const tools = new Map((await listTools()).map((t) => [t.name, t]));
     expect([...tools.keys()].sort()).toEqual([
+      "add_product",
+      "add_supplier",
+      "approve_purchase_order",
+      "cancel_purchase_order",
+      "create_purchase_order",
       "get_company_settings",
       "get_my_plan",
+      "get_product",
+      "get_purchase_order",
       "invite_member",
       "list_company_members",
       "list_my_companies",
+      "list_purchase_orders",
+      "list_stock",
+      "list_suppliers",
+      "receive_delivery",
+      "record_stock_movement",
       "remove_member",
+      "set_supplier_price",
       "update_company_settings",
+      "update_product",
+      "update_supplier",
       "upgrade_plan",
     ]);
-    const WRITES = ["update_company_settings", "invite_member", "remove_member", "upgrade_plan"];
+    // The everyday writes: they add rows and never remove or overwrite
+    // anything, and a repeated request_id returns the first result.
+    const ADDS = ["record_stock_movement", "create_purchase_order", "receive_delivery", "add_product", "add_supplier"];
+    // They replace what was there, or close an order for good.
+    const OVERWRITES = ["approve_purchase_order", "cancel_purchase_order", "update_product", "update_supplier", "set_supplier_price"];
+    for (const name of ADDS) {
+      expect(tools.get(name)?.annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    }
+    for (const name of OVERWRITES) {
+      expect(tools.get(name)?.annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false });
+    }
+    const WRITES = ["update_company_settings", "invite_member", "remove_member", "upgrade_plan", ...ADDS, ...OVERWRITES];
     for (const [name, tool] of tools) {
       if (WRITES.includes(name)) continue;
       expect(tool.annotations, name).toMatchObject({
@@ -179,11 +204,27 @@ describe("tool metadata", () => {
   it("keeps the every-call rules in the descriptions", async () => {
     const tools = new Map((await listTools()).map((t) => [t.name, t.description ?? ""]));
     // Confirmation before writes that change what people rely on.
-    for (const name of ["update_company_settings", "invite_member", "remove_member"]) {
-      expect(tools.get(name), name).toMatch(/[Cc]onfirm/);
+    const CONFIRMED = [
+      "update_company_settings",
+      "invite_member",
+      "remove_member",
+      "approve_purchase_order",
+      "cancel_purchase_order",
+      "update_product",
+      "update_supplier",
+      "set_supplier_price",
+    ];
+    for (const name of CONFIRMED) {
+      expect(tools.get(name), name).toMatch(/[Cc]onfirm|type UPDATE/);
     }
     // Manager-only tools say so, so the model doesn't offer them to staff.
-    for (const name of ["update_company_settings", "invite_member", "remove_member", "upgrade_plan"]) {
+    // The everyday writes say anyone may use them, so the model doesn't
+    // send staff to a manager for a sale or a delivery.
+    for (const name of ["record_stock_movement", "create_purchase_order", "receive_delivery"]) {
+      expect(tools.get(name), name).toMatch(/Anyone in the company may/);
+      expect(tools.get(name), name).toMatch(/request_id/);
+    }
+    for (const name of [...CONFIRMED, "upgrade_plan", "add_product", "add_supplier"]) {
       expect(tools.get(name), name).toMatch(/[Mm]anagers only/);
     }
   });

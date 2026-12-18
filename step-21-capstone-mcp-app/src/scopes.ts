@@ -18,9 +18,10 @@
 //   stockroom:read   every read: stock, suppliers, purchase orders, members,
 //                    settings, the plan
 //   stockroom:write  changes any staff member may make (stock movements,
-//                    purchase orders, deliveries: rebuilt in prompt 4)
-//   stockroom:admin  the manager tools: members, settings, the plan, and
-//                    later approvals, catalog edits and imports
+//                    purchase orders, deliveries)
+//   stockroom:admin  the manager tools: approvals and cancellations, the
+//                    catalog (products, suppliers, prices), members,
+//                    settings, the plan, and later imports
 // Every request needs stockroom:read (checked at the /mcp gate). A write or
 // admin tool needs only its own scope on top, so the table below is the
 // whole policy in one place.
@@ -55,10 +56,26 @@ export const TOOL_SCOPES: Readonly<Record<string, Scope>> = {
   list_company_members: SCOPE.read,
   get_company_settings: SCOPE.read,
   get_my_plan: SCOPE.read,
+  list_stock: SCOPE.read,
+  get_product: SCOPE.read,
+  list_suppliers: SCOPE.read,
+  list_purchase_orders: SCOPE.read,
+  get_purchase_order: SCOPE.read,
+  // The everyday writes anyone in the company may make.
+  record_stock_movement: SCOPE.write,
+  create_purchase_order: SCOPE.write,
+  receive_delivery: SCOPE.write,
   // Manager tools. Each also checks the manager ROLE itself.
   update_company_settings: SCOPE.admin,
   invite_member: SCOPE.admin,
   remove_member: SCOPE.admin,
+  approve_purchase_order: SCOPE.admin,
+  cancel_purchase_order: SCOPE.admin,
+  add_product: SCOPE.admin,
+  update_product: SCOPE.admin,
+  add_supplier: SCOPE.admin,
+  update_supplier: SCOPE.admin,
+  set_supplier_price: SCOPE.admin,
   // Starts a payment for the whole company.
   upgrade_plan: SCOPE.admin,
 };

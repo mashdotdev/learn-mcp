@@ -108,17 +108,18 @@ Every tool is `openWorldHint: false`.
 | `list_stock` | anyone | RO | **stock-table** | search, category, low_only, cursor and limit (1 to 50) |
 | `get_product` | anyone | RO | — | on hand, reorder point, supplier costs, last 10 movements |
 | `list_suppliers` | anyone | RO | — | paginated |
-| `list_purchase_orders` | anyone | RO | — | filter by status, supplier, overdue_only, awaiting_my_approval |
+| `list_purchase_orders` | anyone | RO | — | filter by status (awaiting_approval for what waits), supplier, overdue_only, open_only |
 | `get_purchase_order` | anyone | RO | **po-card** | lines, received against ordered, chase status |
 | `get_inventory_dashboard` | anyone | RO | **kpi-dashboard** | stock value at cost, items below reorder point, open POs by status, overdue, awaiting approval |
 | `open_reorder_form` | anyone | RO | **reorder-form** | prefilled from low stock: preferred supplier, reorder quantity, cost |
 | `record_stock_movement` | staff, manager | W, idempotent by request_id | — | refuses a movement that would take stock below zero |
 | `create_purchase_order` | staff, manager | W, idempotent by request_id | po-card | prices come from `supplier_products`; starts the PO Workflow |
 | `receive_delivery` | staff, manager | W, idempotent by request_id | po-card | writes "receive" movements and tells the Workflow |
-| `approve_purchase_order` | manager | W, idempotent | po-card | approve or reject; asks the user to confirm because it spends money |
+| `approve_purchase_order` | manager | D, idempotent | po-card | approve or reject; asks the user to type the PO number, because it spends money (or closes the order for good) |
 | `cancel_purchase_order` | manager | D | — | asks to confirm; ends the Workflow |
 | `add_product`, `add_supplier` | manager | W | — | |
 | `update_product`, `update_supplier` | manager | D | — | asks to confirm, showing before and after |
+| `set_supplier_price` | manager | D, idempotent | — | adds or replaces one supplier's price for one product; asks to confirm only when it replaces one |
 | `import_csv` | manager | W | — | kind = price_list or stock_count; queues the work; size-limited |
 | `get_import_status` | anyone | RO | — | progress, and the failed rows with reasons |
 | `list_company_members` | anyone | RO | — | as before |
@@ -139,6 +140,61 @@ clients without elicitation.
 **Untrusted text.** Supplier notes, PO notes, product names and CSV cells are
 quoted and marked as data with `src/untrusted.ts`, and an injection test
 covers them.
+
+### What prompt 4 built, and where it differs from the plan above
+
+Built: migration `0005_inventory.sql` (the six tables and the
+`stock_on_hand` view), `src/inventory.ts`, `src/purchase-orders.ts`,
+`src/cursor.ts`, and the 15 tools from `list_stock` to `set_supplier_price`.
+The dashboard, the reorder form and the widgets come in prompt 5, and the
+imports, Workflow and skill in prompt 6.
+
+- **`set_supplier_price` is new.** Purchase orders are priced from
+  `supplier_products`, and the CSV price-list import waits for prompt 6, so a
+  manager needs a way to set one price now. It is also the fix for one wrong
+  price, where an import would be too much.
+- **`approve_purchase_order` is marked destructive.** Approving spends money
+  and rejecting closes the order for good, so hosts should ask too. The user
+  confirms by typing the PO number.
+- **Purchase-order statuses before the Workflow.** An order below the
+  threshold is marked `sent` when it is created, and approving an order
+  marks it `sent` at once, with `expected_by` = today + the supplier's lead
+  time (or the company default). `approved` and `expired` are in the schema
+  for prompt 6's Workflow and aren't used yet. Overdue is worked out, not
+  stored: sent, past `expected_by`, not fully received.
+- **Stockroom sends no email.** "Sent" means final and with the supplier; the
+  reply tells the user to send it themselves (the Workflow's reminders come
+  in prompt 6).
+- **Every everyday write takes a `request_id`.** A retry with the same key
+  returns the first result (`replayed: true`) instead of selling, ordering or
+  receiving twice. The same key for a different action is refused.
+- **Stock rules.** Sale and damage take stock out, return puts it back, an
+  adjustment is a signed correction, and a count sets the level (the
+  movement stored is the difference). Nothing may take stock below zero, and
+  a delivery can't be more than what is still outstanding on the order.
+- **PO numbers are per company and accepted loosely** ("PO-0012", "po 12",
+  "12"). They come from `company_settings.next_po_number` under a row lock,
+  so two orders made at once never share a number.
+- **Confirmations never show stored text.** Their summaries use the SKU, the
+  PO number, counts and amounts, and the new values the user just gave,
+  never a stored name or note that could carry an injected instruction.
+- **Sample data.** `npm run db:seed -- --email you@example.com --sample harbor
+  --local` (or `--sample green`, `--remote`, `--env production`) fills your own
+  company with Harbor Hardware's or Green Basket Grocers' inventory: three
+  suppliers, ten products (some low), prices, sales, and four orders
+  (received, overdue, awaiting approval, on time). The tests seed the same
+  data into their test companies.
+- **Search by meaning** was left out (section 7), so there is no pgvector
+  table or retrieval question set.
+
+**Proof.** `test/inventory.test.ts` covers each tool's behaviour.
+`test/tenancy/cross-tenant.test.ts` seeds company A with Harbor Hardware and
+B with Green Basket Grocers. It runs every tool both ways with the other
+company's IDs smuggled into the arguments, and tries the other company's
+SKUs, supplier names and PO numbers (both have a PO-0001). It replays a
+confirmation for a PO number both companies have, reuses a list cursor, runs
+queries with no WHERE over every table and the view, and forges writes. A
+hash of the other company's inventory rows must not change.
 
 ## 4. Widgets (the "Screens in the chat" row)
 

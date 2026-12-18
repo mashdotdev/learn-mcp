@@ -33,9 +33,29 @@ export const UNTRUSTED_NOTICE =
 
 // The tools whose results carry text someone else wrote, and which fields of
 // their structured content it is in. Every tool here gets the notice.
+// The fields of a purchase order that people wrote.
+const ORDER_FIELDS = ["order.supplier", "order.supplier_email", "order.note", "order.decision_note", "lines[].name", "lines[].unit"] as const;
+const PRODUCT_FIELDS = ["product.name", "product.unit", "product.category", "product.preferred_supplier"] as const;
+const SUPPLIER_FIELDS = ["supplier.name", "supplier.email", "supplier.phone", "supplier.payment_terms", "supplier.notes"] as const;
+
 export const UNTRUSTED_FIELDS: Record<string, readonly string[]> = {
   list_company_members: ["members[].name"],
   list_my_companies: ["companies[].name"],
+  list_stock: ["items[].name", "items[].unit", "items[].category", "items[].preferred_supplier"],
+  get_product: [...PRODUCT_FIELDS, "suppliers[].supplier", "suppliers[].supplier_sku", "movements[].note"],
+  list_suppliers: ["suppliers[].name", "suppliers[].email", "suppliers[].phone", "suppliers[].payment_terms", "suppliers[].notes"],
+  list_purchase_orders: ["orders[].supplier"],
+  get_purchase_order: ORDER_FIELDS,
+  record_stock_movement: ["name", "unit"],
+  create_purchase_order: ORDER_FIELDS,
+  receive_delivery: ORDER_FIELDS,
+  approve_purchase_order: ORDER_FIELDS,
+  cancel_purchase_order: ORDER_FIELDS,
+  add_product: PRODUCT_FIELDS,
+  update_product: PRODUCT_FIELDS,
+  add_supplier: SUPPLIER_FIELDS,
+  update_supplier: SUPPLIER_FIELDS,
+  set_supplier_price: ["supplier", "name", "supplier_sku"],
 };
 
 export const UNTRUSTED_META_KEY = "app.stockroom/untrusted";
