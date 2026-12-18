@@ -1,0 +1,11 @@
+{
+  "about": "Search by words beside search by meaning for find_products (step 8). Three questions name a product by its code (the size code in its name, which its description never mentions) and three describe what it is for. npm run eval:products ranks the demo catalogue three ways (meaning, words, and both merged) and reports which finds the expected product in the top 3.",
+  "questions": [
+    { "id": "code-1", "kind": "code", "question": "Do we still sell the 750ml?", "expect": "Dish Soap 750ml" },
+    { "id": "code-2", "kind": "code", "question": "What's the list price of the 3L?", "expect": "Laundry Detergent 3L" },
+    { "id": "code-3", "kind": "code", "question": "Is the 12-pack in the catalogue?", "expect": "Sparkling Water 12-pack" },
+    { "id": "meaning-1", "kind": "meaning", "question": "something to clean greasy pans", "expect": "Dish Soap 750ml" },
+    { "id": "meaning-2", "kind": "meaning", "question": "coffee for the morning", "expect": "Arabica Coffee Beans 1kg" },
+    { "id": "meaning-3", "kind": "meaning", "question": "a spice that turns rice golden", "expect": "Saffron 1g" }
+  ]
+}

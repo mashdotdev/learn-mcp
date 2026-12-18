@@ -1,0 +1,85 @@
+/* PlanUsage: the plan, one bar per monthly limit, and a link to the plans
+   page. Theme variables come from the host (shared/theme.css reads them);
+   only layout lives here. */
+
+.plan-header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--sr-border);
+}
+
+.plan-title {
+  font-weight: 600;
+  font-size: 1rem;
+}
+
+.plan-status {
+  margin-left: auto;
+  font-size: 0.75rem;
+  text-transform: capitalize;
+  padding: 2px 8px;
+  border: 1px solid var(--sr-border);
+  border-radius: 999px;
+}
+
+.plan-status-off {
+  color: var(--sr-danger);
+  border-color: var(--sr-danger);
+}
+
+.plan-note {
+  margin: 0 0 12px;
+}
+
+.plan-meters {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.plan-meter-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.plan-meter-label::first-letter {
+  text-transform: uppercase;
+}
+
+.plan-meter-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--sr-text-muted);
+}
+
+.plan-bar {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--sr-bg-muted);
+  overflow: hidden;
+}
+
+.plan-bar-fill {
+  height: 100%;
+  background: var(--sr-accent);
+}
+
+.plan-bar-full {
+  background: var(--sr-danger);
+}
+
+.plan-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}

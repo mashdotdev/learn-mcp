@@ -1,0 +1,354 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Top-level = dev environment. `wrangler dev` and `wrangler deploy` (no
+  // --env) use these values. Staging and production override via [env.*].
+  "name": "learn-mcp-step-21",
+  "main": "src/index.ts",
+  // Set to the day this step was created. Node.js compatibility is on by
+  // default for dates from 2026-08-04, so no nodejs_compat flag is needed.
+  "compatibility_date": "2026-12-15",
+  // Bundling workaround. Better Auth loads some of its code with a dynamic
+  // import(), so esbuild initialises Zod lazily. The MCP SDK imports "zod/v4",
+  // a re-export file that esbuild flattens, losing the call that initialises
+  // Zod first, and the Worker crashes at startup ("ZodLazy is not a
+  // constructor"). In Zod 4, "zod" and "zod/v4" export the same API, so we
+  // point "zod/v4" at the ESM "zod" entry file, which esbuild initialises
+  // correctly. (Aliasing to the bare "zod" pulled in a second, CommonJS copy.)
+  "alias": {
+    "zod/v4": "./node_modules/zod/index.js",
+  },
+  // Step 9: the built widgets (widgets/dist/<name>.html) are imported as
+  // strings (src/widgets.ts) and served as ui:// resources, so they travel
+  // inside the Worker bundle. `npm run build:widgets` makes them first.
+  // Step 10: the skills' Markdown files (src/skills/**/*.md) travel the same
+  // way, imported as strings by src/skills.ts, so the server serves exactly
+  // the bytes in git and their digests match. The glob is "**/*.md", not
+  // "src/skills/**/*.md": wrangler deploy didn't match the narrower form
+  // (the tests' bundler did, so they passed while the deploy failed). Only
+  // imported files are bundled, so README.md and NOTES.md stay out.
+  "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.md"], "fallthrough": true }],
+  // Workers Logs and traces (OBSERVABILITY.md). "enabled" alone turns logs on
+  // but, as of this writing, not traces (the Cloudflare docs say so
+  // explicitly), so traces needs its own "enabled". persist defaults to true:
+  // events are stored in Cloudflare's own dashboard, with no destination of
+  // our own to run or pay for. 100% sampling for a teaching server at this
+  // traffic; a busier one would lower head_sampling_rate.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 1 },
+  },
+  // Dev BETTER_AUTH_URL. .dev.vars overrides it with http://localhost:8787
+  // for local runs. Steps 14 to 20 deploy to a second Cloudflare account
+  // (the first one's free plan has used all 10 D1 databases), so the
+  // subdomain is that account's workers.dev subdomain.
+  "vars": {
+    "BETTER_AUTH_URL": "https://learn-mcp-step-20.mashhoodhussaincr.workers.dev",
+  },
+  // Auth data only: users, sessions, OAuth clients, tokens, companies and
+  // memberships. Business data lives in Neon, never here. Dev database,
+  // created with `npx wrangler d1 create learn-mcp-step-20-auth`.
+  "d1_databases": [
+    {
+      "binding": "AUTH_DB",
+      "database_name": "learn-mcp-step-20-auth",
+      "database_id": "cbbaac1c-a81a-4229-8ee2-da938dc66ace",
+      "migrations_dir": "migrations",
+    },
+  ],
+  // Cache for small, read-mostly per-company data (settings), never the
+  // source of truth: that is Neon. Every key starts with the company
+  // (tenantKey in src/tenant.ts: org:<orgId>:...). Dev namespace.
+  "kv_namespaces": [
+    {
+      "binding": "CACHE",
+      "id": "879923e2b02a4ee3bf9421f808b0a6a5",
+    },
+  ],
+  // Durable Objects (steps 11, 15 and 20). Class names are the same in every
+  // environment; each environment's Worker is a separate deployment, so
+  // object state is isolated per environment automatically. Names are built
+  // from the tenant helpers (org:<orgId>:user:<userId>, org:<orgId>).
+  "durable_objects": {
+    "bindings": [
+      { "name": "USER_STATE", "class_name": "UserState" },
+      { "name": "COMPANY_EVENTS", "class_name": "CompanyEvents" },
+      { "name": "COMPANY_USAGE", "class_name": "CompanyUsage" },
+    ],
+  },
+  // Tells Cloudflare about new Durable Object classes, with SQLite storage
+  // (the only kind on the Free plan). Never edit a deployed entry: add a new
+  // tag.
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["UserState"] },
+    { "tag": "v2", "new_sqlite_classes": ["CompanyEvents"] },
+    // Step 20: monthly usage per company (src/company-usage.ts).
+    { "tag": "v3", "new_sqlite_classes": ["CompanyUsage"] },
+  ],
+  // Outbox sweeper cron: every 5 minutes, publishes events whose queue
+  // message was lost, and deletes events older than 7 days. One of the 5
+  // cron triggers the Free plan allows per account. Shared across all
+  // environments (cron triggers are not environment-specific).
+  "triggers": { "crons": ["*/5 * * * *"] },
+  // Queues (step 12). Dev queue names. A queue has one consumer, so queue
+  // names include the step number AND the environment — a later step's copy
+  // of this config can't take this step's messages, and staging can't
+  // consume production messages (or vice versa).
+  "queues": {
+    "producers": [
+      { "binding": "ORDER_IMPORTS", "queue": "learn-mcp-step-20-order-imports" },
+      { "binding": "EVENTS", "queue": "learn-mcp-step-20-events" },
+    ],
+    "consumers": [
+      {
+        "queue": "learn-mcp-step-20-order-imports",
+        "max_batch_size": 5,
+        "max_batch_timeout": 2,
+        "max_retries": 3,
+        "retry_delay": 30,
+        "max_concurrency": 2,
+        "dead_letter_queue": "learn-mcp-step-20-order-imports-dlq",
+      },
+      {
+        "queue": "learn-mcp-step-20-order-imports-dlq",
+        "max_batch_size": 5,
+        "max_batch_timeout": 5,
+        "max_retries": 10,
+        "retry_delay": 300,
+        "max_concurrency": 1,
+      },
+      {
+        "queue": "learn-mcp-step-20-events",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 4,
+        "retry_delay": 30,
+        "max_concurrency": 2,
+        "dead_letter_queue": "learn-mcp-step-20-events-dlq",
+      },
+      {
+        "queue": "learn-mcp-step-20-events-dlq",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5,
+        "max_retries": 3,
+        "retry_delay": 60,
+        "max_concurrency": 1,
+      },
+    ],
+  },
+  // Workflow (step 13). Dev workflow name.
+  "workflows": [
+    {
+      "name": "learn-mcp-step-20-generate-sales-report",
+      "binding": "SALES_REPORTS",
+      "class_name": "GenerateSalesReport",
+    },
+  ],
+  // Workers AI for embeddings (step 8). Shared across environments.
+  "ai": {
+    "binding": "AI",
+    "remote": true,
+  },
+  // ------------------------------------------------------------------
+  // Environment overrides
+  // ------------------------------------------------------------------
+  "env": {
+    // Staging environment: `wrangler deploy --env staging`
+    "staging": {
+      "name": "learn-mcp-step-21-staging",
+      "vars": {
+        "BETTER_AUTH_URL": "https://learn-mcp-step-20-staging.mashhoodhussaincr.workers.dev",
+      },
+      "d1_databases": [
+        {
+          "binding": "AUTH_DB",
+          "database_name": "learn-mcp-step-20-auth-staging",
+          "database_id": "5b68c6a9-a406-46df-a3ac-e4086e94b36c",
+          "migrations_dir": "migrations",
+        },
+      ],
+      "kv_namespaces": [
+        {
+          "binding": "CACHE",
+          "id": "a9e4da84329f42ff93adb37ab569f8c3",
+        },
+      ],
+      "queues": {
+        "producers": [
+          { "binding": "ORDER_IMPORTS", "queue": "learn-mcp-step-20-staging-order-imports" },
+          { "binding": "EVENTS", "queue": "learn-mcp-step-20-staging-events" },
+        ],
+        "consumers": [
+          {
+            "queue": "learn-mcp-step-20-staging-order-imports",
+            "max_batch_size": 5,
+            "max_batch_timeout": 2,
+            "max_retries": 3,
+            "retry_delay": 30,
+            "max_concurrency": 2,
+            "dead_letter_queue": "learn-mcp-step-20-staging-order-imports-dlq",
+          },
+          {
+            "queue": "learn-mcp-step-20-staging-order-imports-dlq",
+            "max_batch_size": 5,
+            "max_batch_timeout": 5,
+            "max_retries": 10,
+            "retry_delay": 300,
+            "max_concurrency": 1,
+          },
+          {
+            "queue": "learn-mcp-step-20-staging-events",
+            "max_batch_size": 10,
+            "max_batch_timeout": 1,
+            "max_retries": 4,
+            "retry_delay": 30,
+            "max_concurrency": 2,
+            "dead_letter_queue": "learn-mcp-step-20-staging-events-dlq",
+          },
+          {
+            "queue": "learn-mcp-step-20-staging-events-dlq",
+            "max_batch_size": 10,
+            "max_batch_timeout": 5,
+            "max_retries": 3,
+            "retry_delay": 60,
+            "max_concurrency": 1,
+          },
+        ],
+      },
+      "workflows": [
+        {
+          "name": "learn-mcp-step-20-staging-generate-sales-report",
+          "binding": "SALES_REPORTS",
+          "class_name": "GenerateSalesReport",
+        },
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "USER_STATE", "class_name": "UserState" },
+          { "name": "COMPANY_EVENTS", "class_name": "CompanyEvents" },
+          { "name": "COMPANY_USAGE", "class_name": "CompanyUsage" },
+        ],
+      },
+      "ai": {
+        "binding": "AI",
+        "remote": true,
+      },
+    },
+    // Production environment: `wrangler deploy --env production`
+    "production": {
+      "name": "learn-mcp-step-21-production",
+      "vars": {
+        "BETTER_AUTH_URL": "https://learn-mcp-step-20-production.mashhoodhussaincr.workers.dev",
+      },
+      "d1_databases": [
+        {
+          "binding": "AUTH_DB",
+          "database_name": "learn-mcp-step-20-auth-production",
+          "database_id": "519ba97e-5182-4476-96e5-82592fbf69dc",
+          "migrations_dir": "migrations",
+        },
+      ],
+      "kv_namespaces": [
+        {
+          "binding": "CACHE",
+          "id": "76660a424387450da0ef1f624b4fdcaf",
+        },
+      ],
+      "queues": {
+        "producers": [
+          { "binding": "ORDER_IMPORTS", "queue": "learn-mcp-step-20-production-order-imports" },
+          { "binding": "EVENTS", "queue": "learn-mcp-step-20-production-events" },
+        ],
+        "consumers": [
+          {
+            "queue": "learn-mcp-step-20-production-order-imports",
+            "max_batch_size": 5,
+            "max_batch_timeout": 2,
+            "max_retries": 3,
+            "retry_delay": 30,
+            "max_concurrency": 2,
+            "dead_letter_queue": "learn-mcp-step-20-production-order-imports-dlq",
+          },
+          {
+            "queue": "learn-mcp-step-20-production-order-imports-dlq",
+            "max_batch_size": 5,
+            "max_batch_timeout": 5,
+            "max_retries": 10,
+            "retry_delay": 300,
+            "max_concurrency": 1,
+          },
+          {
+            "queue": "learn-mcp-step-20-production-events",
+            "max_batch_size": 10,
+            "max_batch_timeout": 1,
+            "max_retries": 4,
+            "retry_delay": 30,
+            "max_concurrency": 2,
+            "dead_letter_queue": "learn-mcp-step-20-production-events-dlq",
+          },
+          {
+            "queue": "learn-mcp-step-20-production-events-dlq",
+            "max_batch_size": 10,
+            "max_batch_timeout": 5,
+            "max_retries": 3,
+            "retry_delay": 60,
+            "max_concurrency": 1,
+          },
+        ],
+      },
+      "workflows": [
+        {
+          "name": "learn-mcp-step-20-production-generate-sales-report",
+          "binding": "SALES_REPORTS",
+          "class_name": "GenerateSalesReport",
+        },
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "USER_STATE", "class_name": "UserState" },
+          { "name": "COMPANY_EVENTS", "class_name": "CompanyEvents" },
+          { "name": "COMPANY_USAGE", "class_name": "CompanyUsage" },
+        ],
+      },
+      "ai": {
+        "binding": "AI",
+        "remote": true,
+      },
+    },
+  },
+  // The owners' connection strings (.dev.vars for the dev branches,
+  // .dev.vars.prod for the deployed ones) are for migrations, db:seed and
+  // test setup only. The Worker never reads them. Neon databases are reached
+  // through Worker secrets (HYPERDRIVE_URL, HYPERDRIVE_ENT_RETAILER_URL)
+  // rather than Hyperdrive configs, because the free plan's 10 Hyperdrive
+  // configs are all used by steps 6 to 11. Set per-environment secrets with:
+  //   npx wrangler secret put --env staging HYPERDRIVE_URL
+  //   npx wrangler secret put --env production HYPERDRIVE_URL
+  //   npx wrangler secret put --env staging HYPERDRIVE_ENT_RETAILER_URL
+  //   npx wrangler secret put --env production HYPERDRIVE_ENT_RETAILER_URL
+  //
+  // Step 20: Stripe, TEST MODE ONLY (src/billing.ts refuses a live key). The
+  // same test-mode secret key everywhere; one webhook endpoint per deployed
+  // environment in the Stripe Dashboard, each with its own signing secret:
+  //   npx wrangler secret put [--env staging|production] STRIPE_SECRET_KEY
+  //   npx wrangler secret put [--env staging|production] STRIPE_WEBHOOK_SECRET
+  //
+  // Dev (local) Neon connection strings live in .dev.vars:
+  //   DATABASE_URL           -> step-20-dev branch (shared, learn-mcp-2)
+  //   DATABASE_URL_ENT_RETAILER -> step-20-dev branch (enterprise,
+  //                              learn-mcp-ent-retailer-2)
+  //
+  // Neon branches per environment. Dev stays beside steps 13 to 19; staging
+  // and production moved to two new projects, because learn-mcp-2 reached the
+  // Free plan's 10 branches and none of its branches can be deleted without
+  // deleting step-20-dev (a branch with children can't be deleted). Their
+  // schema was built from scratch by db:migrate:all (0001 to 0021).
+  //   dev:         learn-mcp-2 / step-20-dev, learn-mcp-ent-retailer-2 / step-20-dev
+  //   staging:     learn-mcp-3 / step-20-staging, learn-mcp-ent-retailer-3 / step-20-staging
+  //   production:  learn-mcp-3 / step-20, learn-mcp-ent-retailer-3 / step-20
+  // Owner strings: .dev.vars (dev), .dev.vars.staging, .dev.vars.prod, all
+  // git-ignored. Step 21 (the capstone) starts its own new project.
+  // The REPLACE_ME_* IDs above are filled in from `wrangler d1 create` and
+  // `wrangler kv namespace create` when this step's resources are created.
+}
+

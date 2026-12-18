@@ -1,0 +1,18 @@
+{
+  "about": "The retrieval question set (step 8). Six questions per company, in a sales rep's own words: five that the company's policies answer, each with the document and line of the rule that answers it, and one the policies don't cover, which must abstain. Each question is searched only in its own company's policies (policies/<set>/). npm run eval:retrieval reports found-in-top-3 and correct abstentions; CI fails if either drops below evals/baseline.json.",
+  "questions": [
+    { "id": "harbor-1", "set": "harbor", "question": "Can I knock 15% off for a first-time buyer?", "expect": { "document": "discounts", "line": 5 } },
+    { "id": "harbor-2", "set": "harbor", "question": "My customer wants 20% off. Who has to sign off on that?", "expect": { "document": "discounts", "line": 4 } },
+    { "id": "harbor-3", "set": "harbor", "question": "A shop opened a bottle of washing-up liquid. Can they still send it back?", "expect": { "document": "returns", "line": 5 } },
+    { "id": "harbor-4", "set": "harbor", "question": "How quickly does a customer have to tell us a delivery arrived broken?", "expect": { "document": "returns", "line": 6 } },
+    { "id": "harbor-5", "set": "harbor", "question": "When can a new customer start paying on account instead of upfront?", "expect": { "document": "credit-terms", "line": 4 } },
+    { "id": "harbor-6", "set": "harbor", "question": "What's the wifi password at the warehouse?", "expect": "abstain" },
+
+    { "id": "northline-1", "set": "northline", "question": "How big a discount can I give without asking anyone?", "expect": { "document": "discounts", "line": 3 } },
+    { "id": "northline-2", "set": "northline", "question": "Does a first-time buyer get a welcome discount on their first PO?", "expect": { "document": "discounts", "line": 5 } },
+    { "id": "northline-3", "set": "northline", "question": "Can a customer return something they've already opened?", "expect": { "document": "returns", "line": 4 } },
+    { "id": "northline-4", "set": "northline", "question": "How long until a customer gets their refund money?", "expect": { "document": "returns", "line": 7 } },
+    { "id": "northline-5", "set": "northline", "question": "What happens to an account that's more than a month overdue?", "expect": { "document": "credit-terms", "line": 6 } },
+    { "id": "northline-6", "set": "northline", "question": "Can you book me a table for dinner on Friday?", "expect": "abstain" }
+  ]
+}
