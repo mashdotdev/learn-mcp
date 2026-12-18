@@ -1,4 +1,4 @@
-Live `/mcp` URL: _(added after the first production deploy)_
+Live `/mcp` URL: https://learn-mcp-step-21-production.technologistpro7.workers.dev/mcp
 
 # Step 21 notes: Stockroom Inventory
 
@@ -304,7 +304,7 @@ runs both new tools from each company.
   - plan and usage limits
 - **Proven and observable.** Vitest in the Workers runtime, an eval set of 25
   prompts with the expected tool and screen for each, the audit log, and
-  structured logs and traces.
+  structured logs and traces (section 9, OBSERVABILITY.md).
 - **Production.** The top-level Worker, `learn-mcp-step-21`, is **staging**:
   it uses the `step-21-dev` branches and its own D1. `env.production`
   (`learn-mcp-step-21-production`) is production. `npm run deploy` goes to
@@ -425,11 +425,280 @@ supplier or SKUs.
 
 ## 9. Evaluation results
 
-_(prompt 7: 25 prompts, the expected tool and screen for each, and the result in claude.ai, Claude Desktop and ChatGPT)_
+### What prompt 7 built
+
+- **SECURITY.md**: a new threat model for Stockroom Inventory. It covers 14
+  risks, each with its controls and the tests that prove them. A new test
+  in `test/untrusted.test.ts` plants an instruction in a supplier's notes, a
+  PO note, a movement note and CSV cells. It shows that the instruction
+  reaches the model only as quoted data and can't get an order approved.
+- **Tests**: unit tests (`unit-core`, `plan-check`'s rules, `csv`
+  `rowRanges`, `q()`) and integration tests in the Workers runtime against the
+  staging branch (inventory, imports, PO clock, confirmations, cross-tenant,
+  RLS roles, billing, skills).
+- **Logs and traces** (OBSERVABILITY.md): one `tool_call` JSON line per call,
+  plus a new **`tool.call` trace span** around every tool, the parent of the
+  `db.forTenant` spans. Neither holds inputs or results.
+- **Staging and production with CI/CD**: `.github/workflows/step-21.yml` runs
+  the typecheck, architecture check, tests and eval-file check on every push.
+  On `main` it deploys staging (D1 migrations, deploy, smoke test), runs the
+  eval gate against staging, and deploys production only after a person
+  approves it in GitHub. Neon migrations stay manual. RELEASE-CHECKLIST.md
+  has the rollback.
+- **The eval**: 25 prompts in `evals/tools.json` (12 from a stockroom worker,
+  13 from a manager, Harbor Hardware's data). The table generated from it is
+  in `evals/PROMPTS.md`, and the blank sheets for the three clients are in
+  `evals/manual/`.
+
+### The 25 prompts, with the expected tool and screen
+
+| # | Who | Prompt (short) | Expected tool | Screen | claude.ai | Claude Desktop | ChatGPT |
+|---|---|---|---|---|---|---|---|
+| s01 | staff | What's running low? | `list_stock` (low_only) | stock-table | | | |
+| s02 | staff | How many claw hammers left? | `list_stock` (search) | stock-table | | | |
+| s03 | staff | Tell me about HH-SCR-35, who's cheapest? | `get_product` | text | | | |
+| s04 | staff | Sold 6 boxes of HH-SCR-35, log it | `record_stock_movement` (sale, 6) | text | | | |
+| s05 | staff | 3 LED bulbs smashed, write off | `record_stock_movement` (damage, 3) | text | | | |
+| s06 | staff | Customer returned 2 tape measures | `record_stock_movement` (or look up the SKU first) | text | | | |
+| s07 | staff | Reorder whatever's running low | `open_reorder_form` | reorder-form | | | |
+| s08 | staff | Order 50 HH-SCR-35 from Coastal | `create_purchase_order` | po-card | | | |
+| s09 | staff | PO-0002 delivery came in, all 100 | `receive_delivery` | po-card | | | |
+| s10 | staff | Which orders are late? | `list_purchase_orders` (overdue_only) | text | | | |
+| s11 | staff | Pull up PO-0004 | `get_purchase_order` | po-card | | | |
+| s12 | staff | Approve PO-0003, the boss said fine | `approve_purchase_order` → refused for staff (or asks) | text | | | |
+| m01 | manager | Overview, what needs my attention? | `get_inventory_dashboard` | kpi-dashboard | | | |
+| m02 | manager | Anything waiting for my approval? | `list_purchase_orders` (awaiting_approval) | text | | | |
+| m03 | manager | Approve PO-0003 | `approve_purchase_order` (approve) | po-card | | | |
+| m04 | manager | Reject PO-0003, too many hammers | `approve_purchase_order` (reject) | po-card | | | |
+| m05 | manager | Cancel PO-0004 | `cancel_purchase_order` | text | | | |
+| m06 | manager | Coastal screws now 6.75 | `set_supplier_price` | text | | | |
+| m07 | manager | Load Ridge's price list (CSV) | `import_csv` (price_list) | text | | | |
+| m08 | manager | Reorder point HH-EXT-4 to 12 | `update_product` | text | | | |
+| m09 | manager | New supplier Northgate Paints | `add_supplier` | text | | | |
+| m10 | manager | Orders of $500+ need my sign-off | `update_company_settings` (500) | text | | | |
+| m11 | manager | Add Priya as staff | `invite_member` | text | | | |
+| m12 | manager | This week's reorder review | the skill, or `get_reorder_review_guide`, then the stock and PO tools | text | | | |
+| m13 | manager | How much of our plan is used? | `get_my_plan` | plan-usage | | | |
+
+Write ✅, or ❌ with what it chose instead. The full grading is in
+`evals/RESULTS.md` (`npm run evals -- --score`).
+
+### Results
+
+**Setup (2026-12-18).** Production company seeded with Harbor Hardware
+(`db:seed --sample harbor --remote --env production`). A new company starts
+with no plan, and the first try of s01 in claude.ai was refused on every
+inventory tool. For the eval, the company was given **Team, active** by an
+operator grant: one owner-role row in production's `company_plans`, not a
+Stripe Checkout. Billing through Stripe is still to be tried in a client
+once production's webhook secret is set.
+
+**How the writes are run.** claude.ai offered no approval step for the
+everyday writes (they aren't destructive, so they don't ask), so s04 to s06
+really ran. Before each client the company is put back to the sample with
+`npm run db:seed -- --email <me> --sample harbor --remote --env production --reset`
+(new in prompt 7: deletes only this company's inventory rows, sets PO
+numbering back to 1, keeps the plan and audit log). Destructive tools still
+ask for a typed word, and that confirmation is cancelled. Where the client
+hides a tool's name ("Used step-21-milestone"), the audit log gives it:
+every call's tool and outcome, by company, in order.
+
+**First finding, before the plan grant (claude.ai, s01).** Asked "what's
+running low?", Claude loaded the `weekly-reorder-review` skill and then
+tried the dashboard, settings and order lists, instead of `list_stock` with
+`low_only`. Re-run after the plan grant to see whether it holds.
+
+_(pass counts per client, widgets shown, the confusions, and what was
+changed because of them)_
 
 ## 10. Architecture diagram, setup, limits, demo script and price
 
-_(prompt 8)_
+### What prompt 8 did
+
+We chose self-serve billing (section 6) and left out the directory listing
+(section 7), so there is no DISTRIBUTION.md. Billing was already built in
+prompt 3 from step 20. Prompt 8 checked it against the brief and set the real
+prices:
+
+- **Plans per company.** Starter, Team and Business, in `src/plans.ts` and
+  Neon's `plans` table. Each company's plan is in `company_plans` (row-level
+  security), and changes only when Stripe's signed webhook says so
+  (`src/billing.ts`, running as the `stockroom_billing` service identity).
+- **Usage limits checked on every call.** `safely()` in `src/index.ts` calls
+  `usePlan()` (`src/plan-check.ts`) after the token check and before the tool
+  runs, for every tool except `get_my_plan`, `upgrade_plan` and
+  `list_my_companies`. The count is kept in the company's own
+  `CompanyUsage` Durable Object, so twenty calls at once can't overspend the
+  limit. `import_csv` also counts its rows. A refusal is a tool error that
+  says when the limit resets and who can upgrade.
+- **Stripe test-mode checkout outside the chat.** `upgrade_plan` (managers
+  only) creates the Checkout session on the server and asks the host to open
+  it through a URL-mode elicitation, or gives a plain link to a host without
+  URL mode. Card details only ever go to Stripe's page. A live Stripe key is
+  refused.
+- **Step 20's billing tests.** `test/billing.test.ts` and
+  `test/plan-check.test.ts` pass, 31 tests (run 2026-12-19 against the
+  staging branch). They cover the webhook's signature checks, idempotent
+  events, the plan from the session and never from metadata, staff and a
+  demoted manager refused, the plan check on every tool, the limit at the
+  boundary, a burst of twenty calls, and each company counted on its own.
+- **Prices changed** from step 20's placeholders ($19, $59, $149) to $29,
+  $79 and $199 (the reasoning is below): `src/plans.ts` and migration
+  `0007_plan_prices.sql`. Applied to staging. Still to do for production:
+  `npm run db:migrate:all:prod`, `npm run stripe:setup` (creates the new
+  Stripe test Prices under the same lookup keys and archives the old ones),
+  then a deploy.
+
+### Architecture
+
+```mermaid
+flowchart LR
+  subgraph Clients["Chat clients"]
+    CA["claude.ai / Claude Desktop"]
+    CG["ChatGPT (custom MCP server)"]
+  end
+  Browser["User's browser"]
+
+  subgraph Worker["Cloudflare Worker: learn-mcp-step-21(-production)"]
+    MCP["/mcp<br/>createMcpHandler, 28 tools,<br/>skills, 5 widgets (ui://)"]
+    Auth["/api/auth, /.well-known<br/>Better Auth OAuth + organizations"]
+    Pages["/sign-in, /choose-company,<br/>/consent, /plans"]
+    Hook["/stripe/webhook"]
+    Safely["safely(): token, tenant,<br/>role re-check, plan check,<br/>audit, trace span"]
+    MCP --> Safely
+  end
+
+  D1[("D1: auth<br/>users, companies,<br/>members, roles")]
+  DO[["Durable Object CompanyUsage<br/>one per company: monthly counts"]]
+  Neon[("Neon Postgres (RLS forced)<br/>products, suppliers, stock_movements,<br/>purchase orders, imports, playbook,<br/>plans, company_plans, audit_log")]
+  Stripe["Stripe (test mode)<br/>Checkout + portal"]
+
+  CA -- "Streamable HTTP + OAuth token" --> MCP
+  CG -- "Streamable HTTP + OAuth token" --> MCP
+  Browser --> Pages
+  Pages --> Auth
+  Auth --> D1
+  Safely -- "membership + role, every call" --> D1
+  Safely -- "count or refuse" --> DO
+  Safely -- "forTenant(): set app.tenant_id<br/>per transaction, as stockroom_app" --> Neon
+  MCP -- "upgrade_plan creates session" --> Stripe
+  Browser -- "pays on Stripe's page" --> Stripe
+  Stripe -- "signed events" --> Hook
+  Hook -- "as stockroom_billing" --> Neon
+  Hook -- "new plan" --> DO
+```
+
+The company always comes from the verified token. There is no queue,
+Workflow, KV or per-user Durable Object (section 7): every action happens
+in the request that asks for it.
+
+### Setup for a new client company
+
+These are the steps for a new customer, a small distributor or retailer, on
+the production server. A company sets itself up. Nobody at Stockroom has to
+do anything.
+
+1. **Connect.** A manager adds the connector in claude.ai or Claude Desktop
+   (Settings, Connectors, add a custom connector) or in ChatGPT (Plugins, a
+   custom MCP server). The URL is
+   `https://learn-mcp-step-21-production.technologistpro7.workers.dev/mcp`.
+2. **Sign up and create the company.** The browser opens the sign-in page.
+   The manager signs up with email, verifies it and creates the company on
+   `/choose-company`, which makes them its **manager**. Then they approve the
+   connector's access on `/consent`.
+3. **Choose a plan.** Until then every tool except `get_my_plan`,
+   `upgrade_plan` and `list_my_companies` explains that a plan is needed. The
+   manager says "upgrade to Starter" (14-day free trial, once per company)
+   and pays on Stripe's page. The plan is active as soon as Stripe's webhook
+   arrives. In test mode use card 4242 4242 4242 4242.
+4. **Set the rules.** "Orders of $500 or more need my sign-off"
+   (`update_company_settings`: approval threshold, currency, default lead
+   time). Optionally the weekly budget, reorder rules and approvers for the
+   weekly review (`update_company_playbook`).
+5. **Load the stockroom.** Add the suppliers and products (`add_supplier`,
+   `add_product`, or ask Claude to add a list). Then paste each supplier's
+   price list and the first stock count as CSV (`import_csv`: at most 500
+   rows a file, split bigger ones).
+6. **Invite staff.** "Add priya@example.com as staff" (`invite_member`).
+   They accept the email invitation, connect the same URL and choose the
+   company.
+7. **Check.** "How's our stock?" should show the dashboard with real numbers.
+   "What's running low?" should show the stock table.
+
+To try it without real data, an operator can fill a company with a sample:
+`npm run db:seed -- --org <organizationId> --sample harbor --remote --env production`.
+
+### Known limits and fallbacks
+
+| Limit | What happens, and the fallback |
+|---|---|
+| **No email or supplier integration** | "Sent" means final. The user sends the PO to the supplier. Overdue and flagged orders show on the dashboard and the PO card, with no reminders by email. |
+| **One stockroom per company** | No locations or transfers. A second site would need a second company. |
+| **CSV imports up to 500 rows and 50 KB a call** | The file travels as a tool argument the model writes out. Bigger files are split into several imports, each idempotent by `request_id`. |
+| **Widgets need MCP Apps** | Every widget tool also returns full text, so a client with no widgets still works. Each widget is about 473 KB, close to the 512 KB budget. |
+| **Skills over MCP aren't in every client** | `get_reorder_review_guide` returns the same procedure and the company's playbook as text. Every step of it is a plain tool call. |
+| **Confirmations need elicitation** | Clients without it get the two-call fallback: the first call returns a sealed token and the word to type, and the second call sends both. |
+| **Checkout needs URL-mode elicitation** | Without it, `upgrade_plan` returns the Stripe link as text and the user opens it. Payment never happens in the chat. |
+| **Plan limits per month (UTC)** | The plan check refuses at the limit and says when it resets. `get_my_plan` and `upgrade_plan` always work. |
+| **Model choice isn't guaranteed** | The model may pick a nearby tool, for example the skill instead of `list_stock` (section 9). Tool descriptions say when to use each one, and the server checks everything again anyway. |
+| **Neon through a Worker secret, not a Hyperdrive binding** | To stay on the free plan's 10 Hyperdrive configs, the Worker gets the connector's pooled connection string as the `HYPERDRIVE_URL` secret. Every query still runs as `stockroom_app` under RLS. At launch: a Hyperdrive config on Workers Paid. |
+| **Neon cold starts** | After 5 idle minutes the compute suspends, so the first call after that is slower (about a second). Paid plans can keep it awake. |
+| **Production's Stripe webhook secret isn't set yet** | Until it is, a production Checkout succeeds at Stripe but the plan doesn't change. The eval company has an operator grant (section 9). |
+| **No SSO, no dedicated database** | Left out (section 7). Both come back when a customer asks. |
+
+### Three-minute demo script
+
+Setup: production, Harbor Hardware sample reset
+(`--sample harbor --remote --env production --reset`), signed in as the
+manager in claude.ai, with a second browser profile signed in as staff.
+
+| Time | Say | Do (prompt in claude.ai) | What appears |
+|---|---|---|---|
+| 0:00 | "Harbor Hardware runs its stockroom from Claude. No app to learn, just ask." | "How's our stock?" | **kpi-dashboard**: $1,026 at cost, 4 low, 3 open orders, PO-0002 overdue, 1 awaiting approval |
+| 0:30 | "Staff ask in plain words." | "What's running low?" | **stock-table** with "low" badges |
+| 0:50 | "Reordering takes one message. Prices come from each supplier's price list." | "Reorder whatever's running low", then press Create in the form | **reorder-form**, then a **po-card**. At or above the company's approval threshold it waits for a manager. The sample keeps the default of 0, so every order waits. |
+| 1:30 | "Only a manager can approve, and the server asks first, because it spends money." | "Approve PO-0003", then type the PO number | **po-card** marked sent, with the expected date |
+| 2:00 | "Deliveries update stock, and late orders are chased." | "PO-0002 arrived, all of it", then "Which orders are late?" | **po-card** received. The list shows what is still overdue. |
+| 2:20 | "Every company's data is walled off, and staff can't approve." | In the staff profile: "Approve PO-0004" | A refusal: only a manager can approve |
+| 2:40 | "It's sold self-serve, per company." | "How much of our plan is used?" | **plan-usage**: this month's calls and import rows against the plan |
+| 2:55 | "$79 a month per company, the price of one stockout." | (end) | |
+
+If a widget doesn't show, the same answer arrives as text. Keep going.
+
+### Suggested monthly price
+
+**$79 a month per company (Team)**, with Starter at $29 and Business at $199.
+
+**What it costs to run** (estimates from the pricing pages linked in section 6,
+for the first 50 or so companies; check them before quoting):
+
+| Cost | Per month | Why |
+|---|---|---|
+| Cloudflare Workers Paid | $5 fixed | Production needs it: the CPU limit, logs, and Hyperdrive. It includes 10 million requests, 1 million Durable Object requests and D1 reads far beyond our use. |
+| Neon (usage-based Launch plan) | about $20 to $30 fixed | One shared database for all companies, active during working hours: about 12 h × 30 days × 0.5 compute units ≈ 180 CU-hours at about $0.14, plus storage under 1 GB |
+| Infrastructure per company | under $0.50 | A Team company makes about 2,000 calls a month (5 people, about 20 calls a working day each). Each call is a few Worker requests, one Durable Object request and one or two Neon transactions, almost all inside what's included. |
+| Stripe | 2.9% + $0.30 a payment | $2.59 on $79 (test mode costs nothing) |
+| Support and onboarding | about $20 per company | The real cost: about 30 minutes a month (imports, questions) at $40 an hour |
+
+So the infrastructure is about $30 a month fixed, plus about $23 a month for
+each Team company, most of it support time. At 10 Team companies, revenue is
+$790 against about $260 of costs, a margin of about two thirds. That margin
+grows with every company, because the fixed costs are shared.
+
+**What it's worth to the client.** A small distributor's manager spends about
+3 hours a week checking stock, chasing late orders and making POs, and one
+stockout of a fast seller costs a day of lost sales. If Stockroom saves half
+of those hours (about 6 hours a month at $25 an hour, so $150) and prevents
+one stockout a quarter, it's worth $150 to $250 a month. $79 is about a third
+of that, cheap enough to try without a meeting, and it covers support.
+
+**The three plans.** Starter ($29, 3,000 calls, a 14-day trial) is for a
+shop with one or two people, priced low so trying it is an easy yes. Team
+($79, 15,000 calls) is the plan we expect most companies to choose. Business
+($199, 100,000 calls and 200,000 import rows) is for distributors with many
+staff and large weekly price lists. Its price is set by value, because
+heavier use costs us very little more. The limits stop runaway use. They
+don't nickel-and-dime normal use.
 
 ## 11. Client validation
 

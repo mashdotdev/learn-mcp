@@ -45,10 +45,10 @@
   },
   // Staging's BETTER_AUTH_URL. .dev.vars overrides it with
   // http://localhost:8787 for local runs. Step 21 deploys to a third
-  // Cloudflare account (see the note at the end); PENDING-SUBDOMAIN becomes
-  // that account's workers.dev subdomain once it has one.
+  // Cloudflare account (see the note at the end), whose workers.dev subdomain
+  // is technologistpro7, assigned at the first deploy.
   "vars": {
-    "BETTER_AUTH_URL": "https://learn-mcp-step-21.PENDING-SUBDOMAIN.workers.dev",
+    "BETTER_AUTH_URL": "https://learn-mcp-step-21.technologistpro7.workers.dev",
   },
   // Sign-in data only: users, sessions, OAuth clients, tokens, companies,
   // memberships and roles (manager, staff), and the tenants directory.
@@ -84,7 +84,7 @@
     "production": {
       "name": "learn-mcp-step-21-production",
       "vars": {
-        "BETTER_AUTH_URL": "https://learn-mcp-step-21-production.PENDING-SUBDOMAIN.workers.dev",
+        "BETTER_AUTH_URL": "https://learn-mcp-step-21-production.technologistpro7.workers.dev",
       },
       "d1_databases": [
         {

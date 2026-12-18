@@ -1,0 +1,171 @@
+name: step-21
+
+# Stockroom Inventory (the capstone). CI on every push and pull request that
+# touches this step; CD on main: staging first, the eval gate against staging,
+# then production after a person approves it in GitHub (the "production"
+# environment's required reviewer). See step-21-capstone-mcp-app/RELEASE-CHECKLIST.md.
+#
+# Environments (wrangler.jsonc):
+#   staging     the top-level Worker, learn-mcp-step-21 (npm run deploy:staging)
+#   production  env.production, learn-mcp-step-21-production (npm run deploy:production)
+#
+# Repository secrets this needs (Settings > Secrets and variables > Actions):
+#   CLOUDFLARE_API_TOKEN   "Edit Cloudflare Workers" template plus D1 Edit, for
+#                          the third Cloudflare account only
+#   CLOUDFLARE_ACCOUNT_ID  that account's ID
+#   EVAL_SERVER_URL, EVAL_EMAIL, EVAL_PASSWORD, ANTHROPIC_API_KEY
+#                          optional: the eval gate against staging. Without
+#                          them the gate is skipped and says so; the person
+#                          approving production then relies on the hand-run
+#                          eval in NOTES.md section 9.
+# Neon migrations are NOT run here: CI holds no owner connection string. They
+# are run by hand before a release that adds one (RELEASE-CHECKLIST.md, step 2).
+on:
+  push:
+    paths:
+      - "step-21-capstone-mcp-app/**"
+      - ".github/workflows/step-21.yml"
+  pull_request:
+    paths:
+      - "step-21-capstone-mcp-app/**"
+      - ".github/workflows/step-21.yml"
+
+permissions:
+  contents: read
+
+# One deploy at a time per branch; a newer push waits rather than racing.
+concurrency:
+  group: step-21-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: step-21-capstone-mcp-app
+
+jobs:
+  # --- Every push and PR: types, architecture, tests ----------------------------
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-21-capstone-mcp-app/package-lock.json
+      - run: npm ci
+      # Binding types from wrangler.jsonc and the example vars: no real secret needed.
+      - run: npm run typecheck:ci
+      # ARCHITECTURE.md's rules that a text search can check.
+      - run: npm run check:architecture
+      # In the Workers runtime. No DATABASE_URL here, so the tests that need the
+      # Neon staging branch (inventory, cross-tenant, RLS) skip themselves: CI
+      # proves the logic, MCP wiring, auth, scopes and confirmations. The
+      # database suites are run locally before each release (RELEASE-CHECKLIST.md).
+      - run: npm test
+      # The eval cases must stay well formed and point at tools that exist.
+      - run: node scripts/eval-tools.ts --list
+
+  # --- main: deploy to staging ------------------------------------------------------
+  deploy-staging:
+    name: Deploy to staging
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-21-capstone-mcp-app/package-lock.json
+      - run: npm ci
+      # Sign-in tables first (D1 keeps track of what it has applied), then code.
+      - run: npx wrangler d1 migrations apply learn-mcp-step-21-auth --remote
+      - run: npm run deploy:staging
+      # A smoke test: the server answers and asks for a token.
+      - name: Smoke test
+        run: |
+          url=$(node -e 'const s=require("fs").readFileSync("wrangler.jsonc","utf8");console.log(s.match(/"BETTER_AUTH_URL":\s*"([^"]+)"/)[1])')
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/mcp")
+          echo "POST $url/mcp -> $code"
+          test "$code" = "401"
+
+  # --- main: the eval gate, against staging ----------------------------------------
+  eval-staging:
+    name: Eval against staging
+    needs: deploy-staging
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      EVAL_SERVER_URL: ${{ secrets.EVAL_SERVER_URL }}
+      EVAL_EMAIL: ${{ secrets.EVAL_EMAIL }}
+      EVAL_PASSWORD: ${{ secrets.EVAL_PASSWORD }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-21-capstone-mcp-app/package-lock.json
+      - name: Skip when the eval secrets aren't set
+        id: gate
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ] || [ -z "$EVAL_SERVER_URL" ]; then
+            echo "::notice::Eval secrets not set: skipping the automated eval gate. Check NOTES.md section 9 before approving production."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.gate.outputs.run == 'true'
+        run: npm ci
+      # The committed evals/RESULTS.md holds the last accepted score.
+      - if: steps.gate.outputs.run == 'true'
+        name: Read the baseline
+        id: baseline
+        run: echo "passed=$(grep -A2 '^## Part 1: choice only' evals/RESULTS.md 2>/dev/null | grep -oE '\*\*[0-9]+ of' | grep -oE '[0-9]+' | head -1)" >> "$GITHUB_OUTPUT"
+      # Choice only: nothing runs against staging's data but tools/list.
+      - if: steps.gate.outputs.run == 'true'
+        run: npm run evals -- --part choice
+      - if: steps.gate.outputs.run == 'true'
+        name: Fail if fewer cases pass than the baseline
+        run: |
+          new=$(grep -A2 '^## Part 1: choice only' evals/RESULTS.md | grep -oE '\*\*[0-9]+ of' | grep -oE '[0-9]+' | head -1)
+          base="${{ steps.baseline.outputs.passed }}"
+          echo "Passed now: ${new:-?}, baseline: ${base:-none}"
+          if [ -z "$new" ]; then echo "Could not read the new score."; exit 1; fi
+          if [ -n "$base" ] && [ "$new" -lt "$base" ]; then echo "Eval score dropped from $base to $new."; exit 1; fi
+
+  # --- main: production, after a person approves ------------------------------------
+  deploy-production:
+    name: Deploy to production
+    needs: eval-staging
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Give this GitHub environment a required reviewer (you), so nothing
+    # reaches production until you press Approve.
+    environment: production
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: step-21-capstone-mcp-app/package-lock.json
+      - run: npm ci
+      - run: npx wrangler d1 migrations apply learn-mcp-step-21-auth-production --remote --env production
+      - run: npm run deploy:production
+      - name: Smoke test
+        run: |
+          url=$(node -e 'const s=require("fs").readFileSync("wrangler.jsonc","utf8");console.log([...s.matchAll(/"BETTER_AUTH_URL":\s*"([^"]+)"/g)][1][1])')
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/mcp")
+          echo "POST $url/mcp -> $code"
+          test "$code" = "401"

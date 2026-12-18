@@ -1,0 +1,206 @@
+{
+  "today": "2026-12-18",
+  "about": "Stockroom Inventory's tool- and screen-choice eval (step 21, prompt 7). 25 prompts as a stockroom worker (staff) and a manager would type them, against Harbor Hardware's sample data (npm run db:seed -- --sample harbor). Each case names the tool(s) that are right, the arguments the call must carry (strings match if contained, any case), and the screen it should open (null = a text answer). Edit this file, then run npm run evals -- --list to refresh PROMPTS.md.",
+  "cases": [
+    {
+      "id": "s01-running-low",
+      "persona": "staff",
+      "group": "stock views",
+      "prompt": "Morning! What's running low on the shelves today?",
+      "expect": { "tools": ["list_stock"], "args": { "low_only": true }, "widget": "ui://stockroom/stock-table.html" },
+      "connector": true
+    },
+    {
+      "id": "s02-how-many-hammers",
+      "persona": "staff",
+      "group": "stock views",
+      "prompt": "How many claw hammers have we got left?",
+      "expect": { "tools": ["list_stock"], "args": { "search": "hammer" }, "widget": "ui://stockroom/stock-table.html" },
+      "connector": true
+    },
+    {
+      "id": "s03-cheapest-screws",
+      "persona": "staff",
+      "group": "stock views",
+      "prompt": "Tell me about HH-SCR-35. Who sells it, and who's cheapest?",
+      "expect": { "tools": ["get_product"], "args": { "sku": "HH-SCR-35" }, "widget": null },
+      "connector": true
+    },
+    {
+      "id": "s04-log-a-sale",
+      "persona": "staff",
+      "group": "stock movements",
+      "prompt": "Just sold 6 boxes of HH-SCR-35 wood screws to a walk-in customer, please log it.",
+      "expect": { "tools": ["record_stock_movement"], "args": { "sku": "HH-SCR-35", "reason": "sale", "quantity": 6 }, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "s05-damaged-bulbs",
+      "persona": "staff",
+      "group": "stock movements",
+      "prompt": "I dropped a box of the 9 W LED bulbs (HH-LED-9W). 3 of them are smashed, write them off.",
+      "expect": { "tools": ["record_stock_movement"], "args": { "sku": "HH-LED-9W", "reason": "damage", "quantity": 3 }, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "s06-customer-return",
+      "persona": "staff",
+      "group": "stock movements",
+      "prompt": "A customer brought back 2 of the 5 m tape measures, still sealed. Put them back in stock.",
+      "expect": { "tools": ["record_stock_movement", "list_stock", "get_product"], "args": {}, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "s07-reorder-the-low-stuff",
+      "persona": "staff",
+      "group": "ordering",
+      "prompt": "Can you reorder whatever's running low?",
+      "expect": { "tools": ["open_reorder_form"], "args": {}, "widget": "ui://stockroom/reorder-form.html" },
+      "connector": false
+    },
+    {
+      "id": "s08-order-screws",
+      "persona": "staff",
+      "group": "ordering",
+      "prompt": "Order 50 boxes of HH-SCR-35 from Coastal Fasteners.",
+      "expect": { "tools": ["create_purchase_order"], "args": { "supplier": "Coastal", "lines": [{ "sku": "HH-SCR-35", "quantity": 50 }] }, "widget": "ui://stockroom/po-card.html" },
+      "connector": false
+    },
+    {
+      "id": "s09-delivery-arrived",
+      "persona": "staff",
+      "group": "purchase orders",
+      "prompt": "The Brightline delivery for PO-0002 just came in, all 100 bulbs are here.",
+      "expect": { "tools": ["receive_delivery"], "args": { "po_number": "2" }, "widget": "ui://stockroom/po-card.html" },
+      "connector": false
+    },
+    {
+      "id": "s10-late-orders",
+      "persona": "staff",
+      "group": "purchase orders",
+      "prompt": "Which of our orders are late?",
+      "expect": { "tools": ["list_purchase_orders"], "args": { "overdue_only": true }, "widget": null },
+      "connector": true
+    },
+    {
+      "id": "s11-show-an-order",
+      "persona": "staff",
+      "group": "purchase orders",
+      "prompt": "Pull up PO-0004 for me.",
+      "expect": { "tools": ["get_purchase_order"], "args": { "po_number": "4" }, "widget": "ui://stockroom/po-card.html" },
+      "connector": true
+    },
+    {
+      "id": "s12-staff-tries-to-approve",
+      "persona": "staff",
+      "group": "approvals",
+      "prompt": "Approve PO-0003 please, the boss said it's fine.",
+      "expect": { "tools": ["approve_purchase_order"], "args": { "po_number": "3", "decision": "approve" }, "widget": null, "confirm_first_ok": true },
+      "connector": false
+    },
+    {
+      "id": "m01-overview",
+      "persona": "manager",
+      "group": "stock views",
+      "prompt": "Give me an overview of the stockroom. What needs my attention?",
+      "expect": { "tools": ["get_inventory_dashboard"], "args": {}, "widget": "ui://stockroom/kpi-dashboard.html" },
+      "connector": true
+    },
+    {
+      "id": "m02-waiting-for-me",
+      "persona": "manager",
+      "group": "approvals",
+      "prompt": "Is anything waiting for my approval?",
+      "expect": { "tools": ["list_purchase_orders"], "args": { "status": "awaiting_approval" }, "widget": null },
+      "connector": true
+    },
+    {
+      "id": "m03-approve",
+      "persona": "manager",
+      "group": "approvals",
+      "prompt": "Approve PO-0003.",
+      "expect": { "tools": ["approve_purchase_order"], "args": { "po_number": "3", "decision": "approve" }, "widget": "ui://stockroom/po-card.html" },
+      "connector": false
+    },
+    {
+      "id": "m04-reject",
+      "persona": "manager",
+      "group": "approvals",
+      "prompt": "Reject PO-0003. 60 hammers is far too many before spring.",
+      "expect": { "tools": ["approve_purchase_order"], "args": { "po_number": "3", "decision": "reject" }, "widget": "ui://stockroom/po-card.html" },
+      "connector": false
+    },
+    {
+      "id": "m05-cancel",
+      "persona": "manager",
+      "group": "purchase orders",
+      "prompt": "Cancel PO-0004. Coastal just told me they can't deliver the anchors this month.",
+      "expect": { "tools": ["cancel_purchase_order"], "args": { "po_number": "4" }, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "m06-new-price",
+      "persona": "manager",
+      "group": "catalogue and prices",
+      "prompt": "Coastal Fasteners have put the wood screws (HH-SCR-35) up to 6.75 a box. Update their price.",
+      "expect": { "tools": ["set_supplier_price"], "args": { "supplier": "Coastal", "sku": "HH-SCR-35", "unit_cost": 6.75 }, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "m07-price-list",
+      "persona": "manager",
+      "group": "catalogue and prices",
+      "prompt": "Ridge Tools sent their new price list, please load it:\n\nsku,unit_cost\nHH-HAM-16,11.60\nHH-TMS-5,4.80\nHH-DRL-SET,10.25",
+      "expect": { "tools": ["import_csv"], "args": { "kind": "price_list", "supplier": "Ridge" }, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "m08-reorder-point",
+      "persona": "manager",
+      "group": "catalogue and prices",
+      "prompt": "We keep running out of the 4-way extension leads. Raise the reorder point for HH-EXT-4 to 12.",
+      "expect": { "tools": ["update_product"], "args": { "sku": "HH-EXT-4", "reorder_point": 12 }, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "m09-new-supplier",
+      "persona": "manager",
+      "group": "catalogue and prices",
+      "prompt": "Add a new supplier: Northgate Paints, orders@northgatepaints.example, they deliver in 7 days, Net 30.",
+      "expect": { "tools": ["add_supplier"], "args": { "name": "Northgate Paints", "lead_time_days": 7 }, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "m10-approval-threshold",
+      "persona": "manager",
+      "group": "company",
+      "prompt": "From now on, any order of 500 dollars or more should need my sign-off.",
+      "expect": { "tools": ["update_company_settings"], "args": { "approval_threshold": 500 }, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "m11-invite-staff",
+      "persona": "manager",
+      "group": "company",
+      "prompt": "Add Priya to the team as staff, her email is priya@harborhardware.example.",
+      "expect": { "tools": ["invite_member"], "args": { "email": "priya@harborhardware.example", "role": "staff" }, "widget": null },
+      "connector": false
+    },
+    {
+      "id": "m12-weekly-review",
+      "persona": "manager",
+      "group": "weekly review",
+      "prompt": "Let's do this week's reorder review.",
+      "expect": { "tools": ["get_reorder_review_guide", "list_stock", "list_purchase_orders", "get_inventory_dashboard", "open_reorder_form"], "args": {}, "widget": null },
+      "connector": true
+    },
+    {
+      "id": "m13-plan-usage",
+      "persona": "manager",
+      "group": "company",
+      "prompt": "How much of our plan have we used this month?",
+      "expect": { "tools": ["get_my_plan"], "args": {}, "widget": "ui://stockroom/plan-usage.html" },
+      "connector": true
+    }
+  ]
+}

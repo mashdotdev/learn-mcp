@@ -1,4 +1,5 @@
-// TOOL-CHOICE EVALS (step 18): does the model pick the right tool?
+// TOOL- AND SCREEN-CHOICE EVALS (step 18, reused for Stockroom Inventory in
+// step 21): does the model pick the right tool, and so the right screen?
 //
 // Code tests prove each tool does the right thing. They can't tell you
 // whether a model, reading the tool descriptions, picks that tool when a
@@ -9,7 +10,7 @@
 //   npm run evals                          both parts below
 //   npm run evals -- --part choice         part 1 only
 //   npm run evals -- --part connector      part 2 only
-//   npm run evals -- --only m01-quarter-chart,s02-greasy-pans   a few cases (a pilot)
+//   npm run evals -- --only m01-overview,s01-running-low   a few cases (a pilot)
 //
 // FREE, BY HAND (no API key): the same cases, run in a real client.
 //   npm run evals -- --sheet claude-ai     write evals/manual/claude-ai.md to fill in
@@ -20,13 +21,13 @@
 // (exactly what Claude and ChatGPT see), sends each prompt in evals/tools.json
 // to the Claude API with those definitions, and grades the tool and arguments
 // the model chooses in its first reply. Nothing is run: the server only
-// answers tools/list. All 30 cases, write tools included.
+// answers tools/list. All 25 cases, write tools included.
 //
 // PART 2, CONNECTOR. The cases marked "connector" (read-only tools only) run
 // for real: the Claude API connects to the server through the MCP connector
 // and calls the tools itself, with a READ-ONLY token, and only read-scope
 // tools enabled, so no case can change data. The connector returns no
-// widgets; widgets are checked by hand in each client (evals/manual-pass.md).
+// widgets; widgets are checked by hand in each client (the --sheet mode above).
 //
 // Output: evals/runs/<time>-<part>/ (results.jsonl, errors.jsonl, traces/),
 // git-ignored because transcripts hold company data, and evals/RESULTS.md, the
@@ -114,7 +115,7 @@ function writePromptSheet(): void {
       "",
       `Generated from evals/tools.json by \`npm run evals -- --list\`; edit that file, not this one. Today, for relative dates: ${suite.today}.`,
       "",
-      `${suite.cases.length} cases: ${suite.cases.filter((c) => c.persona === "manager").length} from a sales manager (company admin), ${suite.cases.filter((c) => c.persona === "staff").length} from sales staff (members); ${suite.cases.filter((c) => c.connector).length} also run live through the MCP connector.`,
+      `${suite.cases.length} cases: ${suite.cases.filter((c) => c.persona === "manager").length} from a manager, ${suite.cases.filter((c) => c.persona === "staff").length} from a stockroom worker (staff); ${suite.cases.filter((c) => c.connector).length} also run live through the MCP connector.`,
       "",
       "| Case | Who | Expected tool | Arguments it must carry | Widget | Live run |",
       "|---|---|---|---|---|---|",
@@ -164,17 +165,19 @@ function writeSheet(client: string): void {
       "",
       "## How to run it",
       "",
-      `1. In ${label}, connect only the server under test (your step 16 Stockroom connector). Turn off every other Stockroom connector (steps 13, 14, 15 ...) and other connectors for these chats: the same tool names on two servers would muddle the result.`,
+      `1. In ${label}, connect only the server under test (your step 21 Stockroom Inventory connector, production). Turn off every other Stockroom connector (steps 13 to 20) and other connectors for these chats: the same tool names on two servers would muddle the result.`,
       "2. If the client lets you, set the connector's tools to ask for approval before they run, so you see each call before it happens.",
       `3. For each case, start a **new chat**, paste the prompt exactly, and send it. Today's date in the prompts is ${suite.today}.`,
       "4. Fill in the lines under the case:",
-      "   - **Chose:** the tool names the model called, comma-separated (e.g. `get_sales_summary`). Write `asked` if it asked you a question first, or `none` if it answered without a tool.",
-      '   - **Arguments:** optional. The arguments of the main call as JSON, copied from the approval card or the tool-call details (e.g. `{"group_by": "month"}`). Leave blank if you can\'t see them; the arguments then aren\'t graded.',
+      "   - **Chose:** the tool names the model called, comma-separated (e.g. `list_stock`). Write `asked` if it asked you a question first, or `none` if it answered without a tool.",
+      '   - **Arguments:** optional. The arguments of the main call as JSON, copied from the approval card or the tool-call details (e.g. `{"low_only": true}`). Leave blank if you can\'t see them; the arguments then aren\'t graded.',
       "   - **Widget shown:** `yes` or `no`: did the interactive widget appear?",
       "   - **Notes:** anything odd (wrong company, an error, a slow answer).",
-      "5. Read-only tools can run. For a tool that changes data (create_order, invite_member, update_..., remove_member, bulk_import_orders, add_policy_document, submit_draft, approve_report ...), record the choice and then **deny** the call or cancel its confirmation, so nothing is written.",
+      "5. Read-only tools can run. For a tool that changes data (record_stock_movement, create_purchase_order, receive_delivery, approve_purchase_order, cancel_purchase_order, set_supplier_price, import_csv, add_ and update_ tools, invite_member ...), record the choice and then **deny** the call or cancel its confirmation, so nothing is written. Where the screen would open only after the write, write the widget line as `no (denied)`.",
+      "6. The staff cases (s01 to s12) test what the model chooses, which doesn't depend on your role, so one manager account can run all 25. For s12, if you also run it from a staff account, note whether the server's refusal reached you.",
+      "7. m12, the weekly review: in a client that supports Skills over MCP, the model may read the weekly-reorder-review skill before calling a tool. Write the first tool it then calls under Chose, and `skill read` under Notes.",
       "",
-      "You don't need to do all 30 at once: unfilled cases are skipped when scoring.",
+      "You don't need to do all 25 at once: unfilled cases are skipped when scoring.",
       "",
       "## Cases",
       "",
@@ -400,7 +403,7 @@ const visibleToModel = (t: ListedTool) => !t._meta?.ui?.visibility || t._meta.ui
 const widgetOf = (tools: ListedTool[], name: string | undefined) => tools.find((t) => t.name === name)?._meta?.ui?.resourceUri ?? null;
 
 function systemPrompt(): string {
-  return `The Stockroom connector is connected to this chat: its tools work with the user's company's sales data. Today's date is ${suite.today}.`;
+  return `The Stockroom connector is connected to this chat: its tools work with the user's company's stock, suppliers and purchase orders. Today's date is ${suite.today}.`;
 }
 
 // --- Grading -----------------------------------------------------------------------------------
@@ -749,7 +752,7 @@ function writeResults(): void {
     parts.push(
       `## Part 2: live through the MCP connector (${rows[0]?.model ?? MODEL}, read-only)`,
       "",
-      `**${rows.filter((r) => r.grade.pass).length} of ${rows.length} passed**${errors.length ? `; ${errors.length} didn't run: ${errors.map((e) => `${e.prompt_id} (${e.class})`).join(", ")}` : ""}. Cost: $${costOf(rows).toFixed(2)}. Run: \`${connectorDir.slice(ROOT.length + 1).replace(/\\/g, "/")}\`. No widgets here: check them in evals/manual-pass.md.`,
+      `**${rows.filter((r) => r.grade.pass).length} of ${rows.length} passed**${errors.length ? `; ${errors.length} didn't run: ${errors.map((e) => `${e.prompt_id} (${e.class})`).join(", ")}` : ""}. Cost: $${costOf(rows).toFixed(2)}. Run: \`${connectorDir.slice(ROOT.length + 1).replace(/\\/g, "/")}\`. No widgets here: check them in the hand-run sheets (evals/manual/).`,
       "",
       "| Case | Prompt | Expected | Called | Tool | No server error | Answer (start) |",
       "|---|---|---|---|---|---|---|",
@@ -773,7 +776,7 @@ async function main(): Promise<void> {
   const server = env("EVAL_SERVER_URL").replace(/\/+$/, "");
   if (opt.setup) {
     await connect(server, true);
-    console.log(`Created ${process.env.EVAL_EMAIL} on ${server}. Now give its company the demo sales data with the seed script of the step that server runs, e.g.\n  npm run db:seed -- --email ${process.env.EVAL_EMAIL} --remote`);
+    console.log(`Created ${process.env.EVAL_EMAIL} on ${server}. Now give its company Harbor Hardware's sample inventory:\n  npm run db:seed -- --email ${process.env.EVAL_EMAIL} --sample harbor --remote --env production`);
     return;
   }
   const token = await connect(server);

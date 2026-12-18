@@ -1,119 +1,98 @@
-# Release checklist: Stockroom MCP Server (step 18)
+# Release checklist: Stockroom Inventory (step 21)
 
-Run this checklist before every production release. Copy it once per release, tick each box as you go, and record results in `NOTES.md`. Keep a copy of each release's checklist with its git tag.
+Run this for every production release. CI/CD (`.github/workflows/step-21.yml`)
+does the mechanical parts. This list holds the parts a person must check.
+Record each release in section 7 and in NOTES.md.
 
-> A tick means: done and verified. A cross means: not done, blocked, or deferred — note why.
+| Environment | Worker | Sign-in DB (D1) | Neon branch | Deploy |
+|---|---|---|---|---|
+| Local | `wrangler dev` | local copy of staging's | `staging` (`.dev.vars`) | `npm run dev` |
+| Staging | `learn-mcp-step-21` | `learn-mcp-step-21-auth` | `staging` | `npm run deploy:staging`, or CI on a push to `main` |
+| Production | `learn-mcp-step-21-production` | `learn-mcp-step-21-auth-production` | `production` (`.dev.vars.prod`) | `npm run deploy:production`, or CI after you approve the `production` environment |
 
----
+## 1. Before you merge
 
-## 1. Before you start
+- [ ] `npm run typecheck` passes
+- [ ] `npm run check:architecture` passes
+- [ ] The **database suites pass locally** against the staging branch. CI
+      skips them, because it has no connection string. Run in groups (a full
+      run takes about 25 minutes):
+      `npx vitest run test/tenancy test/inventory.test.ts test/imports.test.ts test/po-clock.test.ts`, then
+      `npx vitest run test/untrusted.test.ts test/confirmations.test.ts test/role-check.test.ts test/audit.test.ts`, then the rest with `npm test`
+- [ ] No secrets in the diff (`.dev.vars.example` holds placeholders only)
+- [ ] If a tool's name, description or schema changed: update the snapshot on
+      purpose (`npx vitest run test/tool-contract.test.ts -u`), and re-run the eval
+- [ ] You read the diff yourself in GitHub Desktop
 
-- [ ] All tests pass locally: `npm run typecheck:ci` and `npm test` (Neon tests may skip without `DATABASE_URL`)
-- [ ] Architecture check passes: `npm run check:architecture`
-- [ ] No secrets are committed (only `.dev.vars.example`)
-- [ ] The change is on a feature branch, not directly on `main`
-- [ ] You have reviewed the diff yourself (not just Claude's summary)
+## 2. Migrations (by hand, before the code that needs them)
 
----
+CI never runs Neon migrations, because it holds no owner connection string.
+Migrations are **additive only** (new tables, columns or policies), so the old
+code keeps working on the new schema, and a code rollback never needs a
+schema rollback.
 
-## 2. Versioning
+- [ ] Staging: `npm run db:status`, then `npm run db:migrate:all`
+- [ ] Production: `npm run db:migrate:all:prod`. **Pending today: migration
+      0006** (`company_playbook`, `imports`, `stock_movements.import_id`).
+      Production needs it before step 21's first production deploy.
+- [ ] D1 sign-in migrations run in CI before each deploy. By hand:
+      `npx wrangler d1 migrations apply learn-mcp-step-21-auth --remote` (add
+      `-production` to the name and `--env production` for production)
 
-- [ ] Decide the release version (semver: `MAJOR.MINOR.PATCH`)
-  - `MAJOR` — breaking tool changes (removed/renamed tools, changed output schemas)
-  - `MINOR` — new tools, widgets, or resources added, backward compatible
-  - `PATCH` — bug fixes, internal changes, no user-facing contract change
-- [ ] Bump `version` in `step-20-billing-and-distribution/package.json`
-- [ ] Bump `version` in `src/index.ts` (`new McpServer({ name: "learn-mcp-step-20", version: "0.20.0" })`)
-- [ ] Record the version in `CHANGELOG.md` (see section 3)
-- [ ] Tag the release in Git: `step-20-v<MAJOR>.<MINOR>.<PATCH>` (e.g. `step-20-v0.20.1`)
-- [ ] Push the tag: `git push origin step-20-v<MAJOR>.<MINOR>.<PATCH>`
+## 3. Version
 
----
+- [ ] Bump `version` in `package.json` and in `new McpServer({ version })` in
+      `src/index.ts` (now `0.21.0`): MAJOR for a removed or renamed tool or an
+      output-schema change, MINOR for a new tool or widget, PATCH for a fix
+- [ ] Note what changed for users in section 7
 
-## 3. Changelog
+## 4. Staging, then production
 
-- [ ] Create/update `CHANGELOG.md` in `step-20-billing-and-distribution/`
-- [ ] Entry format: `## <version> — <date>`
-- [ ] For each change: tool added/removed/changed, widget added/changed, environment added, bug fixed
-- [ ] Mark breaking changes clearly (clients will need to reconnect if tool audiences change)
-- [ ] Link to the git tag for each release
+- [ ] Merge to `main` and push in GitHub Desktop. CI runs tests, deploys
+      staging (D1 migrations, deploy, smoke test: `POST /mcp` answers 401), then
+      the eval gate
+- [ ] The eval gate passed, or was skipped because the eval secrets aren't set.
+      If skipped, run three or four eval cases by hand against staging in
+      claude.ai (`evals/manual/`)
+- [ ] Try one read, one write and one confirmation on staging in claude.ai
+      (`s01-running-low`, `s04-log-a-sale`, `m03-approve`), and check that
+      their screens appear
+- [ ] Approve the `production` environment in GitHub (Actions → the run →
+      Review deployments). CI deploys production and smoke-tests it
 
-Example entry:
+## 5. Watch for one hour
 
-```markdown
-## 0.18.1 — 2026-12-13
+| What | Where | Bad sign |
+|---|---|---|
+| Tool failures | Logs: `event = tool_call AND outcome = failed` | Any burst, or a `code` you haven't seen |
+| Refusals | Logs: `outcome = refused`, grouped by tool | A tool's refusals jump after the release |
+| Slow tools | Traces: `tool.call` duration | Over 2 s for a read |
+| Worker errors | Observability → Metrics | 5xx above zero |
+| Removed users | Logs: `event = mcp_refused` | Unexpected, after a role change |
 
-- Added `list_company_members` tool (admin only)
-- Added `order-form` widget returned by `create_order`
-- Fixed: `view_draft` returned stale data after `clear_draft`
-- Breaking: `list_orders` renamed `customer` → `customer_name`; clients must update saved prompts
-```
+**Anything red: roll back first, investigate second.**
 
----
+## 6. Rollback
 
-## 4. Gradual rollout
+1. Cloudflare dashboard → Workers & Pages → `learn-mcp-step-21-production`
+   → **Deployments** → the previous version → **Rollback**. Or, from the
+   step folder: `npx wrangler rollback --env production` (it asks which
+   version). It takes under a minute.
+2. A rollback reverts the **code** only. Neon data, D1 data and secrets stay
+   as they are. Because migrations are additive, the old code runs on the
+   new schema.
+3. If a secret was changed in the release, put the old value back with
+   `wrangler secret put … --env production`.
+4. Check the fix: `POST /mcp` answers 401, and one tool call works in claude.ai.
+5. Revert the commit in GitHub Desktop (History → right-click → **Revert
+   Changes in Commit**), push, and let CI deploy staging again.
 
-- [ ] Deploy to **staging** first: `npm run deploy:staging`
-- [ ] Run the manual test plan (`TEST-PLAN.md`) against staging in claude.ai or Claude Desktop
-- [ ] Run the eval suite against staging: `npm run evals -- --part choice`
-- [ ] Confirm the eval pass rate did not drop vs the committed baseline in `evals/RESULTS.md`
-- [ ] Only then deploy to **production**: `npm run deploy:production` (via the GitHub production gate, requires manual approval)
-- [ ] If you have multiple companies/tenants, consider rolling out to one company at a time using Durable Object rate limits or KV flags
+**Practise once on staging** before the first real release: deploy a
+deliberately broken description, roll back from the dashboard, time it, and
+write the time in NOTES.md.
 
----
+## 7. Release log
 
-## 5. Rollback plan
-
-- [ ] Know the previous production version (the git tag and Cloudflare deployment ID)
-- [ ] Know how to roll back: Cloudflare Workers → Versions and deployments → select previous deployment → Rollback
-- [ ] Know what a rollback reverts: code, secrets (if changed), and D1 bindings (if changed) — but NOT Neon data
-- [ ] If a migration ran and broke data, rollback alone is not enough: you must also reverse the migration or fix the data
-- [ ] After rollback, re-run the manual test plan against production to confirm recovery
-
----
-
-## 6. What to watch after each release
-
-Watch these for **one hour** after every production release:
-
-| Metric | Where to watch | What's bad |
-|--------|---------------|------------|
-| Error rate (5xx) | Cloudflare Workers → Analytics → Errors | Spikes above baseline |
-| Tool call duration | Workers Logs → structured logs | Slow tools (> 2 s p95) |
-| CPU time | Workers Analytics → CPU | Near the free-plan limit |
-| Tool call volume | Workers Analytics → Requests | Sudden drop (clients disconnected) |
-| Elicitation confirmations | Workers Logs → confirmations | Unexpected confirmations (tool changed) |
-| Trace errors | Workers Observability → Traces | Failed traces in `outbox`, `event-consumer` |
-
-**If any metric goes red: roll back immediately, then investigate.**
-
----
-
-## 7. Practice rollback
-
-Do this once before your first real release, on staging (not production):
-
-1. Deploy a deliberately broken change to staging (e.g. rename a tool in `src/index.ts`)
-2. Confirm the broken behavior in the MCP Inspector or a client
-3. In the Cloudflare dashboard: Workers → `learn-mcp-step-20-staging` → Versions and deployments
-4. Select the previous (good) deployment and click **Rollback**
-5. Confirm the broken behavior is gone in the MCP Inspector or a client
-6. Revert the deliberate breaking change in code (`git revert` or `git checkout`)
-7. Document how long the rollback took (target: under 5 minutes)
-
----
-
-## 8. Sign-off
-
-| Item | Done? | Notes |
-|------|-------|-------|
-| Version bumped | ☐ | |
-| Changelog updated | ☐ | |
-| Git tag created | ☐ | |
-| Staging deploy + test plan | ☐ | |
-| Eval pass rate maintained | ☐ | |
-| Production deploy (manual gate) | ☐ | |
-| Post-release metrics watched (1 hr) | ☐ | |
-| Practice rollback completed | ☐ | |
-
-**Release approved by:** ____________________  **Date:** ______________
+| Version | Date | What changed for users | Staging eval | Approved by | Rolled back? |
+|---|---|---|---|---|---|
+| 0.21.0 | 2026-12-18 (first production deploy, by hand) | Stockroom Inventory: 28 tools, 5 screens | _(see NOTES.md §9)_ | | |

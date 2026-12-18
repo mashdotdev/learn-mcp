@@ -8,7 +8,7 @@
 // this very request. No tool takes a company or user ID.
 //
 // The design, and why each piece is here, is in NOTES.md.
-import { env } from "cloudflare:workers";
+import { env, tracing } from "cloudflare:workers";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { registerAppTool } from "@modelcontextprotocol/ext-apps/server";
 import { type AuthInfo, McpServer } from "@modelcontextprotocol/server";
@@ -129,14 +129,21 @@ function safely<Args extends unknown[], Result extends object>(
   ctx: TenantContext,
   handler: (...args: Args) => Promise<Result>,
 ): (...args: Args) => Promise<Result | ReturnType<typeof toolError> | ReturnType<typeof planRefusal>> {
-  return async (...args) => {
+  // Step 21: one trace span per tool call, the parent of the db.forTenant
+  // spans its transactions open (src/db.ts), so a trace shows which tool a
+  // slow query belonged to. Its attributes are the log line's facts, never
+  // inputs or results (OBSERVABILITY.md).
+  return (...args) => tracing.enterSpan("tool.call", (span) => run(span, ...args));
+  async function run(span: Span, ...args: Args): Promise<Result | ReturnType<typeof toolError> | ReturnType<typeof planRefusal>> {
     const started = Date.now();
     let counted: string | null = null;
+    span.setAttributes({ "stockroom.tool": tool, "stockroom.org_id": ctx.orgId, "stockroom.request_id": ctx.requestId, "stockroom.role": ctx.role });
     const finish = (outcome: AuditOutcome, extra: { error?: string; code?: string | null; constraint?: string | null } = {}) => {
       const durationMs = Date.now() - started;
       const line = JSON.stringify({ event: "tool_call", orgId: ctx.orgId, userId: ctx.userId, requestId: ctx.requestId, tool, outcome, durationMs, ...extra });
       if (outcome === "failed") console.error(line);
       else console.log(line);
+      span.setAttributes({ "stockroom.outcome": outcome, ...(extra.code ? { "stockroom.error_code": extra.code } : {}) });
       recordToolCall(ctx, { tool, outcome, durationMs, errorCode: extra.code ?? extra.error ?? null });
     };
     try {
@@ -166,7 +173,7 @@ function safely<Args extends unknown[], Result extends object>(
         `${tool} failed because of a temporary server problem, not a problem with your input. Try once more, and if it fails again, tell the user the Stockroom data service is unavailable.`,
       );
     }
-  };
+  }
 }
 
 // Builds a fresh MCP server for one request. The handler below calls this on

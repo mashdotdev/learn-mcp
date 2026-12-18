@@ -2,16 +2,18 @@
 // section 6). Prices per company, per month, in USD; limits per company, per
 // calendar month (UTC).
 //
-// The prices are placeholders carried over from step 20: prompt 8 sets the
-// real ones from the running costs in NOTES.md. Two meters:
+// The prices were set in prompt 8 from the running costs and the value to a
+// small stockroom (NOTES.md section 10); migration 0007 moved Neon's plans
+// table to them. Two meters:
 //   - toolCalls: every tool call, checked in safely() (src/index.ts);
 //   - importRows: rows in CSV price lists and stock counts, which keep Neon
 //     awake longest (import_csv, built in prompt 6 without a queue).
 // There is no dedicated-database plan: the enterprise tier was left out
 // (NOTES.md section 7), so every plan uses the shared, row-level-secured tables.
 //
-// db/migrations/0003_billing.sql seeds the same rows into Neon's plans table,
-// and test/billing.test.ts checks the two agree.
+// db/migrations/0004_billing.sql seeds the same rows into Neon's plans table
+// (0007_plan_prices.sql sets the prices), and test/billing.test.ts checks the
+// two agree.
 import { z } from "zod";
 
 export const PLAN_IDS = ["starter", "team", "business"] as const;
@@ -55,7 +57,7 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = Object.freeze({
   starter: Plan.parse({
     id: "starter",
     name: "Starter",
-    priceCents: 1900,
+    priceCents: 2900,
     stripeLookupKey: "stockroom_inventory_starter_monthly",
     trialDays: 14,
     limits: { toolCalls: 3_000, importRows: 2_000 },
@@ -63,7 +65,7 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = Object.freeze({
   team: Plan.parse({
     id: "team",
     name: "Team",
-    priceCents: 5900,
+    priceCents: 7900,
     stripeLookupKey: "stockroom_inventory_team_monthly",
     trialDays: 0,
     limits: { toolCalls: 15_000, importRows: 20_000 },
@@ -71,7 +73,7 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = Object.freeze({
   business: Plan.parse({
     id: "business",
     name: "Business",
-    priceCents: 14900,
+    priceCents: 19900,
     stripeLookupKey: "stockroom_inventory_business_monthly",
     trialDays: 0,
     limits: { toolCalls: 100_000, importRows: 200_000 },
@@ -84,7 +86,7 @@ export function planForLookupKey(lookupKey: string | null | undefined): Plan | n
   return Object.values(PLANS).find((p) => p.stripeLookupKey === lookupKey) ?? null;
 }
 
-// "$19 a month", for pages and tool results.
+// "$29 a month", for pages and tool results.
 export function formatPrice(plan: Plan): string {
   return `$${(plan.priceCents / 100).toFixed(plan.priceCents % 100 === 0 ? 0 : 2)} a month`;
 }

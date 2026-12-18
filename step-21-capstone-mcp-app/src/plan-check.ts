@@ -3,8 +3,8 @@
 // The server checks who has paid on every tool call, after the token check
 // and before the tool runs: never in a skill, a tool description or a widget.
 // safely() in src/index.ts calls usePlan() for every tool except the few that
-// must work whatever the plan (PLAN_EXEMPT_TOOLS), and the report and import
-// tools call it again for what they use beyond one call.
+// must work whatever the plan (PLAN_EXEMPT_TOOLS), and import_csv calls it
+// again for the rows it imports (the importRows meter).
 //
 // A refusal is a recoverable tool error, not an HTTP 403: the model can read
 // it, tell the user what happened and when it resets, and point them at the

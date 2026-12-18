@@ -9,6 +9,7 @@
     "dev": "npm run build:widgets && node --env-file-if-exists=.dev.vars node_modules/wrangler/bin/wrangler.js dev",
     "test": "npm run build:widgets && vitest run",
     "deploy": "npm run build:widgets && wrangler deploy",
+    "deploy:staging": "npm run deploy",
     "deploy:production": "npm run build:widgets && wrangler deploy --env production",
     "typecheck": "wrangler types && tsc && tsc -p test && tsc -p scripts && tsc -p widgets",
     "typecheck:ci": "wrangler types --env-file .dev.vars.example && tsc && tsc -p test && tsc -p scripts && tsc -p widgets",
