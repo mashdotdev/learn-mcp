@@ -13,7 +13,7 @@ import { type Connection, connectNewUser, givePlan, removeMember, setRole } from
 import { PLAN_LAPSED_REASON } from "../src/plan-check";
 import { withOwnerDb } from "./owner-db";
 
-const QUEUE = "learn-mcp-step-20-order-imports";
+const QUEUE = "learn-mcp-step-21-order-imports";
 const DLQ = `${QUEUE}-dlq`;
 const HEADER = "customer_email,order_date,product,quantity,unit_price";
 const good = (quantity = 1) => `orders@bluebaydeli.com,2025-03-04,Saffron 1g,${quantity},7.25`;
@@ -309,6 +309,6 @@ describe.skipIf(!env.DATABASE_URL)("the import consumer", () => {
   });
 
   it("refuses a queue it doesn't know, rather than lose its messages", async () => {
-    await expect(deliver("learn-mcp-step-20-other", ["x"])).rejects.toThrow("No consumer");
+    await expect(deliver("learn-mcp-step-21-other", ["x"])).rejects.toThrow("No consumer");
   });
 });

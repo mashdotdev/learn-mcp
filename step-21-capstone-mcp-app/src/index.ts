@@ -426,7 +426,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
   // withToolScopes (src/scopes.ts): every tool registered below gets its
   // OAuth scope check from the TOOL_SCOPES table, enforced by the SDK before
   // the tool's handler runs. The handler's own role check still follows.
-  const server = withToolScopes(new McpServer({ name: "learn-mcp-step-20", version: "0.20.0" }));
+  const server = withToolScopes(new McpServer({ name: "learn-mcp-step-21", version: "0.21.0" }));
 
   server.registerTool(
     "list_company_members",

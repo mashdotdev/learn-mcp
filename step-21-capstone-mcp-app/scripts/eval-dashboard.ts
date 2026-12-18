@@ -5,7 +5,7 @@
 // widget(s). Records results for Claude and ChatGPT.
 //
 //   npm run eval:dashboard          run against the dev Worker
-//   npm run eval:dashboard --prod   run against the deployed staging Worker
+//   npm run eval:dashboard --prod   run against the deployed production Worker
 //
 // Needs BETTER_AUTH_URL, BETTER_AUTH_SECRET and a signed-in session cookie
 // (from the OAuth flow) for the user's company. Write the cookie to

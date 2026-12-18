@@ -85,7 +85,7 @@ export function stripeClient(): Stripe {
     httpClient: Stripe.createFetchHttpClient(),
     maxNetworkRetries: 1,
     timeout: 10_000,
-    appInfo: { name: "learn-mcp-step-20" },
+    appInfo: { name: "learn-mcp-step-21" },
   });
 }
 

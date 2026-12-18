@@ -2,7 +2,7 @@
 // clients (and MCP Inspector versions) that don't support the extension yet:
 //
 //   $env:MCP_TOKEN = "<access token>"   (PowerShell; bash: export MCP_TOKEN=...)
-//   node scripts/check-skills.ts https://learn-mcp-step-20.<you>.workers.dev/mcp
+//   node scripts/check-skills.ts https://learn-mcp-step-21.<you>.workers.dev/mcp
 //
 // The token is one user's access token (for example from the MCP Inspector's
 // OAuth flow), so the result is that user's company's view. Run it once per

@@ -119,7 +119,7 @@ describe.skipIf(!env.DATABASE_URL)("an injected value in a CSV import", () => {
 
       // The consumer runs it: an unknown product, so the row fails with a
       // fixed reason. Nothing from the row is written anywhere.
-      const batch = createMessageBatch("learn-mcp-step-20-order-imports", sent.map((body, i) => ({ id: String(i), timestamp: new Date(), attempts: 1, body })));
+      const batch = createMessageBatch("learn-mcp-step-21-order-imports", sent.map((body, i) => ({ id: String(i), timestamp: new Date(), attempts: 1, body })));
       await worker.queue(batch);
       await getQueueResult(batch, createExecutionContext());
       const stored = await withOwnerDb(async (db) => ({

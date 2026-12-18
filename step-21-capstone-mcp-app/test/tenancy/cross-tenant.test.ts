@@ -182,7 +182,7 @@ async function rpc(token: string, method: string, params: Record<string, unknown
 // One events-queue message, handed straight to the consumer (step 15).
 async function deliverNow(body: unknown) {
   const message = { id: crypto.randomUUID(), timestamp: new Date(), attempts: 1, body, ack() {}, retry() {} };
-  await handleEventsQueue({ queue: "learn-mcp-step-20-events", messages: [message], ackAll() {}, retryAll() {} } as unknown as MessageBatch);
+  await handleEventsQueue({ queue: "learn-mcp-step-21-events", messages: [message], ackAll() {}, retryAll() {} } as unknown as MessageBatch);
 }
 
 // A third company that lives only in the shared database, beside A: its one
@@ -549,7 +549,7 @@ describe.skipIf(!READY)("cross-tenant suite: A (shared) vs B (dedicated)", () =>
       const mine = { orgId: conn(me).orgId, userId: conn(me).userId, requestId: "r" };
       const theirs = { orgId: conn(other).orgId, userId: conn(other).userId, requestId: "r" };
       const deliver = async (tenant: typeof mine) => {
-        const batch = createMessageBatch("learn-mcp-step-20-order-imports", [
+        const batch = createMessageBatch("learn-mcp-step-21-order-imports", [
           { id: crypto.randomUUID(), timestamp: new Date(), attempts: 1, body: { v: 1, tenant, importId, rows: [{ row: 1, values: row }] } },
         ]);
         const ctx = createExecutionContext();

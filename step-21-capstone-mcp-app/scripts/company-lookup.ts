@@ -3,10 +3,10 @@
 //
 // The company lives in the auth database (D1), so you must sign up first:
 // - --remote reads a deployed Worker's D1 and that environment's owner
-//   strings: staging (.dev.vars.staging) by default, or production
-//   (.dev.vars.prod) with --env production. See scriptTarget.
+//   strings: production (.dev.vars.prod), step 21's only deployed
+//   environment. See scriptTarget.
 // - --local reads `wrangler dev`'s local D1, and the owner strings of the dev
-//   branches (step-20-dev) come from .dev.vars.
+//   branches (step-21-dev) come from .dev.vars.
 // The database is the one the company's D1 tenants row names (the shared one,
 // or an enterprise company's own project): the same one the tenant router in
 // src/db.ts reads from, so the tools see what the script wrote.

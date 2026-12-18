@@ -2,7 +2,7 @@
 //
 //   npm run tenant:set-tier -- --org <organizationId> --binding HYPERDRIVE_ENT_RETAILER --remote
 //   npm run tenant:set-tier -- --org <organizationId> --binding HYPERDRIVE --remote      (back to shared)
-//   (--remote is staging; add --env production for production. --local is
+//   (--remote is production; step 21 has no staging. --local is
 //   wrangler dev's D1 and the dev branches)
 //
 // The binding decides the tier (HYPERDRIVE = shared, HYPERDRIVE_ENT_* =

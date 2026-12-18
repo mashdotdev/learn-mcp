@@ -4,12 +4,12 @@
 // whenever you want to rotate the password.
 //
 //   npm run db:connector -- --dev    dev branch: writes the string into .dev.vars
-//   npm run db:connector -- --staging  staging branch: sets the staging Worker's secret
 //   npm run db:connector -- --prod     production branch: sets the production Worker's secret,
 //                                      or creates or updates the Hyperdrive config
 //                                      (deploy the Worker first: a secret needs one)
 // Step 18 split the Worker into environments, so each deployed mode reads its
 // own owner file and sets the secret on its own Worker (wrangler --env).
+// Step 21 has no staging environment, so its only deployed mode is --prod.
 //
 // Add --tenant <binding> for a database other than the shared one, e.g.
 //   npm run db:connector -- --dev --tenant HYPERDRIVE_ENT_RETAILER
@@ -17,9 +17,8 @@
 // scripts/tenant-databases.ts. Each database gets its own connector password.
 //
 // It connects as the owner. --dev reads the owner string from .dev.vars (or
-// the environment), --staging from .dev.vars.staging, --prod from
-// .dev.vars.prod (all git-ignored). A deployed mode refuses if its string
-// still points at your dev branch.
+// the environment), --prod from .dev.vars.prod (both git-ignored). The
+// deployed mode refuses if its string still points at your dev branch.
 //
 // The password is never printed, logged or written to a file in git. It
 // exists only in the database, in .dev.vars (gitignored) and in Cloudflare's
@@ -38,7 +37,6 @@ const ROOT = join(import.meta.dirname, "..");
 const DEV_VARS = join(ROOT, ".dev.vars");
 // Each deployed mode: where its owner strings live, and its Wrangler environment.
 const DEPLOYED = {
-  staging: { vars: join(ROOT, ".dev.vars.staging"), file: ".dev.vars.staging", env: "staging" },
   prod: { vars: join(ROOT, ".dev.vars.prod"), file: ".dev.vars.prod", env: "production" },
 } as const;
 const WRANGLER = join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
@@ -110,14 +108,8 @@ function wrangler(args: string[], input?: string): string {
 }
 
 async function main(): Promise<void> {
-  const mode = process.argv.includes("--prod")
-    ? "prod"
-    : process.argv.includes("--staging")
-      ? "staging"
-      : process.argv.includes("--dev")
-        ? "dev"
-        : undefined;
-  if (!mode) throw new Error("Pass --dev (writes .dev.vars), --staging or --prod (set that Worker's secret).");
+  const mode = process.argv.includes("--prod") ? "prod" : process.argv.includes("--dev") ? "dev" : undefined;
+  if (!mode) throw new Error("Pass --dev (writes .dev.vars) or --prod (sets the production Worker's secret).");
   const deployed = mode === "dev" ? undefined : DEPLOYED[mode];
   const target = chooseDatabase();
   const devVars = readVars(DEV_VARS);

@@ -80,7 +80,7 @@ async function runEventsMessage(body: unknown): Promise<"ack" | "retry"> {
     },
   };
   await handleEventsQueue({
-    queue: "learn-mcp-step-20-events",
+    queue: "learn-mcp-step-21-events",
     messages: [message],
     ackAll: () => undefined,
     retryAll: () => undefined,

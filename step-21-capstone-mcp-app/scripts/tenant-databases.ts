@@ -57,18 +57,17 @@ export const localConnectionVar = (db: TenantDatabase) =>
   db.hyperdriveName ? `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${db.binding}` : secretVar(db.binding);
 
 // Step 18 split the Worker into environments, each with its own D1 and Neon
-// branches. A script run with --remote works on one deployed environment:
-// staging (what `npm run deploy` publishes) unless --env production is given,
-// and reads that environment's D1 and its owner strings, never a mix of two.
-// --local is wrangler dev's local D1 with the dev branches' owner strings
-// from .dev.vars.
+// branches. Step 21 keeps only dev and production (no staging), to use as few
+// free-plan slots as possible. A script run with --remote works on the one
+// deployed environment, production (what `npm run deploy` publishes), and
+// reads its D1 and its owner strings, never a mix of two. --local is wrangler
+// dev's local D1 with the dev branches' owner strings from .dev.vars.
 const DEPLOYED_ENVIRONMENTS = {
-  staging: { d1: "learn-mcp-step-20-auth-staging", varsFile: ".dev.vars.staging" },
-  production: { d1: "learn-mcp-step-20-auth-production", varsFile: ".dev.vars.prod" },
+  production: { d1: "learn-mcp-step-21-auth-production", varsFile: ".dev.vars.prod" },
 } as const;
 
 export interface ScriptTarget {
-  // A label for messages: "local", "staging" or "production".
+  // A label for messages: "local" or "production".
   name: string;
   // The arguments that pick the D1 database for `wrangler d1 execute`.
   d1Args: string[];
@@ -77,10 +76,10 @@ export interface ScriptTarget {
 }
 
 export function scriptTarget(where: "--remote" | "--local"): ScriptTarget {
-  if (where === "--local") return { name: "local", d1Args: ["learn-mcp-step-20-auth", "--local"] };
+  if (where === "--local") return { name: "local", d1Args: ["learn-mcp-step-21-auth", "--local"] };
   const i = process.argv.indexOf("--env");
-  const name = i === -1 ? "staging" : process.argv[i + 1];
-  if (name !== "staging" && name !== "production") throw new Error("--env must be staging or production.");
+  const name = i === -1 ? "production" : process.argv[i + 1];
+  if (name !== "production") throw new Error("--env must be production (step 21 has no staging).");
   const env = DEPLOYED_ENVIRONMENTS[name];
   return { name, d1Args: [env.d1, "--remote", "--env", name], varsFile: env.varsFile };
 }

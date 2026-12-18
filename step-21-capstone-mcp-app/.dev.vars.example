@@ -25,10 +25,10 @@ REQUEST_STATE_KEY=replace-with-another-long-random-value
 # `npm run embed -- --embedder test ...`. Never set it in production.
 # EMBEDDINGS=test
 # The OWNER's Neon connection string, for migrations, db:seed, db:connector
-# and test setup only. The Worker never reads it. Your step-20-dev branch,
+# and test setup only. The Worker never reads it. Your step-21-dev branch,
 # pooled endpoint (the host ends in -pooler), with sslmode=verify-full so the
 # server certificate is always checked. Get it with
-#   npx neonctl connection-string step-20-dev --pooled
+#   npx neonctl connection-string step-21-dev --pooled
 DATABASE_URL=postgresql://neondb_owner:password@ep-example-pooler.us-east-1.aws.neon.tech/neondb?sslmode=verify-full
 # The CONNECTOR's connection string (role stockroom_app, migration 0005), used
 # by `npm run dev` and the tests. Don't write it by hand:
@@ -39,17 +39,17 @@ DATABASE_URL=postgresql://neondb_owner:password@ep-example-pooler.us-east-1.aws.
 HYPERDRIVE_URL=postgresql://stockroom_app:password@ep-example-pooler.us-east-1.aws.neon.tech/neondb?sslmode=verify-full
 
 # --- Environments (step 18) --------------------------------------------------
-# Three environments, each with its own D1, KV, queues, Workflow and Neon
-# branches. Secrets are set per environment with `wrangler secret put --env
-# <dev|staging|production> <NAME>`. Deploy with:
-#   npm run deploy          (staging)
+# Step 21 has two environments, dev and production (no staging), each with its
+# own D1, KV, queues, Workflow and Neon branches. Secrets are set per
+# environment with `wrangler secret put [--env production] <NAME>`. Deploy with:
+#   npm run deploy          (production)
 #   npm run deploy:dev      (dev)
-#   npm run deploy:production (production)
+#   npm run deploy:production (production, the same as npm run deploy)
 
 # --- The enterprise tier: one Neon project per enterprise company ------------
 # (TENANCY.md, scripts/tenant-databases.ts). The same two lines per enterprise
-# database. Its OWNER string, the project's step-20-dev branch:
-#   npx neonctl connection-string step-20-dev --pooled --project-id <its project>
+# database. Its OWNER string, the project's step-21-dev branch:
+#   npx neonctl connection-string step-21-dev --pooled --project-id <its project>
 DATABASE_URL_ENT_RETAILER=postgresql://neondb_owner:password@ep-example-ent-pooler.us-east-1.aws.neon.tech/neondb?sslmode=verify-full
 # Its CONNECTOR string (a secret, because this database has no Hyperdrive
 # config either: see src/db.ts), written by
@@ -57,20 +57,20 @@ DATABASE_URL_ENT_RETAILER=postgresql://neondb_owner:password@ep-example-ent-pool
 HYPERDRIVE_ENT_RETAILER_URL=postgresql://stockroom_app:password@ep-example-ent-pooler.us-east-1.aws.neon.tech/neondb?sslmode=verify-full
 
 # --- Deployed branches: a separate file, .dev.vars.prod (also git-ignored) ---
-# The owner strings of the DEPLOYED branches (step-20), one per tenant
+# The owner strings of the DEPLOYED branches (step-21), one per tenant
 # database, read only by `npm run db:migrate:all:prod` and
 # `npm run db:connector -- --prod [--tenant <binding>]`:
-#   DATABASE_URL=<shared project, step-20 branch, pooled>
-#   DATABASE_URL_ENT_RETAILER=<enterprise project, step-20 branch, pooled>
+#   DATABASE_URL=<shared project, step-21 branch, pooled>
+#   DATABASE_URL_ENT_RETAILER=<enterprise project, step-21 branch, pooled>
 
 # --- Stripe, test mode only (step 20) ----------------------------------------
 # src/billing.ts refuses any key that isn't a test key (sk_test_ or rk_test_).
 # Your test-mode secret key: Stripe Dashboard > Developers > API keys, with
 # "Test mode" on. In each deployed environment:
-#   npx wrangler secret put [--env staging|production] STRIPE_SECRET_KEY
+#   npx wrangler secret put [--env production] STRIPE_SECRET_KEY
 STRIPE_SECRET_KEY=replace-with-your-stripe-test-secret-key
 # The signing secret of the webhook endpoint that sends events here. Locally,
 # `stripe listen --forward-to localhost:8787/stripe/webhook` prints one
 # (whsec_...). Deployed, each environment's endpoint has its own:
-#   npx wrangler secret put [--env staging|production] STRIPE_WEBHOOK_SECRET
+#   npx wrangler secret put [--env production] STRIPE_WEBHOOK_SECRET
 STRIPE_WEBHOOK_SECRET=replace-with-your-stripe-webhook-signing-secret

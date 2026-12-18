@@ -16,7 +16,7 @@
 //
 // It prints the IDs it made or found. Nothing to copy into config: the
 // Worker looks the Prices up by lookup key in every environment, and test
-// mode is one Stripe "account" for local, staging and production alike.
+// mode is one Stripe "account" for local and production alike.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
@@ -36,7 +36,7 @@ if (!/^[sr]k_test_/.test(key)) {
   process.exit(1);
 }
 
-const stripe = new Stripe(key, { appInfo: { name: "learn-mcp-step-20 setup" } });
+const stripe = new Stripe(key, { appInfo: { name: "learn-mcp-step-21 setup" } });
 
 for (const plan of Object.values(PLANS)) {
   const productId = `stockroom_${plan.id}`;
