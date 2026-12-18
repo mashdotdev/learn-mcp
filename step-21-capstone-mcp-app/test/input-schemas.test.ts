@@ -84,7 +84,8 @@ describe("tool input schemas", () => {
   it("bound every string, number and list of every tool", async () => {
     const { token } = await connectNewUser("Schema Reader");
     const tools = await listTools(token);
-    expect(tools.length).toBeGreaterThan(25);
+    // Every tool, so a broken tools/list can't pass with nothing to check.
+    expect(tools.length).toBeGreaterThanOrEqual(8);
     const problems = tools.flatMap((t) => loose(t.inputSchema, t.name));
     expect(problems).toEqual([]);
   });

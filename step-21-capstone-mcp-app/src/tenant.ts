@@ -16,20 +16,21 @@
 import type { AuthInfo } from "@modelcontextprotocol/server";
 import { getTenantMembership, getTenantRow } from "./members";
 
-// How a company's data is kept apart (see TENANCY.md). "shared" companies use
-// the shared tables under row-level security; "enterprise" companies get
-// their own Neon project. Recorded per company in D1's tenants table.
-export type TenantTier = "shared" | "enterprise";
+// How a company's data is kept apart (see TENANCY.md). Stockroom Inventory has
+// one tier: every company uses the shared tables under row-level security.
+// The enterprise tier (its own Neon project) was left out (NOTES.md section
+// 7). D1's tenants table could still hold an "enterprise" row, but this
+// server refuses one (not_set_up), so it never guesses a database.
+export type TenantTier = "shared";
 
-// The Hyperdrive binding that reaches a company's database: HYPERDRIVE for
-// the shared one, HYPERDRIVE_ENT_<NAME> for an enterprise company's own.
-// Only the tenant router (src/db.ts) reads it; tools never do.
-const DB_BINDING = /^HYPERDRIVE(?:_ENT_[A-Z0-9_]+)?$/;
+// The Hyperdrive binding that reaches the company's database. Only the
+// db module (src/db.ts) reads it; tools never do.
+const SHARED_BINDING = "HYPERDRIVE";
 
 export interface TenantContext {
   readonly orgId: string;
   readonly userId: string;
-  // "admin" or "member": decides what a call may do inside the company.
+  // "manager" or "staff" (src/auth.ts): decides what a call may do inside the company.
   readonly role: string;
   readonly tier: TenantTier;
   readonly dbBinding: string;
@@ -45,7 +46,7 @@ export type TenantRefusal = "no_company" | "not_member" | "not_set_up";
 // Resolves the tenant context from the token's verified claims, or says why
 // not. Membership decides which company's data the call may touch; the role,
 // read fresh here, decides what it may do there. A removed member or a
-// demoted admin therefore loses that access on their next call, not when
+// demoted manager therefore loses that access on their next call, not when
 // their token expires.
 export async function resolveTenant(
   authDb: D1Database,
@@ -71,18 +72,12 @@ export async function resolveTenant(
 }
 
 function checkRoute({ tier, dbBinding }: { tier: string | null; dbBinding: string | null }): Pick<TenantContext, "tier" | "dbBinding"> | null {
-  if (
-    (tier !== "shared" && tier !== "enterprise") ||
-    !dbBinding ||
-    !DB_BINDING.test(dbBinding) ||
-    (tier === "shared") !== (dbBinding === "HYPERDRIVE")
-  ) {
-    return null;
-  }
+  if (tier !== "shared" || dbBinding !== SHARED_BINDING) return null;
   return { tier, dbBinding };
 }
 
-// The company a queue message names, as forTenant needs it (step 12). Unlike
+// The company a queue message or Workflow run names, as forTenant needs it
+// (used again from prompt 6). Unlike
 // resolveTenant, it asks nothing about the user: work started by someone who
 // has since left must still reach their company's database, to be marked
 // refused there. So it gives no right to do anything: the caller checks the

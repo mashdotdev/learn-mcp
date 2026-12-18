@@ -37,8 +37,39 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { clientSupportsFormElicitation, clientSupportsUrlElicitation } from "./report-tasks";
 import type { TenantContext } from "./tenant";
+
+// --- What this request's client can do ----------------------------------------
+// The client's per-request declaration (protocol 2026-07-28). Loose: other
+// capabilities may sit beside these. (Moved here from step 20's
+// report-tasks.ts, which Stockroom Inventory doesn't have.)
+const CLIENT_CAPABILITIES_META_KEY = "io.modelcontextprotocol/clientCapabilities";
+const ClientCapabilities = z.looseObject({
+  extensions: z.record(z.string(), z.unknown()).optional(),
+  elicitation: z.looseObject({ form: z.unknown().optional(), url: z.unknown().optional() }).optional(),
+});
+function clientCapabilities(mcpReq: { envelope?: object }) {
+  // The SDK moves the per-request envelope keys out of _meta into
+  // mcpReq.envelope, under the same names.
+  const envelope: Record<string, unknown> = { ...mcpReq.envelope };
+  const caps = ClientCapabilities.safeParse(envelope[CLIENT_CAPABILITIES_META_KEY]);
+  return caps.success ? caps.data : {};
+}
+
+// True if it can show a form: `elicitation: { form: {} }`, or a bare
+// `elicitation: {}`, which the spec reads as form support. A client that
+// declared only URL mode can't.
+export function clientSupportsFormElicitation(mcpReq: { envelope?: object }): boolean {
+  const e = clientCapabilities(mcpReq).elicitation;
+  return e !== undefined && (e.form !== undefined || e.url === undefined);
+}
+
+// True if it can open a link for the user: `elicitation: { url: {} }` (the
+// Stripe Checkout page). URL mode is for anything sensitive, such as a
+// payment, which must never be asked for in a form.
+export function clientSupportsUrlElicitation(mcpReq: { envelope?: object }): boolean {
+  return clientCapabilities(mcpReq).elicitation?.url !== undefined;
+}
 
 // How long a confirmation stays valid. Long enough to read the form and type
 // a word, short enough that an old one lying in a transcript is useless.
@@ -315,8 +346,6 @@ async function ask(codec: ReturnType<typeof confirmationCodec>, request: ServerC
 // (the tool's fallback), and so does a model that can't follow up.
 
 export const LINK_KEY = "open_link";
-
-export { clientSupportsUrlElicitation };
 
 export type LinkAnswer =
   // The first call (or a retry with no answer yet): open the link.

@@ -3,7 +3,7 @@
 // The only file that talks to Stripe or reads its secrets (ARCHITECTURE.md
 // rule 6). Two jobs:
 //
-// 1. startCheckout: an admin asks to upgrade from the chat (upgrade_plan in
+// 1. startCheckout: a manager asks to upgrade from the chat (upgrade_plan in
 //    src/index.ts). The server creates a Stripe Checkout session for the
 //    company in the verified token, records the session ID against that
 //    company in Neon, and returns Stripe's URL. The user pays on Stripe's own
@@ -61,7 +61,7 @@ const CHECKOUT_TTL_SECONDS = 60 * 60;
 const WEBHOOK_TOLERANCE_SECONDS = 300;
 
 // Raised when billing can't run at all (a missing or live key). The tool
-// turns it into a clear message for the admin; the webhook into a 500.
+// turns it into a clear message for the manager; the webhook into a 500.
 export class BillingNotConfigured extends Error {
   override name = "BillingNotConfigured";
 }
@@ -148,7 +148,7 @@ export type CheckoutStart =
   // Already on this plan: nothing to pay.
   | { kind: "already"; plan: Plan; status: SubscriptionStatus };
 
-// Called by upgrade_plan, which has already checked the caller is an admin
+// Called by upgrade_plan, which has already checked the caller is a manager
 // of the company in ctx (from the verified token). Nothing here takes a
 // company from anywhere else.
 export async function startCheckout(ctx: Pick<TenantContext, "orgId" | "userId">, planId: PlanId, stripe: StripeApi = stripeForTests ?? stripeClient()): Promise<CheckoutStart> {

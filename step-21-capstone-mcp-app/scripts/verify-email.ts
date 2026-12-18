@@ -2,7 +2,9 @@
 // invitation sent to that address (see TENANCY.md, "Invitations").
 //
 //   npm run auth:verify-email -- sam@example.com            local D1 (wrangler dev)
-//   npm run auth:verify-email -- sam@example.com --remote   the production D1
+//   npm run auth:verify-email -- sam@example.com --remote   the staging D1
+//   npm run auth:verify-email -- sam@example.com --remote --env production
+//                                                           the production D1
 //
 // Why this exists: this server sends no email, so it can't verify an address
 // itself, and Better Auth only lets a verified address accept an invitation

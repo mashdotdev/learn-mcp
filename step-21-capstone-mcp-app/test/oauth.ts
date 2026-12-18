@@ -88,22 +88,22 @@ const queryOf = (url: string) => new URL(url, BASE).search.slice(1);
 let userCount = 0;
 
 // Every scope a client can hold (src/scopes.ts), as a client that has stepped
-// up to admin holds them. Most tests connect this way, so they test the tools
+// up to the manager tools holds them. Most tests connect this way, so they test the tools
 // rather than the scope checks; test/scopes.test.ts passes fewer.
 export const ALL_SCOPES = "openid offline_access stockroom:read stockroom:write stockroom:admin";
 
-// Signs up a brand-new user (which also creates their personal company) and
-// connects a client, returning the access token and who it is for.
+// Signs up a brand-new user (which also creates their company, with them as
+// its manager) and connects a client, returning the access token and who it
+// is for.
 //
-// Step 20: every tool call checks the company's plan, so the new company is
-// given one, as if Stripe's webhook had recorded it: Enterprise, whose limits
-// no test reaches by accident (and a 12-month report is under a quarter of
-// them, so it needs no confirmation). Pass { plan: null } for a company
-// with no plan, or another plan to test its limits.
+// Every tool call checks the company's plan, so the new company is given
+// one, as if Stripe's webhook had recorded it: Business, whose limits no
+// test reaches by accident. Pass { plan: null } for a company with no plan,
+// or another plan to test its limits.
 export async function connectNewUser(
   name = "Test User",
   scope = ALL_SCOPES,
-  { plan = "enterprise", status = "active" }: { plan?: PlanId | null; status?: string } = {},
+  { plan = "business", status = "active" }: { plan?: PlanId | null; status?: string } = {},
 ): Promise<Connection> {
   const call = browser();
   const reg = await call("/api/auth/oauth2/register", {
@@ -163,10 +163,9 @@ export async function connectNewUser(
   return { token: token.data.access_token, userId: claims.sub, orgId: claims.org_id, email, dbBinding: "HYPERDRIVE" };
 }
 
-// Records a plan for a company in the shared database, as the Stripe webhook
-// would, and gives the company's usage object the same copy, so its first
-// call doesn't spend a Neon round trip reading it back. Billing records live
-// in the shared database for every company.
+// Records a plan for a company in Neon, as the Stripe webhook would, and
+// gives the company's usage object the same copy, so its first call doesn't
+// spend a Neon round trip reading it back.
 export async function givePlan(orgId: string, plan: PlanId, status = "active") {
   await withOwnerDb((db) =>
     db.query(
@@ -178,7 +177,8 @@ export async function givePlan(orgId: string, plan: PlanId, status = "active") {
   await companyUsage({ orgId }).setPlan(plan, status);
 }
 
-// Changes a member's role directly in D1, as an admin screen would.
+// Changes a member's role (manager or staff) directly in D1, as a manager
+// screen would.
 export async function setRole(c: Connection, role: string) {
   await env.AUTH_DB.prepare(
     `update "member" set "role" = ? where "userId" = ? and "organizationId" = ?`,
@@ -187,12 +187,11 @@ export async function setRole(c: Connection, role: string) {
     .run();
 }
 
-// Step 18: adds `who` to `company` in D1, as accepting an invitation would,
-// and returns a connection for them in that company: the token they would get
-// by connecting and choosing it, signed with the server's own key. This is
-// how a test gets two users in ONE company, to prove that one person's
-// drafts, imports, reports and subscriptions are not another's.
-export async function joinCompany(who: Connection, company: Connection, role: "admin" | "member" = "member"): Promise<Connection> {
+// Adds `who` to `company` in D1, as accepting an invitation would, and
+// returns a connection for them in that company: the token they would get by
+// connecting and choosing it, signed with the server's own key. This is how a
+// test gets a manager and a staff member in ONE company.
+export async function joinCompany(who: Connection, company: Connection, role: "manager" | "staff" = "staff"): Promise<Connection> {
   await env.AUTH_DB.prepare(`insert into "member" ("id", "organizationId", "userId", "role", "createdAt") values (?, ?, ?, ?, ?)`)
     .bind(crypto.randomUUID(), company.orgId, who.userId, role, new Date().toISOString())
     .run();

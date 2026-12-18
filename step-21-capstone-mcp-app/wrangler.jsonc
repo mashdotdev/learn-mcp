@@ -1,7 +1,12 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Top-level = dev environment. `wrangler dev` and `wrangler deploy` (no
-  // --env) use these values. Production overrides them via env.production.
+  // Stockroom Inventory (NOTES.md). Two deployed environments:
+  //   top level    = STAGING: learn-mcp-step-21. `npm run dev` runs it
+  //                  locally and `npm run deploy` publishes it.
+  //   env.production = PRODUCTION: learn-mcp-step-21-production, published
+  //                  with `npm run deploy:production`.
+  // Each has its own D1 sign-in database and its own Neon branch, so nothing
+  // tried on staging touches production's companies.
   "name": "learn-mcp-step-21",
   "main": "src/index.ts",
   // Set to the day this step was created. Node.js compatibility is on by
@@ -20,37 +25,36 @@
   "alias": {
     "zod/v4": "./node_modules/zod/index.js",
   },
-  // Step 9: the built widgets (widgets/dist/<name>.html) are imported as
-  // strings (src/widgets.ts) and served as ui:// resources, so they travel
-  // inside the Worker bundle. `npm run build:widgets` makes them first.
-  // Step 10: the skills' Markdown files (src/skills/**/*.md) travel the same
-  // way, imported as strings by src/skills.ts, so the server serves exactly
-  // the bytes in git and their digests match. The glob is "**/*.md", not
-  // "src/skills/**/*.md": wrangler deploy didn't match the narrower form
-  // (the tests' bundler did, so they passed while the deploy failed). Only
+  // The built widgets (widgets/dist/<name>.html) are imported as strings
+  // (src/widgets.ts) and served as ui:// resources, so they travel inside the
+  // Worker bundle. `npm run build:widgets` makes them first. Markdown files
+  // travel the same way once the skills extra adds them (prompt 6); the glob
+  // is "**/*.md" because wrangler deploy didn't match a narrower one. Only
   // imported files are bundled, so README.md and NOTES.md stay out.
   "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.md"], "fallthrough": true }],
   // Workers Logs and traces (OBSERVABILITY.md). "enabled" alone turns logs on
   // but, as of this writing, not traces (the Cloudflare docs say so
   // explicitly), so traces needs its own "enabled". persist defaults to true:
   // events are stored in Cloudflare's own dashboard, with no destination of
-  // our own to run or pay for. 100% sampling for a teaching server at this
-  // traffic; a busier one would lower head_sampling_rate.
+  // our own to run or pay for. 100% sampling at this traffic; a busier server
+  // would lower head_sampling_rate.
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "head_sampling_rate": 1 },
     "traces": { "enabled": true, "head_sampling_rate": 1 },
   },
-  // Dev BETTER_AUTH_URL. .dev.vars overrides it with http://localhost:8787
-  // for local runs. Step 21 deploys to a third Cloudflare account (see the
-  // note at the end), so the subdomain is that account's workers.dev
-  // subdomain.
+  // Staging's BETTER_AUTH_URL. .dev.vars overrides it with
+  // http://localhost:8787 for local runs. Step 21 deploys to a third
+  // Cloudflare account (see the note at the end); PENDING-SUBDOMAIN becomes
+  // that account's workers.dev subdomain once it has one.
   "vars": {
     "BETTER_AUTH_URL": "https://learn-mcp-step-21.PENDING-SUBDOMAIN.workers.dev",
   },
-  // Auth data only: users, sessions, OAuth clients, tokens, companies and
-  // memberships. Business data lives in Neon, never here. Dev database,
-  // created with `npx wrangler d1 create learn-mcp-step-21-auth`.
+  // Sign-in data only: users, sessions, OAuth clients, tokens, companies,
+  // memberships and roles (manager, staff), and the tenants directory.
+  // Business data lives in Neon, never here. Staging's database, created with
+  // `npx wrangler d1 create learn-mcp-step-21-auth`; `wrangler dev` uses a
+  // local copy.
   "d1_databases": [
     {
       "binding": "AUTH_DB",
@@ -59,104 +63,24 @@
       "migrations_dir": "migrations",
     },
   ],
-  // Cache for small, read-mostly per-company data (settings), never the
-  // source of truth: that is Neon. Every key starts with the company
-  // (tenantKey in src/tenant.ts: org:<orgId>:...). Dev namespace.
-  "kv_namespaces": [
-    {
-      "binding": "CACHE",
-      "id": "cf6bdd4f658542f3b44b9c12a94e6b28",
-    },
-  ],
-  // Durable Objects (steps 11, 15 and 20). Class names are the same in every
-  // environment; each environment's Worker is a separate deployment, so
-  // object state is isolated per environment automatically. Names are built
-  // from the tenant helpers (org:<orgId>:user:<userId>, org:<orgId>).
+  // The one Durable Object: each company's monthly usage, counted for its
+  // plan (the billing extra, src/company-usage.ts). Named org:<orgId> by the
+  // tenant helper. Each environment's Worker is a separate deployment, so
+  // its objects are separate too. The Workflow and queues of the other
+  // extras are added in prompt 6.
   "durable_objects": {
-    "bindings": [
-      { "name": "USER_STATE", "class_name": "UserState" },
-      { "name": "COMPANY_EVENTS", "class_name": "CompanyEvents" },
-      { "name": "COMPANY_USAGE", "class_name": "CompanyUsage" },
-    ],
+    "bindings": [{ "name": "COMPANY_USAGE", "class_name": "CompanyUsage" }],
   },
   // Tells Cloudflare about new Durable Object classes, with SQLite storage
   // (the only kind on the Free plan). Never edit a deployed entry: add a new
-  // tag.
-  "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["UserState"] },
-    { "tag": "v2", "new_sqlite_classes": ["CompanyEvents"] },
-    // Step 20: monthly usage per company (src/company-usage.ts).
-    { "tag": "v3", "new_sqlite_classes": ["CompanyUsage"] },
-  ],
-  // Outbox sweeper cron: every 5 minutes, publishes events whose queue
-  // message was lost, and deletes events older than 7 days. One of the 5
-  // cron triggers the Free plan allows per account. Shared across all
-  // environments (cron triggers are not environment-specific).
-  "triggers": { "crons": ["*/5 * * * *"] },
-  // Queues (step 12). Dev queue names. A queue has one consumer, so queue
-  // names include the step number AND the environment — a later step's copy
-  // of this config can't take this step's messages, and dev can't consume
-  // production messages (or vice versa).
-  "queues": {
-    "producers": [
-      { "binding": "ORDER_IMPORTS", "queue": "learn-mcp-step-21-order-imports" },
-      { "binding": "EVENTS", "queue": "learn-mcp-step-21-events" },
-    ],
-    "consumers": [
-      {
-        "queue": "learn-mcp-step-21-order-imports",
-        "max_batch_size": 5,
-        "max_batch_timeout": 2,
-        "max_retries": 3,
-        "retry_delay": 30,
-        "max_concurrency": 2,
-        "dead_letter_queue": "learn-mcp-step-21-order-imports-dlq",
-      },
-      {
-        "queue": "learn-mcp-step-21-order-imports-dlq",
-        "max_batch_size": 5,
-        "max_batch_timeout": 5,
-        "max_retries": 10,
-        "retry_delay": 300,
-        "max_concurrency": 1,
-      },
-      {
-        "queue": "learn-mcp-step-21-events",
-        "max_batch_size": 10,
-        "max_batch_timeout": 1,
-        "max_retries": 4,
-        "retry_delay": 30,
-        "max_concurrency": 2,
-        "dead_letter_queue": "learn-mcp-step-21-events-dlq",
-      },
-      {
-        "queue": "learn-mcp-step-21-events-dlq",
-        "max_batch_size": 10,
-        "max_batch_timeout": 5,
-        "max_retries": 3,
-        "retry_delay": 60,
-        "max_concurrency": 1,
-      },
-    ],
-  },
-  // Workflow (step 13). Dev workflow name.
-  "workflows": [
-    {
-      "name": "learn-mcp-step-21-generate-sales-report",
-      "binding": "SALES_REPORTS",
-      "class_name": "GenerateSalesReport",
-    },
-  ],
-  // Workers AI for embeddings (step 8). Shared across environments.
-  "ai": {
-    "binding": "AI",
-    "remote": true,
-  },
+  // tag. (Step 21 had never been deployed when this list was started over.)
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CompanyUsage"] }],
   // ------------------------------------------------------------------
   // Environment overrides
   // ------------------------------------------------------------------
   "env": {
-    // Production environment: `wrangler deploy --env production`
+    // Production: `npm run deploy:production` (wrangler deploy --env production).
+    // Bindings aren't inherited by an environment, so each is repeated here.
     "production": {
       "name": "learn-mcp-step-21-production",
       "vars": {
@@ -170,98 +94,31 @@
           "migrations_dir": "migrations",
         },
       ],
-      "kv_namespaces": [
-        {
-          "binding": "CACHE",
-          "id": "285a7fe8451b42008f513ddef34545f0",
-        },
-      ],
-      "queues": {
-        "producers": [
-          { "binding": "ORDER_IMPORTS", "queue": "learn-mcp-step-21-production-order-imports" },
-          { "binding": "EVENTS", "queue": "learn-mcp-step-21-production-events" },
-        ],
-        "consumers": [
-          {
-            "queue": "learn-mcp-step-21-production-order-imports",
-            "max_batch_size": 5,
-            "max_batch_timeout": 2,
-            "max_retries": 3,
-            "retry_delay": 30,
-            "max_concurrency": 2,
-            "dead_letter_queue": "learn-mcp-step-21-production-order-imports-dlq",
-          },
-          {
-            "queue": "learn-mcp-step-21-production-order-imports-dlq",
-            "max_batch_size": 5,
-            "max_batch_timeout": 5,
-            "max_retries": 10,
-            "retry_delay": 300,
-            "max_concurrency": 1,
-          },
-          {
-            "queue": "learn-mcp-step-21-production-events",
-            "max_batch_size": 10,
-            "max_batch_timeout": 1,
-            "max_retries": 4,
-            "retry_delay": 30,
-            "max_concurrency": 2,
-            "dead_letter_queue": "learn-mcp-step-21-production-events-dlq",
-          },
-          {
-            "queue": "learn-mcp-step-21-production-events-dlq",
-            "max_batch_size": 10,
-            "max_batch_timeout": 5,
-            "max_retries": 3,
-            "retry_delay": 60,
-            "max_concurrency": 1,
-          },
-        ],
-      },
-      "workflows": [
-        {
-          "name": "learn-mcp-step-21-production-generate-sales-report",
-          "binding": "SALES_REPORTS",
-          "class_name": "GenerateSalesReport",
-        },
-      ],
       "durable_objects": {
-        "bindings": [
-          { "name": "USER_STATE", "class_name": "UserState" },
-          { "name": "COMPANY_EVENTS", "class_name": "CompanyEvents" },
-          { "name": "COMPANY_USAGE", "class_name": "CompanyUsage" },
-        ],
-      },
-      "ai": {
-        "binding": "AI",
-        "remote": true,
+        "bindings": [{ "name": "COMPANY_USAGE", "class_name": "CompanyUsage" }],
       },
     },
   },
-  // The owners' connection strings (.dev.vars for the dev branches,
-  // .dev.vars.prod for the deployed ones) are for migrations, db:seed and
-  // test setup only. The Worker never reads them. Neon databases are reached
-  // through Worker secrets (HYPERDRIVE_URL, HYPERDRIVE_ENT_RETAILER_URL)
-  // rather than Hyperdrive configs, because the free plan's 10 Hyperdrive
-  // configs are all used by steps 6 to 11. Set per-environment secrets with:
-  //   npx wrangler secret put [--env production] HYPERDRIVE_URL
-  //   npx wrangler secret put [--env production] HYPERDRIVE_ENT_RETAILER_URL
+  // NEON. Stockroom Inventory has its own Neon project, stockroom-inventory,
+  // with two branches:
+  //   staging      wrangler dev, the tests and the staging Worker
+  //   production   the production Worker
+  // The owner connection strings (.dev.vars for staging, .dev.vars.prod for
+  // production, both git-ignored) are for migrations and test setup only.
+  // The Worker never reads them. It reaches Neon as the connector role
+  // stockroom_app through the Worker secret HYPERDRIVE_URL rather than a
+  // Hyperdrive config, because the free plan's 10 Hyperdrive configs are
+  // used by the earlier steps. `npm run db:connector -- --staging` (or
+  // --prod) sets a fresh password and the secret.
   //
-  // Step 20: Stripe, TEST MODE ONLY (src/billing.ts refuses a live key). The
-  // same test-mode secret key everywhere; one webhook endpoint per deployed
-  // Worker in the Stripe Dashboard, each with its own signing secret:
+  // STRIPE, TEST MODE ONLY (src/billing.ts refuses a live key). The same
+  // test-mode secret key everywhere; one webhook endpoint per deployed Worker
+  // in the Stripe Dashboard, each with its own signing secret:
   //   npx wrangler secret put [--env production] STRIPE_SECRET_KEY
   //   npx wrangler secret put [--env production] STRIPE_WEBHOOK_SECRET
   //
-  // Step 21 has two environments, dev and production (no staging), so it
-  // uses as few free-plan slots as possible. It runs on a third Cloudflare
-  // account, because the second one's free plan has used all 10 D1 databases
-  // (steps 14 to 20). Its Neon branches sit beside step 20's production
-  // branches, in the projects step 20 started:
-  //   dev:         learn-mcp-3 / step-21-dev, learn-mcp-ent-retailer-3 / step-21-dev
-  //   production:  learn-mcp-3 / step-21,     learn-mcp-ent-retailer-3 / step-21
-  // step-21 was branched from step-20 (all migrations, 0001 to 0021, and its
-  // data), and step-21-dev from step-21. Owner strings: .dev.vars (dev) and
-  // .dev.vars.prod (production), both git-ignored.
+  // Also per environment: BETTER_AUTH_SECRET and REQUEST_STATE_KEY.
+  //
+  // Step 21 runs on a third Cloudflare account, because the second one's
+  // free plan has used all 10 D1 databases (steps 14 to 20).
 }
-

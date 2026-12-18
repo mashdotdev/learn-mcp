@@ -1,20 +1,19 @@
-// The tenant module (step 7, prompt 3): one tenant context per request, from
-// the verified token and the membership table only, plus the helpers every
-// later step uses for keys, Durable Object names and background work.
+// The tenant module: one tenant context per request, from the verified token
+// and the membership table only, plus the helpers for keys, Durable Object
+// names and background work.
 //
 // Most of these are negative tests: each tries a way to act for a company the
 // caller isn't (or is no longer) allowed to act for, and passes only if it
 // fails. None needs Neon, so they run on a fresh clone too.
 import { env, exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { decodeCursor, encodeCursor } from "../src/orders";
-import { resolveTenant, type TenantContext, tenantEnvelope, tenantKey, tenantObjectName } from "../src/tenant";
+import { resolveTenant, type TenantContext, tenantEnvelope, tenantForJob, tenantKey, tenantObjectName } from "../src/tenant";
 import { callTool } from "./mcp";
 import { connectNewUser, removeMember, setRole } from "./oauth";
 
 const PROTOCOL_VERSION = "2026-07-28";
 
-const ctx: TenantContext = { orgId: "orgA", userId: "userA", role: "admin", tier: "shared", dbBinding: "HYPERDRIVE", requestId: "req-1" };
+const ctx: TenantContext = { orgId: "orgA", userId: "userA", role: "manager", tier: "shared", dbBinding: "HYPERDRIVE", requestId: "req-1" };
 
 // tools/list as the user who owns `token`.
 async function listTools(token: string): Promise<{ name: string; inputSchema: { properties?: Record<string, unknown> } }[]> {
@@ -88,36 +87,29 @@ describe("tenant-scoped names", () => {
   });
 });
 
-describe("list_orders cursors belong to one company and one person", () => {
-  const position = { d: "2026-03-01", id: 42 };
-
-  it("accepts a cursor from the same connection's own list", () => {
-    const cursor = encodeCursor(ctx, position);
-    expect(decodeCursor(ctx, cursor)).toEqual({ ok: true, position });
-  });
-
-  it("refuses it for another company, and for a colleague in the same company", () => {
-    const cursor = encodeCursor(ctx, position);
-    expect(decodeCursor({ orgId: "orgB", userId: "userA" }, cursor)).toEqual({ ok: false, reason: "not_yours" });
-    expect(decodeCursor({ orgId: "orgA", userId: "userB" }, cursor)).toEqual({ ok: false, reason: "not_yours" });
-  });
-
-  it("refuses step 6's ownerless cursors and made-up ones", () => {
-    const step6 = Buffer.from(JSON.stringify(position)).toString("base64url");
-    expect(decodeCursor(ctx, step6)).toEqual({ ok: false, reason: "invalid" });
-    expect(decodeCursor(ctx, "not-a-cursor")).toEqual({ ok: false, reason: "invalid" });
-  });
-});
-
 describe("resolveTenant", () => {
   it("builds the context from the token and the membership table, and freezes it", async () => {
     const user = await connectNewUser("Rae Resolve");
     const resolved = await resolveTenant(env.AUTH_DB, { userId: user.userId, orgId: user.orgId }, "req-9");
     expect(resolved).toEqual({
       ok: true,
-      ctx: { orgId: user.orgId, userId: user.userId, role: "admin", tier: "shared", dbBinding: "HYPERDRIVE", requestId: "req-9" },
+      ctx: { orgId: user.orgId, userId: user.userId, role: "manager", tier: "shared", dbBinding: "HYPERDRIVE", requestId: "req-9" },
     });
     if (resolved.ok) expect(Object.isFrozen(resolved.ctx)).toBe(true);
+  });
+
+  it("refuses a company whose tenants row isn't the shared tier, rather than guess a database", async () => {
+    // Stockroom Inventory has one tier (NOTES.md section 7). D1's table still
+    // allows an enterprise row, so the server must refuse one itself.
+    const user = await connectNewUser("Ent Refused");
+    await env.AUTH_DB.prepare(`update "tenants" set "tier" = 'enterprise', "db_binding" = 'HYPERDRIVE_ENT_ANY' where "org_id" = ?`)
+      .bind(user.orgId)
+      .run();
+    expect(await resolveTenant(env.AUTH_DB, { userId: user.userId, orgId: user.orgId })).toEqual({ ok: false, reason: "not_set_up" });
+    expect(await tenantForJob(env.AUTH_DB, user.orgId)).toBeNull();
+    // And with no tenants row at all.
+    await env.AUTH_DB.prepare(`delete from "tenants" where "org_id" = ?`).bind(user.orgId).run();
+    expect(await resolveTenant(env.AUTH_DB, { userId: user.userId, orgId: user.orgId })).toEqual({ ok: false, reason: "not_set_up" });
   });
 
   it("refuses a token with no company claim", async () => {
@@ -151,11 +143,11 @@ describe("through /mcp", () => {
     expect(logs).toContainEqual({ event: "mcp_refused", reason: "not_member", orgId: user.orgId, userId: user.userId });
   });
 
-  it("refuses an admin tool to a demoted admin on their next call, with the same token", async () => {
+  it("refuses a manager tool to a demoted manager on their next call, with the same token", async () => {
     const user = await connectNewUser("Dee Demoted");
-    expect((await callTool(user.token, "list_company_members", {})).result?.isError).toBeFalsy();
-    await setRole(user, "member");
-    const reply = await callTool(user.token, "list_company_members", {});
+    expect((await callTool(user.token, "get_company_settings", {})).result?.isError).toBeFalsy();
+    await setRole(user, "staff");
+    const reply = await callTool(user.token, "update_company_settings", { approval_threshold: 100 }, undefined, { confirm: false });
     expect(reply.result?.isError).toBe(true);
     expect(reply.result?.content[0]?.text).toContain("Forbidden (403)");
   });
@@ -202,10 +194,10 @@ describe("through /mcp", () => {
     // The result (the member list) never reaches the logs.
     expect(JSON.stringify(logs)).not.toContain(user.email);
 
-    await setRole(user, "member");
-    const refused = await logsDuring(() => callTool(user.token, "list_company_members", {}));
+    await setRole(user, "staff");
+    const refused = await logsDuring(() => callTool(user.token, "remove_member", { email: "anyone@example.com" }, undefined, { confirm: false }));
     expect(refused.filter((l) => l.event === "tool_call")).toEqual([
-      expect.objectContaining({ tool: "list_company_members", outcome: "refused" }),
+      expect.objectContaining({ tool: "remove_member", outcome: "refused" }),
     ]);
   });
 

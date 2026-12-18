@@ -1,47 +1,43 @@
--- 0020_billing.sql
+-- 0004_billing.sql
 --
--- PLANS AND PAYMENT (step 20, book lessons 17.9 and 20.15)
+-- PLANS AND PAYMENT (the self-serve billing extra, NOTES.md section 6; book
+-- lessons 17.9 and 20.15)
 --
--- Stockroom sells three monthly plans per company. Stripe takes the payment
--- on its own Checkout page, outside the chat, and tells the server with a
--- signed webhook. This migration adds what the server needs to keep each
--- company's plan in Neon, the source of truth:
+-- Stockroom Inventory sells three monthly plans per company. Stripe takes the
+-- payment on its own Checkout page, outside the chat, and tells the server
+-- with a signed webhook. Each company's plan is kept here, in Neon, the
+-- source of truth:
 --
 --   plans              the three plans and their monthly limits (the same
---                      for everyone, like staging.flat_sales: no org_id)
+--                      for everyone: no org_id)
 --   company_plans      each company's plan, as Stripe last reported it
 --   checkout_sessions  every Checkout session the server created, and for
 --                      which company: the ONLY way a webhook finds a company
 --   stripe_events      each Stripe event already processed, so a retried or
 --                      replayed event changes nothing the second time
 --
--- These tables live in the SHARED database for every company, enterprise
--- ones too: they are Stockroom's records about its customer, not the
--- customer's business data (src/billing.ts always routes them to HYPERDRIVE).
--- They are still business tables in every other way: org_id in every key,
--- row-level security forced, one company policy for the connector.
+-- They are Stockroom's records about its customer, not the customer's
+-- business data, but they are business tables in every other way: org_id in
+-- every key, row-level security forced, one company policy for the connector.
 
 -- --- The plan catalogue -----------------------------------------------------
 -- src/plans.ts holds the same rows; test/billing.test.ts checks they match.
 -- Limits are per company, per calendar month (UTC).
 CREATE TABLE plans (
-  plan_id          text    PRIMARY KEY CHECK (plan_id IN ('starter', 'team', 'enterprise')),
-  name             text    NOT NULL,
-  price_cents      integer NOT NULL CHECK (price_cents > 0),
+  plan_id           text    PRIMARY KEY CHECK (plan_id IN ('starter', 'team', 'business')),
+  name              text    NOT NULL,
+  price_cents       integer NOT NULL CHECK (price_cents > 0),
   -- The Stripe Price's lookup key (scripts/stripe-setup.ts creates it).
-  stripe_lookup_key text   NOT NULL UNIQUE,
-  trial_days       integer NOT NULL DEFAULT 0 CHECK (trial_days >= 0),
-  tool_calls       integer NOT NULL CHECK (tool_calls > 0),
-  ai_searches      integer NOT NULL CHECK (ai_searches > 0),
-  report_months    integer NOT NULL CHECK (report_months > 0),
-  import_rows      integer NOT NULL CHECK (import_rows > 0),
-  dedicated_database boolean NOT NULL DEFAULT false
+  stripe_lookup_key text    NOT NULL UNIQUE,
+  trial_days        integer NOT NULL DEFAULT 0 CHECK (trial_days >= 0),
+  tool_calls        integer NOT NULL CHECK (tool_calls > 0),
+  import_rows       integer NOT NULL CHECK (import_rows > 0)
 );
 
-INSERT INTO plans (plan_id, name, price_cents, stripe_lookup_key, trial_days, tool_calls, ai_searches, report_months, import_rows, dedicated_database) VALUES
-  ('starter',    'Starter',     1900, 'stockroom_starter_monthly',    14,   3000,   300,   6,   2000, false),
-  ('team',       'Team',        5900, 'stockroom_team_monthly',        0,  15000,  1500,  36,  20000, false),
-  ('enterprise', 'Enterprise', 29900, 'stockroom_enterprise_monthly',  0, 100000, 10000, 240, 200000, true);
+INSERT INTO plans (plan_id, name, price_cents, stripe_lookup_key, trial_days, tool_calls, import_rows) VALUES
+  ('starter',  'Starter',   1900, 'stockroom_inventory_starter_monthly',  14,   3000,   2000),
+  ('team',     'Team',      5900, 'stockroom_inventory_team_monthly',      0,  15000,  20000),
+  ('business', 'Business', 14900, 'stockroom_inventory_business_monthly',  0, 100000, 200000);
 
 -- Read-only for the connector: the server never changes a price at run time.
 GRANT SELECT ON plans TO stockroom_app;
@@ -49,8 +45,8 @@ REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON plans FROM PUBLIC, stockroom_app;
 
 -- --- Each company's plan ----------------------------------------------------
 -- One row per company whose Checkout completed. No row = no plan.
--- status is Stripe's subscription status, stored as Stripe sent it; the
--- plan check (step 20, prompt 4) decides which statuses allow tool calls.
+-- status is Stripe's subscription status, stored as Stripe sent it; the plan
+-- check (src/plan-check.ts) decides which statuses allow tool calls.
 CREATE TABLE company_plans (
   org_id                 text        NOT NULL CHECK (org_id <> ''),
   plan_id                text        NOT NULL REFERENCES plans (plan_id),
@@ -68,7 +64,7 @@ CREATE TABLE company_plans (
   last_event_created     bigint      NOT NULL DEFAULT 0,
   updated_at             timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (org_id),
-  -- Every key starts with org_id (0004): a clash can only be inside one company.
+  -- Every key starts with org_id: a clash can only be inside one company.
   UNIQUE (org_id, stripe_subscription_id)
 );
 -- For the webhook's lookup by subscription (not unique on its own, on purpose:
@@ -80,7 +76,7 @@ CREATE TABLE checkout_sessions (
   org_id       text        NOT NULL CHECK (org_id <> ''),
   session_id   text        NOT NULL CHECK (session_id ~ '^cs_(test|live)_[A-Za-z0-9]{1,250}$'),
   plan_id      text        NOT NULL REFERENCES plans (plan_id),
-  -- Who started it: an admin or owner of the company, from the token.
+  -- Who started it: a manager of the company, from the token.
   created_by   text        NOT NULL CHECK (created_by <> '' AND length(created_by) <= 64),
   created_at   timestamptz NOT NULL DEFAULT now(),
   completed_at timestamptz,
@@ -132,18 +128,17 @@ CREATE POLICY tenant_isolation ON stripe_events FOR ALL TO stockroom_app
 -- belongs to, from OUR record, never from Stripe metadata or anything the
 -- client sent.
 --
--- It does that as a service identity (src/service-identity.ts, like the
--- outbox sweeper in 0017): the role stockroom_billing, switched to with
--- SET LOCAL ROLE for one read-only transaction (forLookup in src/db.ts).
--- That role can read two columns of two tables, and its policies show it at
--- most the rows whose session or subscription ID equals the one ID set for
--- that transaction (app.lookup_key). It can't list sessions, read a plan,
--- or write anything. Once it has the company, the webhook sets the tenant
--- with forTenant (step 6) and changes the plan as the connector, under the
--- ordinary company policy.
+-- It does that as a service identity (src/service-identity.ts): the role
+-- stockroom_billing, switched to with SET LOCAL ROLE for one read-only
+-- transaction (forLookup in src/db.ts). That role can read two columns of two
+-- tables, and its policies show it at most the rows whose session or
+-- subscription ID equals the one ID set for that transaction
+-- (app.lookup_key). It can't list sessions, read a plan, or write anything.
+-- Once it has the company, the webhook sets the tenant (forSharedRecords)
+-- and changes the plan as the connector, under the ordinary company policy.
 --
 -- Not a SECURITY DEFINER function: those run as their owner, who bypasses
--- row-level security, and test/role-check.test.ts allows the connector none.
+-- row-level security.
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'stockroom_billing') THEN
@@ -152,7 +147,7 @@ BEGIN
 END $$;
 
 -- INHERIT FALSE: the connector gets none of this role's rights or policies
--- unless it switches to it, as with stockroom_sweeper.
+-- unless it switches to it for one transaction. (Postgres 16+; Neon runs 18.)
 GRANT stockroom_billing TO stockroom_app WITH INHERIT FALSE, SET TRUE;
 
 GRANT USAGE ON SCHEMA public TO stockroom_billing;

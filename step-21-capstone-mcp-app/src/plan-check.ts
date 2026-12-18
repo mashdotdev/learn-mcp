@@ -12,6 +12,7 @@
 // happens in the chat: upgrade_plan hands over a Stripe link, and the plan
 // changes only when Stripe's webhook says so (src/billing.ts).
 import { env } from "cloudflare:workers";
+import { MANAGER } from "./auth";
 import { getCompanyPlan } from "./billing";
 import { type Amounts, companyUsage, type Meter, resetsOn, type TakeResult } from "./company-usage";
 import { LARGE_SHARE, METER_LABELS, PLAN_USABLE_STATUSES, PLANS, type PlanId } from "./plans";
@@ -68,14 +69,14 @@ export function shareText(planId: PlanId, meter: Meter, amount: number, used: nu
   return `${amount.toLocaleString("en-US")} of the ${left.toLocaleString("en-US")} ${METER_LABELS[meter]} left this month (${Math.round((amount / limit) * 100)}% of the ${PLANS[planId].name} plan's monthly ${limit.toLocaleString("en-US")})`;
 }
 
-// The refusal, as a tool result. Admins are told they can upgrade from the
-// chat (upgrade_plan) or the plans page; members to ask an admin.
+// The refusal, as a tool result. Managers are told they can upgrade from the
+// chat (upgrade_plan) or the plans page; staff to ask a manager.
 export function planRefusal(ctx: Pick<TenantContext, "role">, tool: string, refusal: Extract<TakeResult, { kind: "no_plan" } | { kind: "limit" }>) {
   const url = plansPageUrl();
   const upgrade =
-    ctx.role === "admin"
-      ? `You're a company admin: upgrade_plan starts the payment on Stripe's page (outside the chat), or the user can open ${url} in their browser to compare plans.`
-      : `Only a company admin can change the plan: ask one to upgrade. The plans are at ${url}.`;
+    ctx.role === MANAGER
+      ? `You're a company manager: upgrade_plan starts the payment on Stripe's page (outside the chat), or the user can open ${url} in their browser to compare plans.`
+      : `Only a company manager can change the plan: ask one to upgrade. The plans are at ${url}.`;
   if (refusal.kind === "no_plan") {
     const why = refusal.status ? `its subscription is ${refusal.status.replace("_", " ")}` : "it hasn't chosen a plan yet";
     return {
@@ -83,7 +84,7 @@ export function planRefusal(ctx: Pick<TenantContext, "role">, tool: string, refu
       content: [
         {
           type: "text" as const,
-          text: `This company has no active Stockroom plan: ${why}. ${tool} did nothing. ${upgrade} get_my_plan, upgrade_plan and list_my_companies still work. Don't retry until the plan is active.`,
+          text: `This company has no active Stockroom Inventory plan: ${why}. ${tool} did nothing. ${upgrade} get_my_plan, upgrade_plan and list_my_companies still work. Don't retry until the plan is active.`,
         },
       ],
       structuredContent: { plan_required: true, status: refusal.status, plans_url: url },
@@ -109,16 +110,16 @@ export function planRefusal(ctx: Pick<TenantContext, "role">, tool: string, refu
   };
 }
 
-// --- Background work (imports, reports) ------------------------------------------
+// --- Background work (imports, purchase orders) ------------------------------
 //
-// A queued import or a report can run long after the call that started it,
+// A queued import or a purchase order Workflow can run long after the call that started it,
 // and the company may have cancelled meanwhile. So, like the membership
 // check, the job asks again right before each consequential write, and stops
 // if the plan no longer lets the company work. It reads Neon, the source of
 // truth, not the usage object's copy, and refreshes that copy on the way.
 
-// A fixed sentence: it reaches the model through the import's or report's status.
-export const PLAN_LAPSED_REASON = "The company's Stockroom plan is no longer active, so the work was stopped.";
+// A fixed sentence: it reaches the model through the import's or purchase order's status.
+export const PLAN_LAPSED_REASON = "The company's Stockroom Inventory plan is no longer active, so the work was stopped.";
 
 export async function planStillActive(ctx: Pick<TenantContext, "orgId">): Promise<boolean> {
   const plan = await refreshPlan(ctx);

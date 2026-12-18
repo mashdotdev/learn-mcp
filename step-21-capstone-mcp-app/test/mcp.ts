@@ -4,20 +4,16 @@ import { exports } from "cloudflare:workers";
 
 const PROTOCOL_VERSION = "2026-07-28";
 
-// The client capabilities a request declares. Hosts without extensions send
-// {}; a host that supports MCP tasks (step 14) declares the Tasks extension.
+// The client capabilities a request declares. A host without elicitation or
+// extensions sends {}; tests that need more pass their own.
 export const PLAIN_CLIENT = {};
-export const TASKS_CLIENT = { extensions: { "io.modelcontextprotocol/tasks": {} } };
-// Tasks plus form elicitation: a host that can answer a task's question
-// (a report over 12 months, step 14).
-export const TASKS_FORM_CLIENT = { ...TASKS_CLIENT, elicitation: { form: {} } };
 
 export interface ToolReply {
   result?: {
     isError?: boolean;
     content: { type: string; text: string }[];
     structuredContent?: Record<string, unknown>;
-    // A task (step 14): resultType "task", taskId, status and the rest.
+    // Anything else a result carries, such as resultType "input_required".
     [key: string]: unknown;
   };
   error?: { code: number; message: string; data?: unknown };

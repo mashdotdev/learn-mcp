@@ -4,11 +4,10 @@ import { parseEnv } from "node:util";
 import { defineConfig } from "vitest/config";
 import { localConnectionVar, TENANT_DATABASES } from "./scripts/tenant-databases.ts";
 
-// The Neon tests use your step-20-dev branches: each tenant database's owner
-// string from the environment, else from .dev.vars. Without the shared one
+// The Neon tests use the stockroom-inventory project's staging branch: the
+// owner string from the environment, else from .dev.vars. Without it
 // (DATABASE_URL) the Neon tests are skipped, so the rest of the suite still
-// runs on a fresh clone; without an enterprise one, only the tests that need
-// that database are skipped.
+// runs on a fresh clone.
 const devVars = existsSync(".dev.vars") ? parseEnv(readFileSync(".dev.vars", "utf8")) : {};
 const ownerUrl = (name: string) => process.env[name] ?? devVars[name] ?? "";
 const DATABASE_URL = ownerUrl("DATABASE_URL");
@@ -23,9 +22,8 @@ if (!DATABASE_URL) {
   console.warn("\n⚠  DATABASE_URL is not set: every Neon test (cross-tenant isolation included) will be SKIPPED.\n");
 }
 
-// Each tenant database's local connection string: the connector role on
-// that database's dev branch (written by `npm run db:connector -- --dev
-// [--tenant <binding>]`). Wrangler reads them from the environment, so copy
+// The database's local connection string: the connector role on the staging
+// branch (written by `npm run db:connector -- --dev`). Wrangler reads them from the environment, so copy
 // them there before the plugin loads the config. Wrangler needs one for every
 // binding, so a missing one (in CI, or on a fresh clone) gets a placeholder
 // that can't connect. It has a password because the Hyperdrive binding
@@ -40,9 +38,8 @@ export default defineConfig({
   plugins: [
     cloudflareTest(async () => ({
       wrangler: { configPath: "./wrangler.jsonc" },
-      // No remote bindings: the AI binding is never connected to Workers AI,
-      // so the tests need no network, no Cloudflare login and no token, and
-      // CI runs on a fresh clone. Embedding uses the test embedder below.
+      // No remote bindings: the tests need no Cloudflare login and no token,
+      // and CI runs on a fresh clone.
       remoteBindings: false,
       miniflare: {
         bindings: {
@@ -57,22 +54,17 @@ export default defineConfig({
           // tests' own events (test/billing.test.ts).
           STRIPE_SECRET_KEY: "sk_test_testonlynotarealkey0000000000",
           STRIPE_WEBHOOK_SECRET: "whsec_testonlynotarealsecret000000000",
-          // Step 8: always the deterministic test embedder (src/embed.ts).
-          EMBEDDINGS: "test",
-          // A real database can't be faked here, so this one is your dev
+          // A real database can't be faked here, so this one is the staging
           // branch (see above), or empty to skip the Neon tests.
           DATABASE_URL,
-          // Owner strings for the enterprise databases' dev branches, by
-          // their variable name (e.g. DATABASE_URL_ENT_RETAILER).
-          ...Object.fromEntries(
-            TENANT_DATABASES.filter((db) => db.tier === "enterprise").map((db) => [db.ownerUrlVar, ownerUrl(db.ownerUrlVar)]),
-          ),
-          // Databases reached through a secret instead of Hyperdrive (src/db.ts).
+          // The database is reached through a secret instead of Hyperdrive
+          // (src/db.ts).
           ...Object.fromEntries(
             TENANT_DATABASES.filter((db) => !db.hyperdriveName).map((db) => [localConnectionVar(db), process.env[localConnectionVar(db)]!]),
           ),
-          // The server's source, for test/query-check.test.ts: workerd can't
-          // read files, so they are read here, in Node, on every run.
+          // The server's source, for the architecture and secrets tests:
+          // workerd can't read files, so they are read here, in Node, on
+          // every run.
           SOURCE_FILES: Object.fromEntries(
             readdirSync("src")
               .filter((f) => f.endsWith(".ts"))
@@ -90,17 +82,6 @@ export default defineConfig({
           CONFIG_FILES: Object.fromEntries(
             ["wrangler.jsonc", ".dev.vars.example", "package.json"].map((f) => [f, readFileSync(f, "utf8")]),
           ),
-          // The sample policies, "<set>/<file>.md" -> text, for the splitter
-          // tests (and later the retrieval tests).
-          POLICY_FILES: Object.fromEntries(
-            readdirSync("policies", { withFileTypes: true })
-              .filter((d) => d.isDirectory())
-              .flatMap((d) =>
-                readdirSync(`policies/${d.name}`)
-                  .filter((f) => f.endsWith(".md"))
-                  .map((f) => [`${d.name}/${f}`, readFileSync(`policies/${d.name}/${f}`, "utf8")]),
-              ),
-          ),
           // Read in Node, applied to D1 by test/apply-migrations.ts.
           TEST_MIGRATIONS: await readD1Migrations("./migrations"),
         },
@@ -113,9 +94,9 @@ export default defineConfig({
     // (test/oauth.ts, givePlan), one more round trip from a laptop per
     // company, which pushed the longest Neon tests past 30 s.
     testTimeout: 60_000,
-    // beforeAll/afterAll create and delete whole test companies on Neon
-    // (the data matrix copies the demo data twice), many round trips from a
-    // laptop while other test files run at the same time.
+    // beforeAll/afterAll create and delete whole test companies on Neon,
+    // many round trips from a laptop while other test files run at the same
+    // time.
     hookTimeout: 60_000,
     setupFiles: ["./test/apply-migrations.ts"],
   },

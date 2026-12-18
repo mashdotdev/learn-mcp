@@ -87,13 +87,13 @@ function fakeStripe() {
 
 describe("the monthly limit rule (no database)", () => {
   const limits = PLANS.starter.limits;
-  const none = { toolCalls: 0, aiSearches: 0, reportMonths: 0, importRows: 0 };
+  const none = { toolCalls: 0, importRows: 0 };
 
   it("counts what fits, refuses what doesn't, and counts all or nothing", () => {
     expect(checkAmounts({ ...none, toolCalls: 2_999 }, limits, { toolCalls: 1 })).toEqual({ ok: true, used: { ...none, toolCalls: 3_000 } });
     expect(checkAmounts({ ...none, toolCalls: 3_000 }, limits, { toolCalls: 1 })).toEqual({ ok: false, meter: "toolCalls", used: 3_000, limit: 3_000, amount: 1 });
-    // The call fits, the search doesn't: neither is counted.
-    expect(checkAmounts({ ...none, aiSearches: 300 }, limits, { toolCalls: 1, aiSearches: 1 })).toMatchObject({ ok: false, meter: "aiSearches" });
+    // The call fits, the import row doesn't: neither is counted.
+    expect(checkAmounts({ ...none, importRows: 2_000 }, limits, { toolCalls: 1, importRows: 1 })).toMatchObject({ ok: false, meter: "importRows" });
   });
 
   it("counts calendar months in UTC and resets on the 1st", () => {
@@ -103,9 +103,9 @@ describe("the monthly limit rule (no database)", () => {
   });
 
   it("calls an action large when it uses over a quarter of the plan's monthly limit", () => {
-    expect(isLargeShare("team", "reportMonths", 12)).toBe(true); // 12 of 36
-    expect(isLargeShare("team", "reportMonths", 9)).toBe(false); // exactly a quarter
-    expect(isLargeShare("enterprise", "reportMonths", 12)).toBe(false);
+    expect(isLargeShare("team", "importRows", 6_000)).toBe(true); // 6,000 of 20,000
+    expect(isLargeShare("team", "importRows", 5_000)).toBe(false); // exactly a quarter
+    expect(isLargeShare("business", "importRows", 6_000)).toBe(false);
   });
 });
 
@@ -125,7 +125,7 @@ describe.skipIf(!env.DATABASE_URL)("the plan check on every tool call, on Neon",
 
   afterAll(async () => {
     await withOwnerDb(async (db) => {
-      for (const t of ["stripe_events", "checkout_sessions", "company_plans", "reports"]) {
+      for (const t of ["audit_log", "stripe_events", "checkout_sessions", "company_plans"]) {
         await db.query(`DELETE FROM ${t} WHERE org_id = ANY($1::text[])`, [made]);
       }
     });
@@ -133,10 +133,10 @@ describe.skipIf(!env.DATABASE_URL)("the plan check on every tool call, on Neon",
 
   it("refuses every tool but three for a company with no plan, before the tool runs, and counts nothing", async () => {
     const c = await company("No Plan", { plan: null });
-    const refused = await callTool(c.token, "list_orders", {});
+    const refused = await callTool(c.token, "get_company_settings", {});
     expect(refused.result?.isError).toBe(true);
     expect(refused.result?.structuredContent).toMatchObject({ plan_required: true, status: null, plans_url: `${env.BETTER_AUTH_URL}/plans` });
-    expect(textOf(refused)).toContain("list_orders did nothing");
+    expect(textOf(refused)).toContain("get_company_settings did nothing");
     expect(textOf(refused)).toContain("upgrade_plan");
 
     // The three that always work.
@@ -158,10 +158,10 @@ describe.skipIf(!env.DATABASE_URL)("the plan check on every tool call, on Neon",
     expect(await used(c, "toolCalls")).toBe(0); // get_my_plan itself is free
     // Use up all but two of Starter's 3,000 calls.
     await companyUsage(c).take({ toolCalls: 2_998 });
-    expect((await callTool(c.token, "list_orders", {})).result?.isError).toBeFalsy();
-    expect((await callTool(c.token, "list_orders", {})).result?.isError).toBeFalsy();
+    expect((await callTool(c.token, "get_company_settings", {})).result?.isError).toBeFalsy();
+    expect((await callTool(c.token, "get_company_settings", {})).result?.isError).toBeFalsy();
 
-    const refused = await callTool(c.token, "list_orders", {});
+    const refused = await callTool(c.token, "get_company_settings", {});
     expect(refused.result?.isError).toBe(true);
     const month = monthOf(Date.now());
     expect(refused.result?.structuredContent).toEqual({
@@ -184,17 +184,17 @@ describe.skipIf(!env.DATABASE_URL)("the plan check on every tool call, on Neon",
   it("stops tools when the subscription lapses, and keeps them working while Stripe retries the card", async () => {
     const c = await company("Lapsed", { plan: "team" });
     await givePlan(c.orgId, "team", "canceled");
-    const refused = await callTool(c.token, "list_orders", {});
+    const refused = await callTool(c.token, "get_company_settings", {});
     expect(refused.result?.structuredContent).toMatchObject({ plan_required: true, status: "canceled" });
     expect(textOf(refused)).toContain("its subscription is canceled");
     await givePlan(c.orgId, "team", "past_due");
-    expect((await callTool(c.token, "list_orders", {})).result?.isError).toBeFalsy();
+    expect((await callTool(c.token, "get_company_settings", {})).result?.isError).toBeFalsy();
   });
 
   it("changes the plan only when Stripe's webhook says so, and the very next call sees it", async () => {
     const c = await company("Pays", { plan: null });
     // Refused, and the company's usage object now remembers "no plan".
-    expect((await callTool(c.token, "list_orders", {})).result?.isError).toBe(true);
+    expect((await callTool(c.token, "get_company_settings", {})).result?.isError).toBe(true);
 
     const sessionId = `cs_test_${rand()}`;
     await withOwnerDb((db) => db.query("INSERT INTO checkout_sessions (org_id, session_id, plan_id, created_by) VALUES ($1, $2, 'team', $3)", [c.orgId, sessionId, c.userId]));
@@ -210,7 +210,7 @@ describe.skipIf(!env.DATABASE_URL)("the plan check on every tool call, on Neon",
     expect(await response.json()).toEqual({ received: true, outcome: "applied" });
 
     // No waiting for the copy to expire: the webhook dropped it.
-    expect((await callTool(c.token, "list_orders", {})).result?.isError).toBeFalsy();
+    expect((await callTool(c.token, "get_company_settings", {})).result?.isError).toBeFalsy();
     expect((await myPlan(c)).plan?.id).toBe("team");
   });
 
@@ -218,8 +218,8 @@ describe.skipIf(!env.DATABASE_URL)("the plan check on every tool call, on Neon",
     const [a, b] = await Promise.all([company("Usage A", { plan: "starter" }), company("Usage B", { plan: "starter" })]);
     await callTool(a.token, "get_my_plan", {});
     await companyUsage(a).take({ toolCalls: 3_000 });
-    expect((await callTool(a.token, "list_orders", {})).result?.isError).toBe(true);
-    expect((await callTool(b.token, "list_orders", {})).result?.isError).toBeFalsy();
+    expect((await callTool(a.token, "get_company_settings", {})).result?.isError).toBe(true);
+    expect((await callTool(b.token, "get_company_settings", {})).result?.isError).toBeFalsy();
     expect(await used(b, "toolCalls")).toBe(1);
     expect(await used(a, "toolCalls")).toBe(3_000);
   });
@@ -247,47 +247,9 @@ describe.skipIf(!env.DATABASE_URL)("the plan check on every tool call, on Neon",
     expect((await companyUsage(c).usage()).used.toolCalls).toBe(3_000);
   });
 
-  describe("a large share of the plan", () => {
-    it("refuses a report bigger than what is left this month, before starting anything", async () => {
-      const c = await company("Starter report", { plan: "starter" });
-      const refused = await callTool(c.token, "start_sales_report", {});
-      expect(refused.result?.structuredContent).toMatchObject({ limit_reached: "reportMonths", limit: 6, needed: 12 });
-      expect(textOf(refused)).toContain("has 6 of its 6 report-months left");
-      expect(await used(c, "reportMonths")).toBe(0);
-    });
-
-    it("asks first, saying how much of the month's limit a year-long report uses, and counts it only once confirmed", async () => {
-      const c = await company("Team report", { plan: "team" });
-      // A host with forms: form-mode elicitation, stating the share.
-      const asked = await call(c.token, "start_sales_report", {}, FORM_CLIENT);
-      expect(asked.result?.resultType).toBe("input_required");
-      const question = asked.result?.inputRequests?.confirm;
-      expect(question?.params.mode).toBe("form");
-      expect(question?.params.message).toContain("12 of the 36 report-months left this month (33% of the Team plan's monthly 36)");
-      // A host without forms: the two-call fallback says the same.
-      const fallback = await callTool(c.token, "start_sales_report", {}, undefined, { confirm: false });
-      expect(fallback.result?.structuredContent).toMatchObject({ confirmation_required: true });
-      expect(String(fallback.result?.structuredContent?.summary)).toContain("33% of the Team plan's monthly 36");
-      expect(await used(c, "reportMonths")).toBe(0);
-
-      // Confirmed: started and counted. The same report again is already
-      // running, so it isn't counted twice.
-      const started = await callTool(c.token, "start_sales_report", {});
-      expect(started.result?.structuredContent).toMatchObject({ outcome: "started" });
-      expect(await used(c, "reportMonths")).toBe(12);
-      const again = await callTool(c.token, "start_sales_report", {});
-      expect(again.result?.structuredContent).toMatchObject({ outcome: "already_running" });
-      expect(await used(c, "reportMonths")).toBe(12);
-    });
-
-    it("says in the import confirmation how many of the month's import rows it uses", async () => {
-      const c = await company("Starter import", { plan: "starter" });
-      const csv = "customer_email,order_date,product,quantity,unit_price\nnobody@example.com,2026-01-05,Nothing,1,1.00";
-      const asked = await callTool(c.token, "bulk_import_orders", { csv }, undefined, { confirm: false });
-      expect(String(asked.result?.structuredContent?.summary)).toContain("1 of the 2,000 import rows left this month");
-      expect(await used(c, "importRows")).toBe(0);
-    });
-  });
+  // The "large share of the plan" confirmation (src/plan-check.ts) comes
+  // back with the CSV imports, the first tool that uses many import rows at
+  // once; its rule is tested above without a database.
 
   describe("upgrading from the chat", () => {
     it("asks the host to open Stripe's page (URL mode, never a form), and takes the answer only as 'opened'", async () => {
@@ -318,7 +280,7 @@ describe.skipIf(!env.DATABASE_URL)("the plan check on every tool call, on Neon",
         // A forged or swapped state is refused, and starts nothing.
         const forged = await call(c.token, "upgrade_plan", { plan: "team" }, URL_CLIENT, { requestState: `${requestState}x`, inputResponses: { [LINK_KEY]: { action: "accept" } } });
         expect(forged.result?.isError).toBe(true);
-        const otherPlan = await call(c.token, "upgrade_plan", { plan: "enterprise" }, URL_CLIENT, { requestState, inputResponses: { [LINK_KEY]: { action: "accept" } } });
+        const otherPlan = await call(c.token, "upgrade_plan", { plan: "business" }, URL_CLIENT, { requestState, inputResponses: { [LINK_KEY]: { action: "accept" } } });
         expect(otherPlan.result?.structuredContent).toMatchObject({ confirmation_refused: "mismatch" });
         expect(sessions).toHaveLength(1);
       } finally {

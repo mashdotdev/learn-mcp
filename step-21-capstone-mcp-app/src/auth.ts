@@ -9,6 +9,8 @@ import { mcp } from "@better-auth/mcp";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
 import { jwt, organization } from "better-auth/plugins";
+import { adminAc, defaultStatements, memberAc } from "better-auth/plugins/organization/access";
+import { createAccessControl } from "better-auth/plugins/access";
 import { isTrustedClientUrl, workersCimdTransport } from "./cimd-transport";
 import { createTenantRow, getMembership, listMemberships } from "./members";
 import { CONNECT_SCOPES, OAUTH_SCOPES } from "./scopes";
@@ -40,6 +42,27 @@ export function parseSecrets(list: string): { version: number; value: string }[]
 // The access-token claim that carries the company the user chose when they
 // connected. /mcp reads it, and never takes a company from tool input.
 export const ORG_CLAIM = "org_id";
+
+// Stockroom Inventory's two roles (NOTES.md section 1). A company's creator is
+// its manager. Managers approve purchase orders and manage products,
+// suppliers, people, settings and the plan; staff see stock, record movements,
+// create purchase orders and receive deliveries. The tools check ctx.role
+// against these names; the table of who may do what is in NOTES.md.
+export const MANAGER = "manager";
+export const STAFF = "staff";
+export const ROLES = [STAFF, MANAGER] as const;
+export type Role = (typeof ROLES)[number];
+
+// Better Auth's own permissions for the two roles, for its organization
+// endpoints (invitations and the like). Custom role names need an access
+// controller: a manager gets what Better Auth's built-in admin role gets,
+// staff what its member role gets. Our tools don't rely on these: they check
+// the role themselves.
+const ac = createAccessControl(defaultStatements);
+const roles = {
+  [MANAGER]: ac.newRole(adminAc.statements),
+  [STAFF]: ac.newRole(memberAc.statements),
+};
 
 export function createAuth(env: AuthEnv) {
   const auth = betterAuth({
@@ -93,7 +116,7 @@ export function createAuth(env: AuthEnv) {
       user: {
         create: {
           // Every user belongs to a company. On sign-up, create a personal
-          // company with the new user as its admin. It runs as a system
+          // company with the new user as its manager. It runs as a system
           // action (userId, no session), because nobody is signed in yet.
           after: async (user) => {
             await auth.api.createOrganization({
@@ -113,13 +136,15 @@ export function createAuth(env: AuthEnv) {
       // adding a session JWT to every get-session response, which we don't use.
       jwt({ disableSettingJwtHeader: true }),
       // Companies (tenants), their members and roles. A company's creator is
-      // an admin rather than the default "owner", so the only roles are
-      // admin and member.
+      // its manager rather than Better Auth's default "owner", so the only
+      // roles are manager and staff.
       // requireEmailVerificationOnInvitation: sign-up doesn't verify email
       // addresses yet, so without it anyone could sign up with someone
       // else's address and accept the invitation meant for them.
       organization({
-        creatorRole: "admin",
+        ac,
+        roles,
+        creatorRole: MANAGER,
         requireEmailVerificationOnInvitation: true,
         organizationHooks: {
           // Every new company starts on the shared tier (TENANCY.md). Its

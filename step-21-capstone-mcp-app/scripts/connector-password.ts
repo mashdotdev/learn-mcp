@@ -1,24 +1,26 @@
-// Gives the connector role (stockroom_app, created by migration 0005) a fresh
+// Gives the connector role (stockroom_app, created by migration 0001) a fresh
 // password on one Neon branch, and puts its connection string where the Worker
 // reads it. Run it once per branch after `npm run db:migrate`, and again
 // whenever you want to rotate the password.
 //
-//   npm run db:connector -- --dev    dev branch: writes the string into .dev.vars
-//   npm run db:connector -- --prod     production branch: sets the production Worker's secret,
-//                                      or creates or updates the Hyperdrive config
-//                                      (deploy the Worker first: a secret needs one)
-// Step 18 split the Worker into environments, so each deployed mode reads its
-// own owner file and sets the secret on its own Worker (wrangler --env).
-// Step 21 has no staging environment, so its only deployed mode is --prod.
+//   npm run db:connector -- --dev       staging branch: writes the string into
+//                                       .dev.vars (wrangler dev and the tests)
+//   npm run db:connector -- --staging   staging branch: the same, and also sets
+//                                       the staging Worker's secret (the
+//                                       top-level learn-mcp-step-21)
+//   npm run db:connector -- --prod      production branch: sets the production
+//                                       Worker's secret, or creates or updates
+//                                       its Hyperdrive config
+// Deploy a Worker before setting its secret: a secret needs one.
 //
-// Add --tenant <binding> for a database other than the shared one, e.g.
-//   npm run db:connector -- --dev --tenant HYPERDRIVE_ENT_RETAILER
-// The bindings, and where each one's owner string lives, are listed in
-// scripts/tenant-databases.ts. Each database gets its own connector password.
+// Local dev, the tests and the staging Worker share the staging branch and so
+// one connector password. --staging writes both places at once, so rotating
+// it for one never locks out the other.
 //
-// It connects as the owner. --dev reads the owner string from .dev.vars (or
-// the environment), --prod from .dev.vars.prod (both git-ignored). The
-// deployed mode refuses if its string still points at your dev branch.
+// It connects as the owner. --dev and --staging read the owner string from
+// .dev.vars (or the environment), --prod from .dev.vars.prod (both
+// git-ignored). --prod refuses if its string still points at the staging
+// branch.
 //
 // The password is never printed, logged or written to a file in git. It
 // exists only in the database, in .dev.vars (gitignored) and in Cloudflare's
@@ -35,9 +37,11 @@ const ROLE = "stockroom_app";
 
 const ROOT = join(import.meta.dirname, "..");
 const DEV_VARS = join(ROOT, ".dev.vars");
-// Each deployed mode: where its owner strings live, and its Wrangler environment.
+// Each deployed mode: where its owner strings live, and the Wrangler
+// arguments that pick its Worker (none for the top-level staging Worker).
 const DEPLOYED = {
-  prod: { vars: join(ROOT, ".dev.vars.prod"), file: ".dev.vars.prod", env: "production" },
+  staging: { vars: DEV_VARS, file: ".dev.vars", name: "staging", envArgs: [] as string[] },
+  prod: { vars: join(ROOT, ".dev.vars.prod"), file: ".dev.vars.prod", name: "production", envArgs: ["--env", "production"] },
 } as const;
 const WRANGLER = join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
 
@@ -83,14 +87,10 @@ function hyperdriveIdFromConfig(binding: string): string | undefined {
 const readVars = (path: string): Record<string, string | undefined> =>
   existsSync(path) ? parseEnv(readFileSync(path, "utf8")) : {};
 
-// Which database: --tenant <binding>, or the shared one.
+// The one database (scripts/tenant-databases.ts).
 function chooseDatabase(): TenantDatabase {
-  const i = process.argv.indexOf("--tenant");
-  const binding = i === -1 ? "HYPERDRIVE" : process.argv[i + 1];
-  const db = TENANT_DATABASES.find((d) => d.binding === binding);
-  if (!db) {
-    throw new Error(`Unknown --tenant ${binding}. Choose one of: ${TENANT_DATABASES.map((d) => d.binding).join(", ")}.`);
-  }
+  const db = TENANT_DATABASES.find((d) => d.binding === "HYPERDRIVE");
+  if (!db) throw new Error("scripts/tenant-databases.ts lists no HYPERDRIVE database.");
   return db;
 }
 
@@ -108,8 +108,16 @@ function wrangler(args: string[], input?: string): string {
 }
 
 async function main(): Promise<void> {
-  const mode = process.argv.includes("--prod") ? "prod" : process.argv.includes("--dev") ? "dev" : undefined;
-  if (!mode) throw new Error("Pass --dev (writes .dev.vars) or --prod (sets the production Worker's secret).");
+  const mode = process.argv.includes("--prod")
+    ? "prod"
+    : process.argv.includes("--staging")
+      ? "staging"
+      : process.argv.includes("--dev")
+        ? "dev"
+        : undefined;
+  if (!mode) {
+    throw new Error("Pass --dev (writes .dev.vars), --staging (.dev.vars and the staging Worker's secret) or --prod (the production Worker's secret).");
+  }
   const deployed = mode === "dev" ? undefined : DEPLOYED[mode];
   const target = chooseDatabase();
   const devVars = readVars(DEV_VARS);
@@ -121,11 +129,11 @@ async function main(): Promise<void> {
   }
   const owner = new URL(ownerString);
 
-  if (deployed) {
-    // Guard against pointing a deployed Worker at the dev branch by accident.
-    const dev = devVars[target.ownerUrlVar];
-    if (dev && new URL(dev).host === owner.host) {
-      throw new Error(`${target.ownerUrlVar} in ${deployed.file} is your dev branch. Put the deployed branch's owner string there.`);
+  if (mode === "prod") {
+    // Guard against pointing production at the staging branch by accident.
+    const staging = devVars[target.ownerUrlVar];
+    if (staging && new URL(staging).host === owner.host) {
+      throw new Error(`${target.ownerUrlVar} in ${DEPLOYED.prod.file} is your staging branch. Put the production branch's owner string there.`);
     }
   }
   console.log(`Database: ${describeTarget(owner)} (${target.binding}, ${mode})`);
@@ -165,22 +173,24 @@ async function main(): Promise<void> {
   }
   console.log(`Password set for ${ROLE}; signed in as it, with no BYPASSRLS.`);
 
-  if (!deployed) {
+  // The staging branch's password is shared with wrangler dev and the tests,
+  // so both --dev and --staging write it into .dev.vars.
+  if (mode !== "prod") {
     const localVar = localConnectionVar(target);
     setDevVar(localVar, local.toString());
     console.log(`Wrote ${localVar} to .dev.vars (wrangler dev and the tests connect with it).`);
-    return;
   }
+  if (!deployed) return;
 
-  // Production without Hyperdrive: the Worker's secret holds the string.
+  // A deployed Worker without Hyperdrive: its secret holds the string.
   if (!target.hyperdriveName) {
     const name = secretVar(target.binding);
     try {
-      wrangler(["secret", "put", name, "--env", deployed.env], local.toString());
+      wrangler(["secret", "put", name, ...deployed.envArgs], local.toString());
     } catch {
       throw new Error(`Wrangler couldn't set the secret ${name}. Deploy the Worker first, and check you are logged in (npx wrangler whoami).`);
     }
-    console.log(`Set the ${deployed.env} Worker's secret ${name}.`);
+    console.log(`Set the ${deployed.name} Worker's secret ${name}.`);
     return;
   }
 

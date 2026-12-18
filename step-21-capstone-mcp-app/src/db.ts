@@ -1,17 +1,15 @@
 // The Worker's one way into Neon, the business database. Auth stays in D1.
 //
-// THE TENANT ROUTER (step 7). A company's data is in one of two places
-// (TENANCY.md): the shared database, through the HYPERDRIVE binding, or, for
-// an enterprise company, its own Neon project, through its own
-// HYPERDRIVE_ENT_<NAME> binding. The tenant context says which (dbBinding,
-// from the company's D1 tenants row), and forTenant below picks that binding.
-// Both tiers then work the same way: one transaction, the company set for
-// that transaction only, row-level security on. Tools pass their context and
-// never look at the tier, so no tool knows, or needs to know, where its
-// company's data lives.
+// ONE SHARED DATABASE (TENANCY.md). Every Stockroom Inventory company's rows
+// live in the same Neon tables (the stockroom-inventory project), kept apart
+// by row-level security: one transaction, the company set for that
+// transaction only. The tenant context still carries the binding name (from
+// the company's D1 tenants row) and forTenant checks it, so a company that
+// isn't set up is refused rather than guessed. Tools pass their context and
+// never name a database.
 //
-// It connects through Cloudflare Hyperdrive (one config per database, in
-// wrangler.jsonc) as stockroom_app, the connector role: it can read and write
+// It connects through the HYPERDRIVE binding as stockroom_app, the connector
+// role: it can read and write
 // business rows, but it can't change the schema and it can't skip row-level
 // security. The owner role that runs migrations never serves a request.
 //
@@ -30,16 +28,15 @@
 // but anything that must not outlive our work has to be scoped to one
 // transaction (book lesson 19.9).
 //
-// THE EXCEPTION (steps 11 and 12): the Workers Free plan allows 10 Hyperdrive
-// configs and the earlier, still-live steps use them, so a database may have a
-// Worker secret instead, <binding>_URL. Since step 12 both do: HYPERDRIVE_URL and
-// HYPERDRIVE_ENT_RETAILER_URL. Each holds the same stockroom_app role's
-// connection string, on Neon's own pooler, which also pools in transaction
-// mode. Each call then pays for its own connection to that pooler, which
-// Hyperdrive would have kept warm. Everything below is the same either way.
+// THE EXCEPTION: the Workers Free plan allows 10 Hyperdrive configs, so the
+// database may have a Worker secret instead, HYPERDRIVE_URL, holding the
+// stockroom_app role's connection string on Neon's own pooler, which also
+// pools in transaction mode. Each call then pays for its own connection to
+// that pooler, which Hyperdrive would have kept warm. Everything below is the
+// same either way.
 //
-// Locally, `wrangler dev` and the tests use the same secrets, from .dev.vars,
-// pointing at the dev branches (see scripts/tenant-databases.ts).
+// Locally, `wrangler dev` and the tests use the same secret, from .dev.vars,
+// pointing at the staging branch (see scripts/tenant-databases.ts).
 import { env, tracing } from "cloudflare:workers";
 import { Client } from "pg";
 import type { ServiceIdentity } from "./service-identity";
@@ -53,16 +50,14 @@ export type Db = Client;
 // Tools pass their whole context.
 export type TenantContext = Pick<FullTenantContext, "orgId" | "dbBinding">;
 
-// The binding names the router accepts: the shared database, or one
-// enterprise company's. The same shapes the D1 tenants table allows.
-const DB_BINDING = /^HYPERDRIVE(?:_ENT_[A-Z0-9_]+)?$/;
+// The only binding this server accepts: the shared database.
+const SHARED_DB = "HYPERDRIVE";
 
-// Turns the context's binding name into that database's connection string:
-// its Hyperdrive's, or else its secret's. Fails closed: a name of the wrong
-// shape, or one with neither, is an error, never a fallback to the shared
-// database.
+// Turns the context's binding name into the database's connection string:
+// its Hyperdrive's, or else its secret's. Fails closed: any other name, or a
+// Worker with neither, is an error, never a fallback.
 function connectionStringFor(dbBinding: string): string {
-  if (!DB_BINDING.test(dbBinding))
+  if (dbBinding !== SHARED_DB)
     throw new Error("Unknown database binding for this company.");
   // Bindings and secrets are properties of env, looked up by name.
   const bindings = env as unknown as Record<string, unknown>;
@@ -97,13 +92,6 @@ function connectionStringFor(dbBinding: string): string {
 //   in the transaction, a second guard behind the tool's annotations.
 // - statement_timeout stops one slow query from holding a pooled connection
 //   (and the user) for long; it too ends with the transaction.
-// - hnsw.iterative_scan (step 8, migration 0009): once a search uses the
-//   HNSW index, it finds the nearest vectors of EVERY company in the database
-//   first and filters to this company after, so a small company beside a big
-//   one could get fewer passages than asked for, or none (a false
-//   abstention). Measured on the dev branch: 2 of 3 without it. strict_order
-//   keeps walking the graph until enough of this company's rows are found,
-//   in exact distance order. It changes nothing when the index isn't used.
 export async function forTenant<T>(
   ctx: TenantContext,
   fn: (db: Db) => Promise<T>,
@@ -140,7 +128,7 @@ export async function forTenant<T>(
         // pooled connection never keeps it. The name is a fixed constant.
         if (options.as) await db.query(`SET LOCAL ROLE ${options.as.dbRole}`);
         await db.query(
-          "SELECT set_config('app.tenant_id', $1, true), set_config('statement_timeout', '5000', true), set_config('hnsw.iterative_scan', 'strict_order', true)",
+          "SELECT set_config('app.tenant_id', $1, true), set_config('statement_timeout', '5000', true)",
           [ctx.orgId],
         );
         const result = await fn(db);
@@ -161,16 +149,14 @@ export async function forTenant<T>(
   });
 }
 
-// STOCKROOM'S OWN RECORDS ABOUT A COMPANY (step 20, migration 0020).
+// STOCKROOM'S OWN RECORDS ABOUT A COMPANY (db/migrations/0004_billing.sql).
 //
 // A company's plan, its Checkout sessions and the Stripe events already
 // processed are Stockroom's records about its customer, not the customer's
-// business data, so they live in the shared database for every company,
-// enterprise ones too. forSharedRecords is forTenant aimed there: the same
-// transaction, the same company setting, the same row-level security. Only
-// the router (this file) names the database, so billing code never does.
-const SHARED_DB = "HYPERDRIVE";
-
+// business data. forSharedRecords is forTenant for code that has a company ID
+// but no tenant context (the Stripe webhook): the same transaction, the same
+// company setting, the same row-level security. Only this file names the
+// database, so billing code never does.
 export function forSharedRecords<T>(
   orgId: string,
   fn: (db: Db) => Promise<T>,
@@ -179,7 +165,7 @@ export function forSharedRecords<T>(
   return forTenant({ orgId, dbBinding: SHARED_DB }, fn, options);
 }
 
-// THE ONE QUERY WITH NO COMPANY SET (step 20, migration 0020).
+// THE ONE QUERY WITH NO COMPANY SET (db/migrations/0004_billing.sql).
 //
 // Stripe's webhook arrives with no signed-in user, so it has no company to
 // pass to forTenant, and under forced row-level security the connector sees
@@ -194,10 +180,10 @@ export function forSharedRecords<T>(
 //   COMMIT                                              -- most that ID's rows
 //
 // No tenant is set, so no company policy matches; the role's own policies
-// (0020) show only rows whose session or subscription ID is the lookup key,
+// (0004) show only rows whose session or subscription ID is the lookup key,
 // and only their org_id and ID columns. Read-only, like any lookup. The
 // caller then sets the company it found (forSharedRecords) before it changes
-// anything. Always the shared database, where the billing tables are.
+// anything.
 export async function forLookup<T>(as: ServiceIdentity, lookupKey: string, fn: (db: Db) => Promise<T>): Promise<T> {
   const dbBinding = SHARED_DB;
   // An empty key would match nothing anyway, but say so rather than connect.

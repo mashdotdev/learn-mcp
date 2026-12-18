@@ -3,7 +3,7 @@
 //   /choose-company  pick a company (only for people in more than one)
 //   /consent         allow or deny the AI app
 // and, outside the connection flow:
-//   /accept-invitation  join a company an admin invited you to (step 7)
+//   /accept-invitation  join a company a manager invited you to (step 7)
 //   /plans              the three plans and how to upgrade (step 20)
 //   /billing/done       where Stripe Checkout sends a payer back (step 20)
 //
@@ -16,10 +16,10 @@ import { SCOPE_DESCRIPTIONS } from "./scopes";
 
 const PAGES: Record<string, { title: string; body: string; script: string }> = {
   "/sign-in": {
-    title: "Sign in to Stockroom",
+    title: "Sign in to Stockroom Inventory",
     body: `
-      <h1>Sign in to Stockroom</h1>
-      <p class="muted">to connect your AI app to your Stockroom sales data.</p>
+      <h1>Sign in to Stockroom Inventory</h1>
+      <p class="muted">to connect your AI app to your Stockroom Inventory stock, suppliers and purchase orders.</p>
       <form id="form">
         <label id="name-row" hidden>Name <input name="name" autocomplete="name" maxlength="100"></label>
         <label>Email <input name="email" type="email" autocomplete="email" required></label>
@@ -75,7 +75,7 @@ const PAGES: Record<string, { title: string; body: string; script: string }> = {
   "/consent": {
     title: "Allow access?",
     body: `
-      <h1>Allow <span id="client">this app</span> to use Stockroom?</h1>
+      <h1>Allow <span id="client">this app</span> to use Stockroom Inventory?</h1>
       <p class="muted">In the company you chose, until you disconnect it, it will be able to:</p>
       <ul id="scopes"></ul>
       <p id="identity"></p>
@@ -133,23 +133,23 @@ const PAGES: Record<string, { title: string; body: string; script: string }> = {
   },
   // Step 20: the plans page that every "limit reached" or "no plan" message
   // links to. It only describes the plans: payment starts from the chat
-  // (upgrade_plan, for an admin), which creates a Checkout session on the
+  // (upgrade_plan, for a manager), which creates a Checkout session on the
   // server for the signed-in company, never from a page anyone could open.
   "/plans": {
-    title: "Stockroom plans",
+    title: "Stockroom Inventory plans",
     body: `
-      <h1>Stockroom plans</h1>
+      <h1>Stockroom Inventory plans</h1>
       <p class="muted">Prices are per company, per month. Limits reset on the 1st of each month (UTC).</p>
       <table>
-        <tr><th>Plan</th><th>Price</th><th>Tool calls</th><th>AI searches</th><th>Report-months</th><th>Import rows</th></tr>
+        <tr><th>Plan</th><th>Price</th><th>Tool calls</th><th>Import rows</th></tr>
         ${Object.values(PLANS)
           .map(
             (p) =>
-              `<tr><td>${p.name}${p.trialDays ? ` (${p.trialDays}-day trial)` : ""}${p.dedicatedDatabase ? " with its own database" : ""}</td><td>${formatPrice(p)}</td><td>${p.limits.toolCalls.toLocaleString("en-US")}</td><td>${p.limits.aiSearches.toLocaleString("en-US")}</td><td>${p.limits.reportMonths}</td><td>${p.limits.importRows.toLocaleString("en-US")}</td></tr>`,
+              `<tr><td>${p.name}${p.trialDays ? ` (${p.trialDays}-day trial)` : ""}</td><td>${formatPrice(p)}</td><td>${p.limits.toolCalls.toLocaleString("en-US")}</td><td>${p.limits.importRows.toLocaleString("en-US")}</td></tr>`,
           )
           .join("")}
       </table>
-      <p>To upgrade, an admin of your company asks the AI app: <em>"Upgrade Stockroom to the Team plan."</em> Stockroom opens a secure Stripe Checkout page in your browser. Card details go only to Stripe, never through the chat.</p>`,
+      <p>To upgrade, a manager of your company asks the AI app: <em>"Upgrade Stockroom Inventory to the Team plan."</em> Stockroom opens a secure Stripe Checkout page in your browser. Card details go only to Stripe, never through the chat.</p>`,
     script: "",
   },
   "/billing/done": {
@@ -160,16 +160,16 @@ const PAGES: Record<string, { title: string; body: string; script: string }> = {
       <p class="muted">You can close this tab and go back to your chat. Ask "what plan are we on?" to check.</p>`,
     script: "",
   },
-  // Step 7: where an invitee accepts an invitation an admin made with the
-  // invite_member tool (the admin sends them this link; the server sends no
+  // Step 7: where an invitee accepts an invitation a manager made with the
+  // invite_member tool (the manager sends them this link; the server sends no
   // email). The person signs in here, in their browser, and accepting goes
   // through Better Auth's own organization endpoints with all their checks:
   // the signed-in email must be the invited one, and it must be verified
   // (requireEmailVerificationOnInvitation in src/auth.ts). See TENANCY.md.
   "/accept-invitation": {
-    title: "Join a company on Stockroom",
+    title: "Join a company on Stockroom Inventory",
     body: `
-      <h1>Join a company on Stockroom</h1>
+      <h1>Join a company on Stockroom Inventory</h1>
       <div id="signin" hidden>
         <p class="muted">Sign in with the email address the invitation was sent to.</p>
         <form id="form">
@@ -193,7 +193,7 @@ const PAGES: Record<string, { title: string; body: string; script: string }> = {
       const errorBox = document.getElementById("error");
       async function load() {
         errorBox.textContent = "";
-        if (!invitationId) return finish("This link has no invitation in it. Ask the admin who invited you for the full link.");
+        if (!invitationId) return finish("This link has no invitation in it. Ask the manager who invited you for the full link.");
         const session = await fetch("/api/auth/get-session").then((r) => (r.ok ? r.json() : null)).catch(() => null);
         if (!session || !session.user) return show("signin");
         const res = await fetch("/api/auth/organization/get-invitation?id=" + encodeURIComponent(invitationId));

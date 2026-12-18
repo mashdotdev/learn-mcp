@@ -1,10 +1,10 @@
 // Applies the same numbered migrations (db/migrations/) to every tenant
-// database: the shared one and each enterprise company's own (listed in
-// scripts/tenant-databases.ts). Every database must end up with the same
+// database listed in scripts/tenant-databases.ts (Stockroom Inventory has
+// one, the shared database). Every database must end up with the same
 // schema, or a tool that works for one company breaks for another.
 //
-//   npm run db:migrate:all           every dev branch (owner strings from .dev.vars)
-//   npm run db:migrate:all:prod      every deployed branch (from .dev.vars.prod)
+//   npm run db:migrate:all           the staging branch (owner strings from .dev.vars)
+//   npm run db:migrate:all:prod      the production branch (from .dev.vars.prod)
 //   add -- --status                  list applied and pending files, change nothing
 //
 // It runs scripts/migrate.ts once per database, with that database's owner

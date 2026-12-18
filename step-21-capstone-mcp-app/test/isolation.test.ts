@@ -56,25 +56,33 @@ async function rpc(
 const callTool = (token: string, name: string, args: Record<string, unknown>) =>
   rpc(token, "tools/call", { name, arguments: args }, name);
 
-describe("list_company_members is for admins only", () => {
-  it("lists the company's members for an admin", async () => {
-    const admin = await connectNewUser("Ada Admin");
-    const reply = await callTool(admin.token, "list_company_members", {});
+describe("roles: manager and staff", () => {
+  it("lists the company's members, with the creator as its manager", async () => {
+    const manager = await connectNewUser("Ada Manager");
+    const reply = await callTool(manager.token, "list_company_members", {});
     expect(reply.result?.isError).toBeFalsy();
     expect(reply.result?.structuredContent?.members).toEqual([
-      expect.objectContaining({ name: "Ada Admin", email: admin.email, role: "admin" }),
+      expect.objectContaining({ name: "Ada Manager", email: manager.email, role: "manager" }),
     ]);
   });
 
-  it("refuses a member with a clear 403-style error, from their very next call", async () => {
-    const user = await connectNewUser("Mo Member");
+  it("lets staff see who is in the company (NOTES.md section 3)", async () => {
+    const user = await connectNewUser("Sam Staff");
+    await setRole(user, "staff");
+    const reply = await callTool(user.token, "list_company_members", {});
+    expect(reply.result?.isError).toBeFalsy();
+    expect(reply.result?.structuredContent?.members).toEqual([expect.objectContaining({ email: user.email, role: "staff" })]);
+  });
+
+  it("refuses staff a manager tool with a clear 403-style error, from their very next call", async () => {
+    const user = await connectNewUser("Mo Demoted");
     // Demoted after connecting, with the same token: the role is read on
     // every request, so the change applies immediately.
-    await setRole(user, "member");
-    const reply = await callTool(user.token, "list_company_members", {});
+    await setRole(user, "staff");
+    const reply = await callTool(user.token, "invite_member", { email: "someone@example.com" });
     expect(reply.result?.isError).toBe(true);
     expect(reply.result?.content?.[0]?.text).toContain("Forbidden (403)");
-    expect(reply.result?.content?.[0]?.text).toContain("only company admins");
+    expect(reply.result?.content?.[0]?.text).toContain("only company managers");
     expect(reply.result?.structuredContent).toBeUndefined();
   });
 });

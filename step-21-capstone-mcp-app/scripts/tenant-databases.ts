@@ -1,28 +1,26 @@
-// Every Neon database this server's companies live in: the shared one, and
-// one per enterprise company (see TENANCY.md). The Worker doesn't read this
-// file. It routes with the database binding named in the company's D1
-// tenants row. The scripts and tests read it to know which databases exist:
-//   - db:migrate:all applies the same numbered migrations to every one,
-//   - db:connector --tenant <binding> sets that database's connector password
-//     and its Hyperdrive config or Worker secret,
-//   - vitest.config.ts passes each binding's local connection string to the
-//     tests.
+// The Neon database Stockroom Inventory's companies live in, and the
+// environments the scripts can aim at. The Worker doesn't read this file. The
+// scripts and tests do:
+//   - db:migrate:all applies the numbered migrations to every database here,
+//   - db:connector sets the database's connector password and the Worker
+//     secret (or local variable) that holds its connection string,
+//   - vitest.config.ts passes the local connection string to the tests.
 //
-// No connection strings here: this file is committed. Each database's owner
-// string lives only in a git-ignored file, under the variable named by
-// ownerUrlVar: .dev.vars for the dev branches, .dev.vars.prod for the
-// deployed ones (see .dev.vars.example).
+// One database, the shared one (TENANCY.md): every company's rows sit in the
+// same tables under row-level security. The enterprise tier, with a database
+// of its own per company, was left out (NOTES.md section 7). The list shape
+// stays, so adding one later is one entry here plus its binding.
 //
-// To add an enterprise company's database: add an entry here, a matching
-// Hyperdrive binding in wrangler.jsonc (unless it uses a secret), its owner strings in both files, then
-// run db:migrate:all and db:connector for it.
+// No connection strings here: this file is committed. The owner string lives
+// only in a git-ignored file, under the variable named by ownerUrlVar:
+// .dev.vars for the staging branch, .dev.vars.prod for production (see
+// .dev.vars.example).
 
 export interface TenantDatabase {
-  // The name in the D1 tenants row, and the Hyperdrive binding in
-  // wrangler.jsonc if it has one. Shared: HYPERDRIVE. Enterprise:
-  // HYPERDRIVE_ENT_<NAME>, the only other shape the D1 tenants table accepts.
+  // The name in the D1 tenants row: HYPERDRIVE, the only one the server
+  // accepts (src/tenant.ts).
   binding: string;
-  tier: "shared" | "enterprise";
+  tier: "shared";
   // The owner's connection string's variable, in .dev.vars and .dev.vars.prod.
   ownerUrlVar: string;
   // The Hyperdrive config's name in Cloudflare. Left out when the database is
@@ -32,18 +30,13 @@ export interface TenantDatabase {
 
 export const TENANT_DATABASES: TenantDatabase[] = [
   {
+    // Neon project stockroom-inventory: branch staging (.dev.vars) and
+    // branch production (.dev.vars.prod). No Hyperdrive config: the free
+    // plan's 10 are used by the earlier steps, so a Worker secret holds the
+    // connector string.
     binding: "HYPERDRIVE",
     tier: "shared",
     ownerUrlVar: "DATABASE_URL",
-    // No Hyperdrive config: the free plan's 10 are used by steps 6 to 11.
-  },
-  {
-    // Stockroom's large retailer: its own Neon project, learn-mcp-ent-retailer-2
-    // from step 15 (learn-mcp-ent-retailer, used by steps 7 to 14, is at the
-    // free plan's 10 branches). No Hyperdrive config either.
-    binding: "HYPERDRIVE_ENT_RETAILER",
-    tier: "enterprise",
-    ownerUrlVar: "DATABASE_URL_ENT_RETAILER",
   },
 ];
 
@@ -56,18 +49,19 @@ export const secretVar = (binding: string) => `${binding}_URL`;
 export const localConnectionVar = (db: TenantDatabase) =>
   db.hyperdriveName ? `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${db.binding}` : secretVar(db.binding);
 
-// Step 18 split the Worker into environments, each with its own D1 and Neon
-// branches. Step 21 keeps only dev and production (no staging), to use as few
-// free-plan slots as possible. A script run with --remote works on the one
-// deployed environment, production (what `npm run deploy` publishes), and
-// reads its D1 and its owner strings, never a mix of two. --local is wrangler
-// dev's local D1 with the dev branches' owner strings from .dev.vars.
+// Two deployed environments, each with its own D1 and Neon branch:
+//   staging      the top-level Worker, learn-mcp-step-21 (npm run deploy)
+//   production   env.production, learn-mcp-step-21-production
+// A script run with --remote works on staging unless given --env production,
+// and reads that environment's D1 and owner strings, never a mix of two.
+// --local is wrangler dev's local D1, with the staging branch from .dev.vars.
 const DEPLOYED_ENVIRONMENTS = {
-  production: { d1: "learn-mcp-step-21-auth-production", varsFile: ".dev.vars.prod" },
+  staging: { d1: "learn-mcp-step-21-auth", envArgs: [], varsFile: ".dev.vars" },
+  production: { d1: "learn-mcp-step-21-auth-production", envArgs: ["--env", "production"], varsFile: ".dev.vars.prod" },
 } as const;
 
 export interface ScriptTarget {
-  // A label for messages: "local" or "production".
+  // A label for messages: "local", "staging" or "production".
   name: string;
   // The arguments that pick the D1 database for `wrangler d1 execute`.
   d1Args: string[];
@@ -78,8 +72,8 @@ export interface ScriptTarget {
 export function scriptTarget(where: "--remote" | "--local"): ScriptTarget {
   if (where === "--local") return { name: "local", d1Args: ["learn-mcp-step-21-auth", "--local"] };
   const i = process.argv.indexOf("--env");
-  const name = i === -1 ? "production" : process.argv[i + 1];
-  if (name !== "production") throw new Error("--env must be production (step 21 has no staging).");
+  const name = i === -1 ? "staging" : process.argv[i + 1];
+  if (name !== "staging" && name !== "production") throw new Error("--env must be staging or production.");
   const env = DEPLOYED_ENVIRONMENTS[name];
-  return { name, d1Args: [env.d1, "--remote", "--env", name], varsFile: env.varsFile };
+  return { name, d1Args: [env.d1, "--remote", ...env.envArgs], varsFile: env.varsFile };
 }

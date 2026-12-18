@@ -17,13 +17,13 @@ export function formatMonth(isoMonth: string, locale?: string): string {
   return new Intl.DateTimeFormat(locale, { month: "short", year: "numeric", timeZone: "UTC" }).format(date);
 }
 
-// Today as YYYY-MM-DD in UTC, the day create_order uses when no date is given.
+// Today as YYYY-MM-DD in UTC, the day a form fills in when no date is given.
 export function todayUtc(now = new Date()): string {
   return now.toISOString().slice(0, 10);
 }
 
 // 1234.5 -> "1,234.50". Money from the tools has no currency attached
-// (list_orders totals are in the company's currency), so the widget shows
+// (amounts are in the company's currency, from its settings), so the widget shows
 // the amount only.
 export function formatAmount(value: number, locale?: string): string {
   return new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value);

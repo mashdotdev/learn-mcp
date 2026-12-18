@@ -1,12 +1,14 @@
-// Creates Stockroom's three plans in Stripe, in TEST MODE only (step 20).
+// Creates Stockroom Inventory's three plans in Stripe, in TEST MODE only.
 //
 //   npm run stripe:setup
 //
 // For each plan in src/plans.ts it makes sure Stripe has:
-//   - a Product with a fixed ID (stockroom_starter, stockroom_team,
-//     stockroom_enterprise), so running this twice never makes duplicates;
+//   - a Product with a fixed ID (stockroom_inventory_starter,
+//     stockroom_inventory_team, stockroom_inventory_business), so running this twice
+//     never makes duplicates, and none collides with step 20's products in the
+//     same Stripe test account;
 //   - an active monthly Price in USD with the plan's lookup key
-//     (stockroom_<plan>_monthly), which is how the Worker finds the Price
+//     (stockroom_inventory_<plan>_monthly), which is how the Worker finds the Price
 //     (src/billing.ts). If the amount changed, a new Price takes over the
 //     lookup key, and the old one stops being offered (Stripe never edits a
 //     Price's amount).
@@ -39,19 +41,19 @@ if (!/^[sr]k_test_/.test(key)) {
 const stripe = new Stripe(key, { appInfo: { name: "learn-mcp-step-21 setup" } });
 
 for (const plan of Object.values(PLANS)) {
-  const productId = `stockroom_${plan.id}`;
+  const productId = `stockroom_inventory_${plan.id}`;
   let product: Stripe.Product;
   try {
     product = await stripe.products.retrieve(productId);
-    if (product.name !== `Stockroom ${plan.name}` || !product.active) {
-      product = await stripe.products.update(productId, { name: `Stockroom ${plan.name}`, active: true });
+    if (product.name !== `Stockroom Inventory ${plan.name}` || !product.active) {
+      product = await stripe.products.update(productId, { name: `Stockroom Inventory ${plan.name}`, active: true });
     }
   } catch (err) {
     if ((err as { code?: string }).code !== "resource_missing") throw err;
     product = await stripe.products.create({
       id: productId,
-      name: `Stockroom ${plan.name}`,
-      description: `Stockroom sales assistant, ${plan.name} plan, per company per month.`,
+      name: `Stockroom Inventory ${plan.name}`,
+      description: `Stockroom Inventory, ${plan.name} plan, per company per month.`,
     });
   }
 

@@ -5,41 +5,31 @@
 // through row-level security: a role that can skip RLS, a table that isn't
 // forced, a policy missing a clause or open to everyone, and the routes RLS
 // never covers (TRUNCATE, SECURITY DEFINER functions, views and materialized
-// views). The data matrix (data-matrix.test.ts) shows what happens; this file
+// views). The cross-tenant suite (tenancy/) shows what happens; this file
 // shows why, and catches mistakes that don't leak any rows yet.
 //
-// Runs against your step-20-dev branch; skipped without a DATABASE_URL.
+// Every table a later migration adds (products, suppliers, purchase orders
+// and the rest, prompt 4) goes into BUSINESS_TABLES, or the last test fails.
+//
+// Runs against the staging branch; skipped without a DATABASE_URL.
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { withOwnerDb } from "./owner-db";
 
 const CONNECTOR = "stockroom_app";
 const BUSINESS_TABLES = [
-  "categories",
-  "customers",
-  "products",
-  "orders",
-  "order_items",
   "company_settings",
-  "company_playbook",
-  "policy_documents",
-  "policy_passages",
-  "imports",
-  "import_rows",
-  "reports",
-  // Step 15: the events outbox.
-  "event_outbox",
-  // Step 18: the audit log of tool calls.
+  // The audit log of tool calls.
   "audit_log",
-  // Step 20: each company's plan, its Checkout sessions, the Stripe events done.
+  // Billing: each company's plan, its Checkout sessions, the Stripe events done.
   "company_plans",
   "checkout_sessions",
   "stripe_events",
 ];
-// Step 20: the Stripe webhook's service role (migration 0020) may look up one
+// The Stripe webhook's service role (migration 0004) may look up one
 // session's or one subscription's company, by the ID set for its transaction.
 const LOOKUP_RULE = /= current_setting\('app\.lookup_key'::text, true\)/;
-const SERVICE_ROLES = ["{stockroom_sweeper}", "{stockroom_billing}"];
+const SERVICE_ROLES = ["{stockroom_billing}"];
 // The policy condition every business table must have, in both clauses.
 const COMPANY_RULE = /org_id = current_setting\('app\.tenant_id'::text, true\)/;
 
@@ -96,26 +86,18 @@ describe.skipIf(!env.DATABASE_URL)("role check", () => {
        FROM pg_policies WHERE schemaname = 'public' AND tablename = ANY($1)`,
       [BUSINESS_TABLES],
     );
-    // Step 18: the outbox sweeper's service role (migration 0017) has its own
-    // policy on event_outbox, the same company rule, and none anywhere else.
-    // It can't widen the connector's access: the connector doesn't inherit
-    // that role (checked below).
-    const sweeper = policies.filter((p) => p.roles === "{stockroom_sweeper}");
-    expect(sweeper.map((p) => p.tablename)).toEqual(BUSINESS_TABLES.includes("event_outbox") ? ["event_outbox"] : []);
-    for (const p of sweeper) {
-      expect(p.qual).toMatch(COMPANY_RULE);
-      expect(p.with_check).toMatch(COMPANY_RULE);
-    }
-    // Step 20: the billing role's two lookups, read-only, each limited to the
-    // one ID set for the transaction. No company rule: there is no company
-    // yet when the webhook arrives (src/db.ts forLookup).
+    // The billing role's two lookups, read-only, each limited to the one ID
+    // set for the transaction. No company rule: there is no company yet when
+    // the webhook arrives (src/db.ts forLookup). It can't widen the
+    // connector's access: the connector doesn't inherit that role (checked
+    // below).
     const billing = policies.filter((p) => p.roles === "{stockroom_billing}");
     expect(billing.map((p) => p.tablename).sort()).toEqual(["checkout_sessions", "company_plans"]);
     for (const p of billing) {
       expect(p.cmd, p.tablename).toBe("SELECT");
       expect(p.qual, p.tablename).toMatch(LOOKUP_RULE);
     }
-    for (const role of ["stockroom_sweeper", "stockroom_billing"]) {
+    for (const role of ["stockroom_billing"]) {
       const inherits = await query<{ inherit_option: boolean }>(
         `SELECT a.inherit_option FROM pg_auth_members a
          WHERE a.roleid = (SELECT oid FROM pg_roles WHERE rolname = $2)
@@ -181,7 +163,7 @@ describe.skipIf(!env.DATABASE_URL)("role check", () => {
     expect(views).toEqual([]);
   });
 
-  it("grants the connector only the business tables and the shared demo spreadsheet", async () => {
+  it("grants the connector only the business tables and the plan catalogue", async () => {
     const readable = await query<{ name: string }>(
       `SELECT n.nspname || '.' || c.relname AS name
        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -190,11 +172,9 @@ describe.skipIf(!env.DATABASE_URL)("role check", () => {
        ORDER BY 1`,
       [CONNECTOR],
     );
-    expect(readable.map((r) => r.name)).toEqual([
-      // No org_id: the same for everyone. Step 20's plan catalogue
-      // (read-only) and step 5's flat spreadsheet.
-      ...[...BUSINESS_TABLES.map((t) => `public.${t}`), "public.plans"].sort(),
-      "staging.flat_sales",
-    ]);
+    expect(readable.map((r) => r.name)).toEqual(
+      // plans has no org_id: the same for everyone, and read-only.
+      [...BUSINESS_TABLES.map((t) => `public.${t}`), "public.plans"].sort(),
+    );
   });
 });

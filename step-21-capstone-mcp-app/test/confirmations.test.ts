@@ -1,8 +1,8 @@
-// Confirmations for destructive tools (step 18, SECURITY.md risk 1).
+// Confirmations for destructive tools (SECURITY.md risk 1).
 //
 // remove_member is the tool under test: it needs only D1, so these tests run
 // without Neon. Every confirmed tool goes through the same confirmFirst()
-// (src/confirm.ts); the other six are covered by their own tests through
+// (src/confirm.ts); the others are covered by their own tests through
 // test/mcp.ts, which plays a user who confirms.
 //
 // Each refusal is checked two ways: the reply says why, and the member is
@@ -74,7 +74,7 @@ async function call(
 const accepted = (word: string) => ({ [CONFIRM_KEY]: { action: "accept", content: { [CONFIRM_KEY]: word } } });
 const textOf = (r: Reply) => r.result?.content?.map((c) => c.text).join("\n") ?? "";
 
-async function addMember(orgId: string, userId: string, role = "member") {
+async function addMember(orgId: string, userId: string, role = "staff") {
   await env.AUTH_DB.prepare(`insert into "member" ("id", "organizationId", "userId", "role", "createdAt") values (?, ?, ?, ?, ?)`)
     .bind(crypto.randomUUID(), orgId, userId, role, new Date().toISOString())
     .run();
@@ -84,16 +84,17 @@ async function isMember(orgId: string, userId: string): Promise<boolean> {
   return row !== null;
 }
 
-// An admin with a fresh member to remove.
+// A manager with a fresh staff member to remove. (Called "admin" in these
+// tests for short: the manager role holds the admin rights.)
 async function adminWithMember(name: string): Promise<{ admin: Connection; target: Connection }> {
-  const [admin, target] = await Promise.all([connectNewUser(`${name} Admin`), connectNewUser(`${name} Target`)]);
+  const [admin, target] = await Promise.all([connectNewUser(`${name} Manager`), connectNewUser(`${name} Target`)]);
   await addMember(admin.orgId, target.userId);
   return { admin, target };
 }
 
 // A token for `who` in `company`, after adding them to it: what they would
 // get by connecting and choosing that company. Signed with the server's key.
-async function tokenIn(who: Connection, company: Connection, role = "admin"): Promise<string> {
+async function tokenIn(who: Connection, company: Connection, role = "manager"): Promise<string> {
   await addMember(company.orgId, who.userId, role);
   const claims = JSON.parse(atob(who.token.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/")));
   const { token } = await createAuth(env).api.signJWT({ body: { payload: { ...claims, [ORG_CLAIM]: company.orgId } } });
@@ -117,7 +118,7 @@ describe("form confirmation (input_required)", () => {
     const ask = first.result?.inputRequests?.[CONFIRM_KEY];
     expect(ask?.method).toBe("elicitation/create");
     expect(ask?.params.mode).toBe("form");
-    expect(ask?.params.message).toContain(`Remove ${target.email.toLowerCase()} (member) from this company`);
+    expect(ask?.params.message).toContain(`Remove ${target.email.toLowerCase()} (staff) from this company`);
     // One plain text field, the word to type: never a password, token or
     // payment detail (spec: those need URL mode).
     expect(ask?.params.requestedSchema).toEqual({
@@ -134,7 +135,7 @@ describe("form confirmation (input_required)", () => {
     const requestState = await askToRemove(admin, target);
     const done = await call(admin.token, "remove_member", { email: target.email }, { requestState, inputResponses: accepted(target.email.toUpperCase()) });
     expect(done.result?.isError).toBeFalsy();
-    expect(done.result?.structuredContent).toEqual({ email: target.email.toLowerCase(), role: "member" });
+    expect(done.result?.structuredContent).toEqual({ email: target.email.toLowerCase(), role: "staff" });
     expect(await isMember(admin.orgId, target.userId)).toBe(false);
   });
 
@@ -242,8 +243,8 @@ describe("refused retries: the state is missing, changed, expired or someone els
   });
 
   it("asks nobody to confirm what they aren't allowed to do", async () => {
-    const { admin, target } = await adminWithMember("Member");
-    await setRole(admin, "member");
+    const { admin, target } = await adminWithMember("Staff");
+    await setRole(admin, "staff");
     const reply = await call(admin.token, "remove_member", { email: target.email });
     expect(reply.result?.resultType).not.toBe("input_required");
     expect(textOf(reply)).toContain("Forbidden (403)");
@@ -254,20 +255,20 @@ describe("refused retries: the state is missing, changed, expired or someone els
 // its two rounds, so the confirmed round re-checks who the user is NOW. A
 // valid seal never stands in for a current role.
 describe("authority at run time: removed or demoted between asking and confirming", () => {
-  it("refuses the confirmed call of an admin demoted meanwhile", async () => {
+  it("refuses the confirmed call of a manager demoted meanwhile", async () => {
     const { admin, target } = await adminWithMember("Demoted Mid");
     const requestState = await askToRemove(admin, target);
-    await setRole(admin, "member");
+    await setRole(admin, "staff");
     const reply = await call(admin.token, "remove_member", { email: target.email }, { requestState, inputResponses: accepted(target.email) });
     expect(textOf(reply)).toContain("Forbidden (403)");
     expect(await isMember(admin.orgId, target.userId)).toBe(true);
   });
 
-  it("refuses the confirmed call of an admin removed meanwhile, at the door", async () => {
+  it("refuses the confirmed call of a manager removed meanwhile, at the door", async () => {
     const { admin, target } = await adminWithMember("Removed Mid");
-    // A second admin, so the company keeps one.
+    // A second manager, so the company keeps one.
     const other = await connectNewUser("Removed Mid Other");
-    await addMember(admin.orgId, other.userId, "admin");
+    await addMember(admin.orgId, other.userId, "manager");
     const token = (await confirmLater(admin.token, { email: target.email })).result?.structuredContent?.confirmation_token;
     await env.AUTH_DB.prepare(`delete from "member" where "userId" = ? and "organizationId" = ?`).bind(admin.userId, admin.orgId).run();
     const reply = await confirmLater(admin.token, { email: target.email, confirmation_token: token, confirm: target.email });
@@ -278,19 +279,18 @@ describe("authority at run time: removed or demoted between asking and confirmin
 });
 
 // The other request kinds a removed member might still try with a token they
-// hold: task and event methods are refused at the same door as tools.
-describe("authority at run time: a removed member's tasks/* and events/* calls", () => {
+// hold: listing and reading are refused at the same door as tools.
+describe("authority at run time: a removed member's other calls", () => {
   it("refuses every one with 403, whatever it names", async () => {
     const { admin } = await adminWithMember("Leaver");
     const leaver = await connectNewUser("Leaver Two");
-    const token = await tokenIn(leaver, admin, "member");
+    const token = await tokenIn(leaver, admin, "staff");
     await env.AUTH_DB.prepare(`delete from "member" where "userId" = ? and "organizationId" = ?`).bind(leaver.userId, admin.orgId).run();
-    const taskId = crypto.randomUUID();
     for (const [method, params, name] of [
-      ["tasks/get", { taskId }, taskId],
-      ["tasks/cancel", { taskId }, taskId],
-      ["events/poll", { subscriptions: [] }, undefined],
-      ["events/subscribe", { name: "order.created", arguments: {} }, "order.created"],
+      ["tools/list", {}, undefined],
+      ["resources/list", {}, undefined],
+      ["resources/read", { uri: "ui://stockroom/plan-usage.html" }, "ui://stockroom/plan-usage.html"],
+      ["tools/call", { name: "list_my_companies", arguments: {} }, "list_my_companies"],
     ] as const) {
       const response = await exports.default.fetch("http://example.com/mcp", {
         method: "POST",
@@ -326,7 +326,7 @@ describe("two-call fallback, for clients without form elicitation", () => {
       confirmation_required: true,
       confirm_word: target.email.toLowerCase(),
       confirmation_token: expect.stringMatching(/^v1\./),
-      summary: expect.stringContaining(`Remove ${target.email.toLowerCase()} (member)`),
+      summary: expect.stringContaining(`Remove ${target.email.toLowerCase()} (staff)`),
     });
     expect(await isMember(admin.orgId, target.userId)).toBe(true);
   });

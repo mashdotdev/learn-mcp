@@ -7,12 +7,12 @@
 // Auth's own database adapter, the same layer its endpoints use, and do the
 // endpoints' checks themselves:
 //   - the company is always ctx.orgId, from the tenant context, never input;
-//   - the caller must be an admin of it, checked by the tool before calling
+//   - the caller must be a manager of it, checked by the tool before calling
 //     anything here, from the role read on this very request.
 // Accepting an invitation is different: the invitee does that in a browser,
 // signed in, on the server's /accept-invitation page, which does use the
 // plugin's endpoint and all of its checks (see TENANCY.md for the limit).
-import type { Auth } from "./auth";
+import type { Auth, Role } from "./auth";
 import type { TenantContext } from "./tenant";
 
 // Better Auth's organization plugin default: an invitation lasts 48 hours.
@@ -74,7 +74,7 @@ export async function inviteMember(
   auth: Auth,
   ctx: TenantContext,
   email: string,
-  role: "member" | "admin",
+  role: Role,
 ): Promise<InviteResult> {
   const adapter = await adapterOf(auth);
   const address = email.trim().toLowerCase();
@@ -157,8 +157,8 @@ export async function removeMember(auth: Auth, ctx: TenantContext, email: string
     ],
   });
   if (!member) return { ok: false, reason: "not_found" };
-  // An admin can't remove themselves, so a company can't lose its last admin
-  // this way (the caller is an admin, so another admin always remains).
+  // A manager can't remove themselves, so a company can't lose its last manager
+  // this way (the caller is a manager, so another manager always remains).
   if (member.userId === ctx.userId) return { ok: false, reason: "self" };
 
   await adapter.delete({ model: "member", where: [{ field: "id", value: member.id }] });

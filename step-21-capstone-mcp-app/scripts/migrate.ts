@@ -4,15 +4,15 @@
 //   npm run db:migrate     apply every file that hasn't run yet
 //   npm run db:status      list each file as applied or pending, change nothing
 //
-// The database comes from DATABASE_URL, read from .dev.vars (your step-20-dev
-// branch). A DATABASE_URL already set in the environment wins over .dev.vars,
-// which is how you aim it at another branch, such as step-20 before a deploy.
+// The database comes from DATABASE_URL, read from .dev.vars (the staging
+// branch of stockroom-inventory). A DATABASE_URL already set in the environment wins over .dev.vars,
+// which is how you aim it at another branch (db:migrate:all:prod does this for production).
 //
 // Runs in Node, not the Worker: Node 24 strips the TypeScript types itself,
 // so there is no build step and no extra dependency.
 //
 // Rules for migration files:
-// - Name them NNNN_short_name.sql (e.g. 0001_flat_sales.sql). They run in
+// - Name them NNNN_short_name.sql (e.g. 0001_connector_role.sql). They run in
 //   that numeric order.
 // - Never edit a file that has already run. Write a new one instead. The
 //   runner stores each file's checksum and stops if an applied file changed,

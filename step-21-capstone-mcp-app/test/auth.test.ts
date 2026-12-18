@@ -73,14 +73,14 @@ describe("/mcp with a valid token", () => {
     expect(response.status).toBe(200);
   });
 
-  it("carries the personal company created at sign-up, with the user as its admin", async () => {
+  it("carries the company created at sign-up, with the user as its manager", async () => {
     const connection = await connectNewUser();
     const { results } = await env.AUTH_DB.prepare(
       `select "organizationId", "role" from "member" where "userId" = ?`,
     )
       .bind(connection.userId)
       .all();
-    expect(results).toEqual([{ organizationId: connection.orgId, role: "admin" }]);
+    expect(results).toEqual([{ organizationId: connection.orgId, role: "manager" }]);
   });
 
   it("stops working on the next request once the user is removed from the company", async () => {

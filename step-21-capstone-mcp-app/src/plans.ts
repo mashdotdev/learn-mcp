@@ -1,19 +1,20 @@
-// Stockroom's three plans (step 20). Prices per company, per month, in USD;
-// limits per company, per calendar month (UTC).
+// Stockroom Inventory's three plans (the self-serve billing extra, NOTES.md
+// section 6). Prices per company, per month, in USD; limits per company, per
+// calendar month (UTC).
 //
-// Why these numbers: the fixed costs are about $11-25 a month (Workers Paid
-// $5, plus the shared Neon compute on the Launch plan, $0.106 per CU-hour
-// while it is awake), and a tool call costs a tiny fraction of a cent. What
-// costs real money is Neon compute time, which reports and imports keep
-// awake, so they get their own limits. Enterprise adds a dedicated Neon
-// project (the "enterprise" tenant tier, about $6-20 a month). About two
-// Starter companies cover the fixed costs, after Stripe's fees.
+// The prices are placeholders carried over from step 20: prompt 8 sets the
+// real ones from the running costs in NOTES.md. Two meters:
+//   - toolCalls: every tool call, checked in safely() (src/index.ts);
+//   - importRows: rows in CSV price lists and stock counts, which keep Neon
+//     awake longest (the Queues extra, built in prompt 6).
+// There is no dedicated-database plan: the enterprise tier was left out
+// (NOTES.md section 7), so every plan uses the shared, row-level-secured tables.
 //
-// db/migrations/0020_billing.sql seeds the same rows into Neon's plans
-// table, and test/billing.test.ts checks the two agree.
+// db/migrations/0003_billing.sql seeds the same rows into Neon's plans table,
+// and test/billing.test.ts checks the two agree.
 import { z } from "zod";
 
-export const PLAN_IDS = ["starter", "team", "enterprise"] as const;
+export const PLAN_IDS = ["starter", "team", "business"] as const;
 export const PlanId = z.enum(PLAN_IDS);
 export type PlanId = z.infer<typeof PlanId>;
 
@@ -23,17 +24,15 @@ const Plan = z.object({
   priceCents: z.number().int().positive(),
   // The Stripe Price's lookup key: scripts/stripe-setup.ts creates the Price
   // with it, and Checkout finds the Price by it, so no Stripe ID is kept here.
-  stripeLookupKey: z.string().regex(/^stockroom_[a-z]+_monthly$/),
+  // Its own prefix, so these never match step 20's prices in the same Stripe
+  // test account.
+  stripeLookupKey: z.string().regex(/^stockroom_inventory_[a-z]+_monthly$/),
   // Days of free trial on the first Checkout (Starter only, once per company).
   trialDays: z.number().int().min(0),
   limits: z.object({
     toolCalls: z.number().int().positive(),
-    aiSearches: z.number().int().positive(),
-    // A report covering 12 months uses 12.
-    reportMonths: z.number().int().positive(),
     importRows: z.number().int().positive(),
   }),
-  dedicatedDatabase: z.boolean(),
 });
 export type Plan = z.infer<typeof Plan>;
 export type PlanLimits = Plan["limits"];
@@ -46,8 +45,6 @@ export const PLAN_USABLE_STATUSES = ["trialing", "active", "past_due"] as const;
 // What each limit is called in messages and the widget.
 export const METER_LABELS: Readonly<Record<keyof PlanLimits, string>> = Object.freeze({
   toolCalls: "tool calls",
-  aiSearches: "searches by meaning",
-  reportMonths: "report-months",
   importRows: "import rows",
 });
 
@@ -59,28 +56,25 @@ export const PLANS: Readonly<Record<PlanId, Plan>> = Object.freeze({
     id: "starter",
     name: "Starter",
     priceCents: 1900,
-    stripeLookupKey: "stockroom_starter_monthly",
+    stripeLookupKey: "stockroom_inventory_starter_monthly",
     trialDays: 14,
-    limits: { toolCalls: 3_000, aiSearches: 300, reportMonths: 6, importRows: 2_000 },
-    dedicatedDatabase: false,
+    limits: { toolCalls: 3_000, importRows: 2_000 },
   }),
   team: Plan.parse({
     id: "team",
     name: "Team",
     priceCents: 5900,
-    stripeLookupKey: "stockroom_team_monthly",
+    stripeLookupKey: "stockroom_inventory_team_monthly",
     trialDays: 0,
-    limits: { toolCalls: 15_000, aiSearches: 1_500, reportMonths: 36, importRows: 20_000 },
-    dedicatedDatabase: false,
+    limits: { toolCalls: 15_000, importRows: 20_000 },
   }),
-  enterprise: Plan.parse({
-    id: "enterprise",
-    name: "Enterprise",
-    priceCents: 29900,
-    stripeLookupKey: "stockroom_enterprise_monthly",
+  business: Plan.parse({
+    id: "business",
+    name: "Business",
+    priceCents: 14900,
+    stripeLookupKey: "stockroom_inventory_business_monthly",
     trialDays: 0,
-    limits: { toolCalls: 100_000, aiSearches: 10_000, reportMonths: 240, importRows: 200_000 },
-    dedicatedDatabase: true,
+    limits: { toolCalls: 100_000, importRows: 200_000 },
   }),
 });
 

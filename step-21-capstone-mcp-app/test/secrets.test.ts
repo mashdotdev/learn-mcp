@@ -27,7 +27,7 @@ const LEAKS: [string, RegExp][] = [
 
 // The secrets the Worker is given, by binding name. None may be a "var" in
 // wrangler.jsonc (vars are committed and shown in the dashboard).
-const SECRET_BINDINGS = ["BETTER_AUTH_SECRET", "BETTER_AUTH_SECRETS", "REQUEST_STATE_KEY", "HYPERDRIVE_URL", "HYPERDRIVE_ENT_RETAILER_URL", "DATABASE_URL", "DATABASE_URL_ENT_RETAILER", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"];
+const SECRET_BINDINGS = ["BETTER_AUTH_SECRET", "BETTER_AUTH_SECRETS", "REQUEST_STATE_KEY", "HYPERDRIVE_URL", "DATABASE_URL", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"];
 
 describe("no secret in the code or the committed config", () => {
   const files = {
@@ -37,7 +37,7 @@ describe("no secret in the code or the committed config", () => {
   };
 
   it("has nothing that looks like a real secret in any file", () => {
-    expect(Object.keys(files).length).toBeGreaterThan(30);
+    expect(Object.keys(files).length).toBeGreaterThan(20);
     for (const [file, text] of Object.entries(files)) {
       for (const [what, pattern] of LEAKS) expect(text.match(pattern)?.[0], `${what} in ${file}`).toBeUndefined();
     }
@@ -132,17 +132,17 @@ describe("no secret in logs, errors or tool results at run time", () => {
     const invited = `invitee-${crypto.randomUUID()}@example.com`;
     const all = await capture(async () => [
       await callTool(user.token, "list_my_companies", {}),
-      await callTool(user.token, "add_to_draft", { items: [{ product: "Saffron 1g", quantity: 1 }] }),
-      await callTool(user.token, "view_draft", {}),
+      await callTool(user.token, "get_company_settings", {}),
+      await callTool(user.token, "list_company_members", {}),
       // A tool that asks to confirm (the sealed token goes back to the
       // client on purpose, so only its secret key is checked), then one
       // that takes an email.
       await callTool(user.token, "invite_member", { email: invited }, undefined, { confirm: false }),
       await callTool(user.token, "invite_member", { email: invited }),
       // Errors: bad arguments, an unknown tool, a forged confirmation.
-      await callTool(user.token, "add_to_draft", { items: "not a list" }),
+      await callTool(user.token, "update_company_settings", { approval_threshold: "lots" }),
       await callTool(user.token, "no_such_tool", {}),
-      await callTool(user.token, "clear_draft", { confirmation_token: "forged", confirm: "CLEAR" }, undefined, { confirm: false }),
+      await callTool(user.token, "remove_member", { email: invited, confirmation_token: "forged", confirm: invited }, undefined, { confirm: false }),
       await callMethod(user.token, "tools/list"),
       // A bad token and a tampered one: 401s.
       await (await exports.default.fetch("http://example.com/mcp", { method: "POST", headers: { Authorization: "Bearer not-a-token", "Content-Type": "application/json" }, body: "{}" })).text(),
@@ -167,19 +167,19 @@ describe("no secret in logs, errors or tool results at run time", () => {
   it("keeps an error's message out of the reply and the log, even when it carries a secret", async () => {
     const user = await connectNewUser("Errol Error");
     const secret = `postgresql://stockroom_app:${crypto.randomUUID()}@db.example.com/neondb`;
-    // The user's Durable Object (asked for the rate limit before every tool)
+    // The company's usage object (asked for the plan before every tool)
     // fails the way a driver might, quoting its connection string.
-    vi.spyOn(env.USER_STATE, "getByName").mockImplementation(() => {
+    vi.spyOn(env.COMPANY_USAGE, "getByName").mockImplementation(() => {
       throw new Error(`connect ECONNREFUSED ${secret} (BETTER_AUTH_SECRET=${env.BETTER_AUTH_SECRET})`);
     });
     let reply: Awaited<ReturnType<typeof callTool>> | undefined;
-    const all = await capture(async () => [(reply = await callTool(user.token, "view_draft", {}))]);
+    const all = await capture(async () => [(reply = await callTool(user.token, "get_company_settings", {}))]);
     expect(reply?.result?.isError).toBe(true);
     expect(reply?.result?.content[0]?.text).toMatch(/temporary server problem/);
     expect(all).not.toContain(secret);
     expect(all).not.toContain(env.BETTER_AUTH_SECRET);
     expect(all).not.toContain("ECONNREFUSED");
     // The log says what failed, by the error's name only.
-    expect(all).toMatch(/"event":"tool_call".*"tool":"view_draft","outcome":"failed".*"error":"Error"/);
+    expect(all).toMatch(/"event":"tool_call".*"tool":"get_company_settings","outcome":"failed".*"error":"Error"/);
   });
 });

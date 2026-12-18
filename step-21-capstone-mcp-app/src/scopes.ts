@@ -10,16 +10,17 @@
 //      the tool itself, from the membership row read on this request
 //      (src/tenant.ts), so a demotion takes effect on the next call. A missing
 //      role is a tool error, because asking for more scopes can't fix it.
-// A scope never grants a role: a member's token with stockroom:admin still
-// can't remove anyone. And a role never widens a token: an admin's read-only
-// connection can't write.
+// A scope never grants a role: a staff member's token with stockroom:admin
+// still can't remove anyone. And a role never widens a token: a manager's
+// read-only connection can't write.
 //
 // The three scopes are nested by what they risk, not by what they include:
-//   stockroom:read   every read: sales data, reports, policies, skills, events
-//   stockroom:write  changes any member may make: orders, drafts, reports,
-//                    webhook subscriptions, answering or cancelling a task
-//   stockroom:admin  the admin tools: members, settings, playbook, imports,
-//                    policies, report approval
+//   stockroom:read   every read: stock, suppliers, purchase orders, members,
+//                    settings, the plan
+//   stockroom:write  changes any staff member may make (stock movements,
+//                    purchase orders, deliveries: rebuilt in prompt 4)
+//   stockroom:admin  the manager tools: members, settings, the plan, and
+//                    later approvals, catalog edits and imports
 // Every request needs stockroom:read (checked at the /mcp gate). A write or
 // admin tool needs only its own scope on top, so the table below is the
 // whole policy in one place.
@@ -49,52 +50,26 @@ export const CONNECT_SCOPES = ["offline_access", SCOPE.read, SCOPE.write];
 // (scopeFor throws), and test/scopes.test.ts checks the table against
 // tools/list, so a new tool can't ship without a scope.
 export const TOOL_SCOPES: Readonly<Record<string, Scope>> = {
-  // Reads.
+  // Reads, open to staff and managers (NOTES.md section 3).
   list_my_companies: SCOPE.read,
+  list_company_members: SCOPE.read,
   get_company_settings: SCOPE.read,
-  describe_schema: SCOPE.read,
-  answer_business_question: SCOPE.read,
-  list_orders: SCOPE.read,
-  get_sales_summary: SCOPE.read,
-  view_draft: SCOPE.read,
-  get_import_status: SCOPE.read,
-  get_report_status: SCOPE.read,
-  get_report_details: SCOPE.read,
-  open_order_form: SCOPE.read,
-  search_sales_policy: SCOPE.read,
-  find_products: SCOPE.read,
-  list_recent_events: SCOPE.read,
-  // Changes any member may make.
-  create_order: SCOPE.write,
-  add_to_draft: SCOPE.write,
-  clear_draft: SCOPE.write,
-  submit_draft: SCOPE.write,
-  start_sales_report: SCOPE.write,
-  generate_sales_report: SCOPE.write,
-  // Admin tools. Each also checks the admin ROLE itself.
-  list_company_members: SCOPE.admin,
+  get_my_plan: SCOPE.read,
+  // Manager tools. Each also checks the manager ROLE itself.
   update_company_settings: SCOPE.admin,
-  update_company_playbook: SCOPE.admin,
   invite_member: SCOPE.admin,
   remove_member: SCOPE.admin,
-  bulk_import_orders: SCOPE.admin,
-  // Step 20: starts a payment for the whole company. Also checks the admin role.
+  // Starts a payment for the whole company.
   upgrade_plan: SCOPE.admin,
-  get_my_plan: SCOPE.read,
-  approve_report: SCOPE.admin,
-  add_policy_document: SCOPE.admin,
 };
 
 // The extension methods that change something. The SDK's per-tool check
 // covers tools/call, resources/read and prompts/get only, so these are
-// checked at the /mcp gate (requiredScopeFor below). Every other method,
-// tasks/get, events/poll and skills/get among them, needs stockroom:read.
-export const METHOD_SCOPES: Readonly<Record<string, Scope>> = {
-  "events/subscribe": SCOPE.write,
-  "events/unsubscribe": SCOPE.write,
-  "tasks/update": SCOPE.write,
-  "tasks/cancel": SCOPE.write,
-};
+// checked at the /mcp gate (requiredScopeFor below). Every other method
+// needs stockroom:read. None yet: Stockroom Inventory uses no Tasks or
+// Events (NOTES.md section 7), so the table is empty until a method that
+// changes something is added.
+export const METHOD_SCOPES: Readonly<Record<string, Scope>> = {};
 
 // The scopes a client should ask for next: everything the token already
 // holds plus what is missing. The spec asks clients to add a challenge's
@@ -160,7 +135,7 @@ export const SCOPE_DESCRIPTIONS: Readonly<Record<string, string>> = {
   profile: "See your name",
   email: "See your email address",
   offline_access: "Stay connected without signing in again",
-  [SCOPE.read]: "Read your company's sales data, reports and policies",
-  [SCOPE.write]: "Create orders, drafts and reports for you",
-  [SCOPE.admin]: "Use admin tools (members, settings, imports, approvals) if you are a company admin",
+  [SCOPE.read]: "Read your company's stock, suppliers and purchase orders",
+  [SCOPE.write]: "Record stock movements, purchase orders and deliveries for you",
+  [SCOPE.admin]: "Use manager tools (members, settings, plan, approvals, imports) if you are a company manager",
 };

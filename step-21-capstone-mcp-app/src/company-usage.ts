@@ -20,7 +20,7 @@ import { PLAN_USABLE_STATUSES, PLANS, type PlanId, type PlanLimits } from "./pla
 import { type TenantContext, tenantObjectName } from "./tenant";
 
 export type Meter = keyof PlanLimits;
-export const METERS: readonly Meter[] = ["toolCalls", "aiSearches", "reportMonths", "importRows"];
+export const METERS = ["toolCalls", "importRows"] as const satisfies readonly Meter[];
 export type Amounts = Partial<Record<Meter, number>>;
 
 // The copy of the company's plan. planId null: no plan record in Neon.
@@ -55,7 +55,7 @@ export interface Usage {
 const PLAN_KEY = "plan";
 const USAGE_KEY = "usage";
 
-const zero = (): Record<Meter, number> => ({ toolCalls: 0, aiSearches: 0, reportMonths: 0, importRows: 0 });
+const zero = (): Record<Meter, number> => ({ toolCalls: 0, importRows: 0 });
 
 // "2026-12", in UTC: every company's month starts at the same moment.
 export function monthOf(now: number): string {

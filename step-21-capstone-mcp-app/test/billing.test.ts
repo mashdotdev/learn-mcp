@@ -7,7 +7,7 @@
 // secret (vitest.config.ts), exactly as Stripe signs real ones, and post
 // them to /stripe/webhook.
 //
-// The first block needs no database. The rest use your step-20-dev branch.
+// The first blocks need no database. The rest use the staging branch.
 import { env, exports } from "cloudflare:workers";
 import Stripe from "stripe";
 import { afterAll, describe, expect, it } from "vitest";
@@ -175,7 +175,7 @@ describe.skipIf(!env.DATABASE_URL)("plans and payment, on Neon", () => {
   // A Checkout the server recorded for a company, as startCheckout does.
   const recordSession = async (orgId: string, planId: string) => {
     const sessionId = `cs_test_${rand()}`;
-    await owner("INSERT INTO checkout_sessions (org_id, session_id, plan_id, created_by) VALUES ($1, $2, $3, 'test-admin')", [orgId, sessionId, planId]);
+    await owner("INSERT INTO checkout_sessions (org_id, session_id, plan_id, created_by) VALUES ($1, $2, $3, 'test-manager')", [orgId, sessionId, planId]);
     return sessionId;
   };
   // A company whose Checkout completed: what the webhook would have stored.
@@ -199,7 +199,7 @@ describe.skipIf(!env.DATABASE_URL)("plans and payment, on Neon", () => {
 
   it("keeps the same three plans in Neon as in src/plans.ts", async () => {
     const rows = await owner<Record<string, unknown>>(
-      "SELECT plan_id, name, price_cents, stripe_lookup_key, trial_days, tool_calls, ai_searches, report_months, import_rows, dedicated_database FROM plans ORDER BY price_cents",
+      "SELECT plan_id, name, price_cents, stripe_lookup_key, trial_days, tool_calls, import_rows FROM plans ORDER BY price_cents",
     );
     expect(rows).toEqual(
       Object.values(PLANS).map((p) => ({
@@ -209,10 +209,7 @@ describe.skipIf(!env.DATABASE_URL)("plans and payment, on Neon", () => {
         stripe_lookup_key: p.stripeLookupKey,
         trial_days: p.trialDays,
         tool_calls: p.limits.toolCalls,
-        ai_searches: p.limits.aiSearches,
-        report_months: p.limits.reportMonths,
         import_rows: p.limits.importRows,
-        dedicated_database: p.dedicatedDatabase,
       })),
     );
   });
@@ -227,7 +224,7 @@ describe.skipIf(!env.DATABASE_URL)("plans and payment, on Neon", () => {
       const params = calls.checkouts[0]!;
       expect(params).toMatchObject({
         mode: "subscription",
-        line_items: [{ price: "price_stockroom_starter_monthly", quantity: 1 }],
+        line_items: [{ price: "price_stockroom_inventory_starter_monthly", quantity: 1 }],
         subscription_data: { trial_period_days: 14 },
         success_url: `${env.BETTER_AUTH_URL}/billing/done`,
         cancel_url: `${env.BETTER_AUTH_URL}/plans`,
@@ -259,7 +256,7 @@ describe.skipIf(!env.DATABASE_URL)("plans and payment, on Neon", () => {
       expect(start).toMatchObject({ kind: "portal", plan: { id: "team" }, from: { id: "starter" } });
       expect(calls.checkouts).toHaveLength(0);
       expect(calls.portals[0]).toMatchObject({
-        flow_data: { type: "subscription_update_confirm", subscription_update_confirm: { subscription: subId, items: [{ id: "si_current", price: "price_stockroom_team_monthly" }] } },
+        flow_data: { type: "subscription_update_confirm", subscription_update_confirm: { subscription: subId, items: [{ id: "si_current", price: "price_stockroom_inventory_team_monthly" }] } },
       });
     });
 
@@ -278,8 +275,8 @@ describe.skipIf(!env.DATABASE_URL)("plans and payment, on Neon", () => {
       const a = company();
       const b = company();
       const sessionId = await recordSession(a.orgId, "team");
-      // Whoever made the session tried to point it at company B, on Enterprise.
-      const event = stripeEvent("checkout.session.completed", checkoutSession(sessionId, { metadata: { orgId: b.orgId, plan: "enterprise" }, client_reference_id: b.orgId }));
+      // Whoever made the session tried to point it at company B, on Business.
+      const event = stripeEvent("checkout.session.completed", checkoutSession(sessionId, { metadata: { orgId: b.orgId, plan: "business" }, client_reference_id: b.orgId }));
       expect(await deliver(event)).toMatchObject({ status: 200, outcome: "applied" });
       expect(await getCompanyPlan(a)).toMatchObject({ planId: "team", status: "active", trialUsed: false });
       expect(await getCompanyPlan(b)).toBeNull();
@@ -311,9 +308,9 @@ describe.skipIf(!env.DATABASE_URL)("plans and payment, on Neon", () => {
       const ctx = company();
       const subId = await subscribed(ctx.orgId, "starter");
       const t = now();
-      expect(await deliver(stripeEvent("customer.subscription.updated", subscription(subId, "stockroom_team_monthly", "active", t + 86400), t))).toMatchObject({ outcome: "applied" });
+      expect(await deliver(stripeEvent("customer.subscription.updated", subscription(subId, "stockroom_inventory_team_monthly", "active", t + 86400), t))).toMatchObject({ outcome: "applied" });
       expect(await getCompanyPlan(ctx)).toMatchObject({ planId: "team", status: "active", currentPeriodEnd: new Date((t + 86400) * 1000).toISOString() });
-      expect(await deliver(stripeEvent("customer.subscription.deleted", subscription(subId, "stockroom_team_monthly", "canceled"), t + 1))).toMatchObject({ outcome: "applied" });
+      expect(await deliver(stripeEvent("customer.subscription.deleted", subscription(subId, "stockroom_inventory_team_monthly", "canceled"), t + 1))).toMatchObject({ outcome: "applied" });
       expect(await getCompanyPlan(ctx)).toMatchObject({ planId: "team", status: "canceled" });
     });
 
@@ -321,9 +318,9 @@ describe.skipIf(!env.DATABASE_URL)("plans and payment, on Neon", () => {
       const ctx = company();
       const subId = await subscribed(ctx.orgId, "team");
       const t = now();
-      await deliver(stripeEvent("customer.subscription.updated", subscription(subId, "stockroom_team_monthly", "past_due"), t));
+      await deliver(stripeEvent("customer.subscription.updated", subscription(subId, "stockroom_inventory_team_monthly", "past_due"), t));
       // Sent earlier, delivered later: Stripe doesn't promise order.
-      const late = await deliver(stripeEvent("customer.subscription.updated", subscription(subId, "stockroom_team_monthly", "active"), t - 60));
+      const late = await deliver(stripeEvent("customer.subscription.updated", subscription(subId, "stockroom_inventory_team_monthly", "active"), t - 60));
       expect(late.outcome).toBe("stale");
       expect(await getCompanyPlan(ctx)).toMatchObject({ status: "past_due" });
     });
@@ -331,35 +328,35 @@ describe.skipIf(!env.DATABASE_URL)("plans and payment, on Neon", () => {
     it("ignores a subscription that isn't a company's current one, and a price that isn't a plan", async () => {
       const ctx = company();
       const subId = await subscribed(ctx.orgId, "team");
-      expect((await deliver(stripeEvent("customer.subscription.updated", subscription(`sub_${rand()}`, "stockroom_enterprise_monthly")))).outcome).toBe("unknown_subscription");
+      expect((await deliver(stripeEvent("customer.subscription.updated", subscription(`sub_${rand()}`, "stockroom_inventory_business_monthly")))).outcome).toBe("unknown_subscription");
       expect((await deliver(stripeEvent("customer.subscription.updated", subscription(subId, "someone_elses_price")))).outcome).toBe("unknown_price");
       expect(await getCompanyPlan(ctx)).toMatchObject({ planId: "team", status: "active" });
     });
   });
 
-  // Step 20, prompt 5: only an owner or admin pays for the company. Through
-  // /mcp, with real sign-ins, so the role comes from the database as in use.
+  // Only a manager pays for the company. Through /mcp, with real sign-ins,
+  // so the role comes from the database as in use.
   describe("who may upgrade", () => {
-    it("refuses a member, and an admin demoted to member, before anything reaches Stripe", async () => {
+    it("refuses staff, and a manager demoted to staff, before anything reaches Stripe", async () => {
       const boss = await connectNewUser("Olga Owner", ALL_SCOPES, { plan: null });
       made.push(boss.orgId);
-      const member = await joinCompany(await connectNewUser("Mo Member"), boss, "member");
-      const demoted = await joinCompany(await connectNewUser("Dee Demoted"), boss, "admin");
-      await setRole(demoted, "member");
+      const staff = await joinCompany(await connectNewUser("Sam Staff"), boss, "staff");
+      const demoted = await joinCompany(await connectNewUser("Dee Demoted"), boss, "manager");
+      await setRole(demoted, "staff");
       const { stripe, calls } = fakeStripe();
       const restore = useStripeForTests(stripe);
       try {
-        for (const who of [member, demoted]) {
-          const reply = await callTool(who.token, "upgrade_plan", { plan: "enterprise" });
+        for (const who of [staff, demoted]) {
+          const reply = await callTool(who.token, "upgrade_plan", { plan: "business" });
           expect(reply.result?.isError).toBe(true);
-          expect(reply.result?.content[0]?.text).toContain("only company admins can change the company's plan");
+          expect(reply.result?.content[0]?.text).toContain("only company managers can");
         }
         // Nothing was started, nothing recorded, and the plan is unchanged.
         expect(calls.checkouts).toHaveLength(0);
         expect(await owner<{ n: number }>("SELECT count(*)::int AS n FROM checkout_sessions WHERE org_id = $1", [boss.orgId])).toEqual([{ n: 0 }]);
         expect(await getCompanyPlan(boss)).toBeNull();
-        // The owner (an admin) may.
-        expect((await callTool(boss.token, "upgrade_plan", { plan: "enterprise" })).result?.structuredContent).toMatchObject({ kind: "checkout" });
+        // The company's creator (a manager) may.
+        expect((await callTool(boss.token, "upgrade_plan", { plan: "business" })).result?.structuredContent).toMatchObject({ kind: "checkout" });
         expect(calls.checkouts).toHaveLength(1);
       } finally {
         restore();

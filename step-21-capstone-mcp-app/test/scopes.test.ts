@@ -1,4 +1,4 @@
-// Tokens and scopes (step 18, SECURITY.md risk 2).
+// Tokens and scopes (SECURITY.md risk 2).
 //
 // Two kinds of check, and each test names which one it proves:
 //   - the TOKEN: signed by us, issued by us (iss), for this server (aud),
@@ -6,7 +6,7 @@
 //   - the SCOPES the user approved for this connection (src/scopes.ts). A
 //     missing scope is a 403 insufficient_scope naming what to ask for, so
 //     the client can step up. A missing ROLE is a tool error instead, because
-//     more scopes can't make a member an admin.
+//     more scopes can't make staff a manager.
 // Bad tokens are made with the server's real signing key (Better Auth's
 // signJWT), so each one is refused for exactly the claim the test changes and
 // not for a bad signature.
@@ -14,7 +14,6 @@ import { env, exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { createAuth } from "../src/auth";
 import { CONNECT_SCOPES, METHOD_SCOPES, SCOPE, TOOL_SCOPES } from "../src/scopes";
-import { TASKS_CLIENT } from "./mcp";
 import { BASE, connectNewUser, setRole } from "./oauth";
 
 const PROTOCOL_VERSION = "2026-07-28";
@@ -137,7 +136,7 @@ describe("scopes per tool", () => {
     expect(challengedScopes(response)).toEqual(expect.arrayContaining(["openid", "offline_access", SCOPE.read]));
   });
 
-  it("lets a read-only connection read, and refuses every write and admin tool before it runs", async () => {
+  it("lets a read-only connection read, and refuses every write and manager tool before it runs", async () => {
     const { token } = await connectNewUser("Read Only", READ_ONLY);
     expect((await callTool(token, "list_my_companies")).status).toBe(200);
     for (const [tool, scope] of Object.entries(TOOL_SCOPES)) {
@@ -148,11 +147,11 @@ describe("scopes per tool", () => {
     }
   });
 
-  it("lets a read-write connection write, and steps up to stockroom:admin for every admin tool", async () => {
+  it("lets a read-write connection read, and steps up to stockroom:admin for every manager tool", async () => {
     const { token } = await connectNewUser("Read Write", READ_WRITE);
-    const cleared = await callTool(token, "clear_draft");
-    expect(cleared.status).toBe(200);
-    expect((await replyOf(cleared)).result?.isError).toBeFalsy();
+    const read = await callTool(token, "get_company_settings");
+    expect(read.status).toBe(200);
+    expect((await replyOf(read)).result?.isError).toBeFalsy();
     for (const [tool, scope] of Object.entries(TOOL_SCOPES)) {
       if (scope !== SCOPE.admin) continue;
       const response = await callTool(token, tool);
@@ -164,43 +163,40 @@ describe("scopes per tool", () => {
     }
   });
 
-  it("checks the ROLE as well: a member's token with stockroom:admin still can't use an admin tool", async () => {
-    const member = await connectNewUser("Scoped Member");
-    await setRole(member, "member");
-    const response = await callTool(member.token, "list_company_members");
+  it("checks the ROLE as well: a staff member's token with stockroom:admin still can't use a manager tool", async () => {
+    const member = await connectNewUser("Scoped Staff");
+    await setRole(member, "staff");
+    const response = await callTool(member.token, "invite_member", { email: "someone@example.com" });
     // Not a 403: the scope is fine, and stepping up can't help. The tool
     // itself refuses, from the role in the membership table.
     expect(response.status).toBe(200);
     const reply = await replyOf(response);
     expect(reply.result?.isError).toBe(true);
-    expect(reply.result?.content?.[0]?.text).toContain("only company admins");
+    expect(reply.result?.content?.[0]?.text).toContain("only company managers");
   });
 
-  it("lets an admin with stockroom:admin use an admin tool", async () => {
-    const admin = await connectNewUser("Scoped Admin");
-    const reply = await replyOf(await callTool(admin.token, "list_company_members"));
-    expect(reply.result?.isError).toBeFalsy();
+  it("lets a manager with stockroom:admin use a manager tool", async () => {
+    const manager = await connectNewUser("Scoped Manager");
+    const reply = await replyOf(await callTool(manager.token, "update_company_settings", { currency: "USD" }));
+    // Past the scope and role checks: the tool now asks the user to confirm
+    // (the two-call fallback, since this request declares no elicitation).
+    const text = reply.result?.content?.map((c) => c.text).join("\n") ?? "";
+    expect(reply.error).toBeUndefined();
+    expect(text).toContain("waiting for the user's confirmation");
+    expect(text).not.toContain("Forbidden");
   });
 });
 
-describe("scopes for the extension methods", () => {
-  it("refuses events/subscribe, events/unsubscribe, tasks/update and tasks/cancel without stockroom:write", async () => {
-    const { token } = await connectNewUser("Read Only Methods", READ_ONLY);
-    for (const method of Object.keys(METHOD_SCOPES)) {
-      const response = await post(token, method, {}, undefined, TASKS_CLIENT);
-      expect(response.status, method).toBe(403);
-      expect(challengedScopes(response), method).toContain(SCOPE.write);
-    }
+describe("scopes for other methods", () => {
+  it("has no method beyond tools that changes anything yet (no Tasks or Events)", () => {
+    expect(METHOD_SCOPES).toEqual({});
   });
 
-  it("lets a read-only connection poll events and read a task", async () => {
+  it("lets a read-only connection list and read the widgets", async () => {
     const { token } = await connectNewUser("Read Only Reader", READ_ONLY);
-    expect((await post(token, "events/poll", { name: "order.created" })).status).toBe(200);
-    // A made-up task ID: the point is that the scope check lets it through
-    // (200 with "not found"), not a 403. Task methods name the task in the
-    // Mcp-Name header too.
-    const taskId = crypto.randomUUID();
-    expect((await post(token, "tasks/get", { taskId }, taskId, TASKS_CLIENT)).status).toBe(200);
+    expect((await post(token, "resources/list")).status).toBe(200);
+    const uri = "ui://stockroom/plan-usage.html";
+    expect((await post(token, "resources/read", { uri }, uri)).status).toBe(200);
   });
 });
 

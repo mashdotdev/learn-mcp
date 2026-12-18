@@ -1,14 +1,13 @@
-// The audit log of tool calls (step 18, migration 0018, src/audit.ts): one
-// row per call with the user, the tool, the time and the outcome, and never
-// a secret or personal data. Against your step-20-dev branch.
+// The audit log of tool calls (db/migrations/0003, src/audit.ts): one row per
+// call with the user, the tool, the time and the outcome, and never a secret
+// or personal data. Against the staging branch.
 import { env } from "cloudflare:workers";
 import { afterAll, describe, expect, it } from "vitest";
 import { recordToolCall } from "../src/audit";
 import { forTenant } from "../src/db";
 import { tenantForJob } from "../src/tenant";
-import { userState, WRITE_LIMIT } from "../src/user-state";
 import { callTool } from "./mcp";
-import { connectNewUser } from "./oauth";
+import { connectNewUser, givePlan, setRole } from "./oauth";
 import { withOwnerDb } from "./owner-db";
 
 interface AuditRow {
@@ -50,12 +49,13 @@ describe.skipIf(!env.DATABASE_URL)("the audit log", () => {
     const user = await newUser("Audrey Auditor");
     const before = Date.now();
     await callTool(user.token, "list_my_companies", {});
-    await callTool(user.token, "add_to_draft", { items: [{ product: "Saffron 1g", quantity: 1 }] });
-    // A refusal: the confirmation token is forged.
-    await callTool(user.token, "clear_draft", { confirmation_token: "forged", confirm: "CLEAR" }, undefined, { confirm: false });
+    await callTool(user.token, "get_company_settings", {});
+    // A refusal: staff may not invite anyone.
+    await setRole(user, "staff");
+    await callTool(user.token, "invite_member", { email: "nobody@example.com" }, undefined, { confirm: false });
     const rows = await rowsFor(user.orgId, 3);
     // Written in the background, so not necessarily in call order.
-    expect(rows.map((r) => `${r.tool} ${r.outcome}`).sort()).toEqual(["add_to_draft ok", "clear_draft refused", "list_my_companies ok"]);
+    expect(rows.map((r) => `${r.tool} ${r.outcome}`).sort()).toEqual(["get_company_settings ok", "invite_member refused", "list_my_companies ok"]);
     for (const r of rows) {
       expect(r.user_id).toBe(user.userId);
       expect(r.request_id).toMatch(/^[0-9a-f-]{36}$/);
@@ -69,8 +69,8 @@ describe.skipIf(!env.DATABASE_URL)("the audit log", () => {
     const user = await newUser("Penny Private");
     const invited = `private-${crypto.randomUUID()}@example.com`;
     // Asks to confirm, then (callTool plays the user) confirms.
-    // (A first save needs the currency, step 18, or it is refused before asking.)
-    await callTool(user.token, "update_company_settings", { currency: "USD", sales_threshold: 1 });
+    // (A first save needs the currency, or it is refused before asking.)
+    await callTool(user.token, "update_company_settings", { currency: "USD", approval_threshold: 1 });
     // Takes an email: personal data that must not reach the log.
     await callTool(user.token, "invite_member", { email: invited });
     const rows = await rowsFor(user.orgId, 4);
@@ -91,20 +91,20 @@ describe.skipIf(!env.DATABASE_URL)("the audit log", () => {
     expect(columns.map((c) => c.column_name)).toEqual(["org_id", "audit_id", "at", "user_id", "request_id", "tool", "outcome", "duration_ms", "error_code"]);
   });
 
-  it("records calls the rate limit refused", async () => {
-    const user = await newUser("Rita Ratelimit");
-    await Promise.all(Array.from({ length: WRITE_LIMIT }, () => userState(user).takeWrite()));
-    await callTool(user.token, "add_to_draft", { items: [{ product: "Saffron 1g", quantity: 1 }] });
+  it("records calls the company's plan refused", async () => {
+    const user = await newUser("Rita Lapsed");
+    await givePlan(user.orgId, "starter", "canceled");
+    await callTool(user.token, "get_company_settings", {});
     const [row] = await rowsFor(user.orgId, 1);
-    expect(row).toMatchObject({ tool: "add_to_draft", outcome: "rate_limited" });
+    expect(row).toMatchObject({ tool: "get_company_settings", outcome: "plan_limited" });
   });
 
   it("keeps an error's code, never its message", async () => {
     const user = await newUser("Fay Failure");
     const ctx = (await tenantForJob(env.AUTH_DB, user.orgId))!;
     const me = { ...ctx, userId: user.userId, requestId: crypto.randomUUID() };
-    await recordToolCall(me, { tool: "list_orders", outcome: "failed", durationMs: 12, errorCode: "23505" });
-    await recordToolCall(me, { tool: "list_orders", outcome: "failed", durationMs: 12, errorCode: "duplicate key (email)=(a@b.c)" });
+    await recordToolCall(me, { tool: "get_company_settings", outcome: "failed", durationMs: 12, errorCode: "23505" });
+    await recordToolCall(me, { tool: "get_company_settings", outcome: "failed", durationMs: 12, errorCode: "duplicate key (email)=(a@b.c)" });
     const rows = await rowsFor(user.orgId, 2);
     expect(rows.map((r) => r.error_code)).toEqual(["23505", null]);
   });
@@ -124,7 +124,7 @@ describe.skipIf(!env.DATABASE_URL)("the audit log", () => {
     expect(seen).toBe(0);
     await expect(
       forTenant(ctxB, (db) =>
-        db.query("INSERT INTO audit_log (org_id, user_id, request_id, tool, outcome, duration_ms) VALUES ($1, 'x', 'x', 'list_orders', 'ok', 1)", [a.orgId]),
+        db.query("INSERT INTO audit_log (org_id, user_id, request_id, tool, outcome, duration_ms) VALUES ($1, 'x', 'x', 'get_company_settings', 'ok', 1)", [a.orgId]),
       ),
     ).rejects.toMatchObject({ code: "42501" });
     // A's row is still there, unchanged.
