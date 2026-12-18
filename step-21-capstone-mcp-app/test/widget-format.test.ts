@@ -3,7 +3,7 @@
 // tested here directly; the rendered widgets are checked by hand in each
 // client during the eval pass (evals/), because no test here runs a browser.
 import { describe, expect, it } from "vitest";
-import { formatAmount, formatCount, formatDate, formatMonth, sortRows, todayUtc } from "../widgets/src/shared/format";
+import { formatAmount, formatCount, formatDate, formatMonth, roundMoney, sortRows, statusLabel, todayUtc } from "../widgets/src/shared/format";
 
 describe("dates", () => {
   it("formats a calendar day in UTC, so no reader sees the day before", () => {
@@ -57,5 +57,23 @@ describe("sortRows", () => {
     const before = JSON.stringify(rows);
     expect(sortRows(rows, "total", "asc").map((r) => r.order_no)).toEqual(["SO-10", "SO-100", "SO-9"]);
     expect(JSON.stringify(rows)).toBe(before);
+  });
+
+  it("puts empty cells last in both directions", () => {
+    const withGaps = [{ category: null }, { category: "Tools" }, { category: "Electrical" }];
+    expect(sortRows(withGaps, "category", "asc").map((r) => r.category)).toEqual(["Electrical", "Tools", null]);
+    expect(sortRows(withGaps, "category", "desc").map((r) => r.category)).toEqual(["Tools", "Electrical", null]);
+  });
+});
+
+describe("purchase-order helpers", () => {
+  it("writes a status as people say it", () => {
+    expect(statusLabel("partially_received")).toBe("Partially received");
+    expect(statusLabel("sent")).toBe("Sent");
+  });
+
+  it("rounds money to the cent, as the server does", () => {
+    expect(roundMoney(3 * 0.85 + 0.1 + 0.2)).toBe(2.85);
+    expect(roundMoney(18 * 4.6)).toBe(82.8);
   });
 });

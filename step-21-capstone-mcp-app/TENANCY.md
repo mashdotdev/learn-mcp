@@ -44,7 +44,7 @@ Plans, Checkout sessions and Stripe events are Stockroom's records about its cus
 
 ## Background work (from prompt 6)
 
-The CSV imports (Queues) and the purchase-order Workflow will carry the tenant envelope (`orgId`, `userId`, `requestId`, `tenantEnvelope` in `src/tenant.ts`), re-resolve the company with `tenantForJob`, and re-check the acting user's current membership and role right before each write, as AGENTS.md requires.
+There is no background work acting for a user. Prompt 6 built the CSV imports and the purchase-order approval and chase without Queues or a Workflow (NOTES.md section 7): an import runs in one tool call, in one transaction, and expiry, overdue and flagging are worked out from dates when an order is read. So every write happens in the request that asks for it, after that request has re-checked the caller's membership and role. If background work is ever added, it carries the tenant envelope (`tenantEnvelope` in `src/tenant.ts`), re-resolves the company with `tenantForJob`, and re-checks the acting user right before each write, as AGENTS.md requires.
 
 ## Proof
 

@@ -43,6 +43,32 @@
   }
 }
 
+/* Chart and status colours (prompt 5). Hosts send no tokens for these, so
+   they are ours in both themes. Series 1 is the one chart colour (one bar
+   series): a darker step on light, a lighter one on dark, so it keeps 3:1
+   against either surface. The four status colours are reserved for state
+   (in stock, low, overdue...) and are never used for a series; every use
+   comes with an icon and a word, so colour never carries the meaning
+   alone. Words stay in the text colours; only the icon and the badge's
+   edge wear the status colour (.sr-badge below). */
+:root {
+  --sr-series-1: #257de0;
+  --sr-status-good: #0aac23;
+  --sr-status-warning: #fbb315;
+  --sr-status-serious: #f18a59;
+  --sr-status-critical: #dc3c3d;
+}
+
+:root[data-theme="dark"] {
+  --sr-series-1: #338ced;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    --sr-series-1: #338ced;
+  }
+}
+
 /* What the widgets use: the host's token if it sent one, else our fallback
    for the current theme. Below the theme rules so these always win over
    nothing and lose to nothing: they only read the variables above. */
@@ -107,6 +133,50 @@ button:disabled {
 
 .sr-error {
   color: var(--sr-danger);
+}
+
+/* A state badge: an icon in the status colour, then the word in the text
+   colour (StatusBadge in shared/badges.tsx). */
+.sr-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid var(--sr-badge-color, var(--sr-border));
+  border-radius: 999px;
+  font-size: 0.85em;
+  font-weight: var(--font-weight-semibold, 600);
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.sr-badge svg {
+  flex: none;
+  fill: var(--sr-badge-color, var(--sr-text-muted));
+}
+
+.sr-badge-good { --sr-badge-color: var(--sr-status-good); }
+.sr-badge-warning { --sr-badge-color: var(--sr-status-warning); }
+.sr-badge-serious { --sr-badge-color: var(--sr-status-serious); }
+.sr-badge-critical { --sr-badge-color: var(--sr-status-critical); }
+
+/* The one action a screen leads with. */
+button.sr-primary {
+  background: var(--sr-accent);
+  border-color: var(--sr-accent);
+  color: var(--sr-bg);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  background: var(--sr-bg);
+  border: 1px solid var(--sr-border);
+  border-radius: var(--sr-radius);
+  padding: 4px 8px;
 }
 
 /* In the accessibility tree, off the screen. */

@@ -1,22 +1,23 @@
 // Purchase orders: create, approve or reject, cancel, receive (NOTES.md
 // sections 1 to 3; db/migrations/0005_inventory.sql).
 //
-// The life of an order, until prompt 6's Workflow takes over the waiting:
+// The life of an order:
 //
 //   create ──total ≥ threshold──> awaiting_approval ──approve──> sent
-//      │                               └──reject──> rejected (closed)
+//      │                               ├──reject──> rejected (closed)
+//      │                               └──3 days, no decision──> expired (closed)
 //      └──total < threshold──> sent ──receive some──> partially_received
 //                                └────receive all───> received (closed)
-//   awaiting_approval, approved or sent with nothing received ──cancel──> cancelled
+//   awaiting_approval or sent with nothing received ──cancel──> cancelled
 //
-// "approved" (approved, not yet sent) is in the schema for the Workflow,
-// which will send an approved order itself; for now approving marks it sent
-// at once. "expired" is the Workflow's too (no decision in 3 days).
+// Expired, overdue and flagged are worked out from dates when an order is
+// read (src/po-rules.ts), not by a background job: see that file for why.
+// "approved" (approved, not yet sent) is in the schema from the first design,
+// where a Workflow sent approved orders; approving marks an order sent at
+// once, so no order is ever left in it.
 //
 // Stockroom sends no email: "sent" means the order is final and with the
-// supplier, which today a person does (the reply says so). Overdue is not a
-// status: a sent order whose expected_by date (UTC) has passed and that
-// isn't fully received.
+// supplier, which a person does (the reply says so).
 //
 // Every write locks what it depends on, so two people acting at once queue
 // instead of racing: the company's settings row when an order is numbered
@@ -26,12 +27,23 @@ import { z } from "zod";
 import { containsPattern } from "./cursor";
 import { type Db, forTenant } from "./db";
 import { poLabel, type Refusal } from "./inventory";
+import {
+  APPROVAL_EXPIRES_AFTER_DAYS,
+  APPROVAL_EXPIRES_AT_SQL,
+  DAYS_OVERDUE_SQL,
+  EXPIRED_SQL,
+  FLAG_AFTER_DAYS_OVERDUE,
+  FLAGGED_SQL,
+  OVERDUE_SQL as OVERDUE,
+  PO_STATUS_SQL as STATUS,
+  TODAY_SQL as TODAY,
+} from "./po-rules";
 import { readSettings } from "./settings";
 import type { TenantContext } from "./tenant";
 
-export const PO_STATUSES = ["awaiting_approval", "approved", "sent", "partially_received", "received", "rejected", "cancelled", "expired"] as const;
-export type PoStatus = (typeof PO_STATUSES)[number];
-const OPEN: readonly PoStatus[] = ["awaiting_approval", "approved", "sent", "partially_received"];
+import { OPEN_PO_STATUSES as OPEN, PO_STATUSES, type PoStatus } from "./tool-shapes";
+
+export { PO_STATUSES, type PoStatus };
 
 // "PO-0012", "po 12", "#12" and "12" all mean order 12. No `i` flag: the
 // pattern goes into the tool's JSON Schema, which has no flags, so the case
@@ -59,6 +71,8 @@ export interface OrderHeader {
   expected_by: string | null;
   overdue: boolean;
   days_overdue: number;
+  flagged: boolean;
+  approval_expires_at: string | null;
   closed_at: string | null;
 }
 
@@ -88,16 +102,21 @@ export interface OrderSummary {
   expected_by: string | null;
   overdue: boolean;
   days_overdue: number;
+  flagged: boolean;
 }
 
 const ISO = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`;
-const TODAY = "(now() AT TIME ZONE 'UTC')::date";
-const OVERDUE = `(o.status IN ('sent', 'partially_received') AND o.expected_by < ${TODAY})`;
 
 const notFoundOrder = (n: number): Refusal => ({
   ok: false,
   message: `No purchase order ${poLabel(n)} in this company. Check the number with list_purchase_orders.`,
 });
+
+const expiredMessage = (n: number) =>
+  `${poLabel(n)} expired: nobody approved or rejected it within ${APPROVAL_EXPIRES_AFTER_DAYS} days, so it is closed and can't be approved. If it is still needed, create a new order (it will be priced from today's prices).`;
+
+// Exported for the tests and the tool descriptions.
+export const PO_CLOCK = { approvalExpiresAfterDays: APPROVAL_EXPIRES_AFTER_DAYS, flagAfterDaysOverdue: FLAG_AFTER_DAYS_OVERDUE } as const;
 
 // --- Reading -----------------------------------------------------------------------
 
@@ -107,34 +126,34 @@ export const OrderPosition = z.object({ n: z.number().int().positive() });
 export async function listPurchaseOrders(
   ctx: TenantContext,
   filter: { status?: PoStatus; supplier?: string; overdueOnly: boolean; openOnly: boolean; limit: number; after: number | null },
-): Promise<{ orders: OrderSummary[]; more: boolean; counts: { awaiting_approval: number; overdue: number; open: number } }> {
+): Promise<{ orders: OrderSummary[]; more: boolean; counts: { awaiting_approval: number; overdue: number; flagged: number; open: number } }> {
   return forTenant(
     ctx,
     async (db) => {
       const { rows } = await db.query<OrderSummary & { n: number }>(
-        `SELECT o.po_number AS n, s.name AS supplier, o.status,
+        `SELECT o.po_number AS n, s.name AS supplier, ${STATUS} AS status,
                 coalesce(sum(l.quantity_ordered * l.unit_cost), 0)::float8 AS total, count(l.line_no)::int AS lines,
                 ${ISO("o.created_at")} AS created_at, to_char(o.expected_by, 'YYYY-MM-DD') AS expected_by,
-                ${OVERDUE} AS overdue,
-                CASE WHEN ${OVERDUE} THEN (${TODAY} - o.expected_by) ELSE 0 END AS days_overdue
+                ${OVERDUE} AS overdue, ${DAYS_OVERDUE_SQL} AS days_overdue, ${FLAGGED_SQL} AS flagged
            FROM purchase_orders o
            JOIN suppliers s ON s.org_id = o.org_id AND s.supplier_id = o.supplier_id
            LEFT JOIN purchase_order_lines l ON l.org_id = o.org_id AND l.po_id = o.po_id
           WHERE o.org_id = $1
-            AND ($2::text IS NULL OR o.status = $2)
+            AND ($2::text IS NULL OR ${STATUS} = $2)
             AND ($3::text IS NULL OR s.name ILIKE $3)
             AND (NOT $4::boolean OR ${OVERDUE})
-            AND (NOT $5::boolean OR o.status = ANY($6::text[]))
+            AND (NOT $5::boolean OR ${STATUS} = ANY($6::text[]))
             AND ($7::int IS NULL OR o.po_number < $7)
           GROUP BY o.org_id, o.po_id, s.name
           ORDER BY o.po_number DESC
           LIMIT $8`,
         [ctx.orgId, filter.status ?? null, containsPattern(filter.supplier), filter.overdueOnly, filter.openOnly, OPEN, filter.after, filter.limit + 1],
       );
-      const counts = await db.query<{ awaiting_approval: number; overdue: number; open: number }>(
-        `SELECT count(*) FILTER (WHERE o.status = 'awaiting_approval')::int AS awaiting_approval,
+      const counts = await db.query<{ awaiting_approval: number; overdue: number; flagged: number; open: number }>(
+        `SELECT count(*) FILTER (WHERE ${STATUS} = 'awaiting_approval')::int AS awaiting_approval,
                 count(*) FILTER (WHERE ${OVERDUE})::int AS overdue,
-                count(*) FILTER (WHERE o.status = ANY($2::text[]))::int AS open
+                count(*) FILTER (WHERE ${FLAGGED_SQL})::int AS flagged,
+                count(*) FILTER (WHERE ${STATUS} = ANY($2::text[]))::int AS open
            FROM purchase_orders o WHERE o.org_id = $1`,
         [ctx.orgId, OPEN],
       );
@@ -158,12 +177,16 @@ export async function getPurchaseOrder(ctx: TenantContext, n: number): Promise<(
 
 async function readOrder(db: Db, orgId: string, n: number): Promise<Order | null> {
   const head = await db.query<Omit<OrderHeader, "po_number" | "total" | "currency"> & { po_id: string }>(
-    `SELECT o.po_id, s.name AS supplier, s.email AS supplier_email, o.status, o.note,
+    `SELECT o.po_id, s.name AS supplier, s.email AS supplier_email, ${STATUS} AS status, o.note,
             ${ISO("o.created_at")} AS created_at, ${ISO("o.decided_at")} AS decided_at, o.decision_note,
             ${ISO("o.sent_at")} AS sent_at, to_char(o.expected_by, 'YYYY-MM-DD') AS expected_by,
-            ${OVERDUE} AS overdue,
-            CASE WHEN ${OVERDUE} THEN (${TODAY} - o.expected_by) ELSE 0 END AS days_overdue,
-            ${ISO("o.closed_at")} AS closed_at
+            ${OVERDUE} AS overdue, ${DAYS_OVERDUE_SQL} AS days_overdue, ${FLAGGED_SQL} AS flagged,
+            ${APPROVAL_EXPIRES_AT_SQL} AS approval_expires_at,
+            -- An expired order was closed when its time ran out.
+            CASE WHEN ${EXPIRED_SQL}
+                 -- In parentheses: AT TIME ZONE (inside ISO) binds tighter than +.
+                 THEN ${ISO(`(o.created_at + make_interval(days => ${APPROVAL_EXPIRES_AFTER_DAYS}))`)}
+                 ELSE ${ISO("o.closed_at")} END AS closed_at
        FROM purchase_orders o
        JOIN suppliers s ON s.org_id = o.org_id AND s.supplier_id = o.supplier_id
       WHERE o.org_id = $1 AND o.po_number = $2`,
@@ -294,8 +317,8 @@ export async function decidePurchaseOrder(
   note?: string,
 ): Promise<({ ok: true; replayed: boolean } & Order) | Refusal> {
   return forTenant(ctx, async (db) => {
-    const found = await db.query<{ po_id: string; status: PoStatus; lead_time_days: number | null }>(
-      `SELECT o.po_id, o.status, s.lead_time_days
+    const found = await db.query<{ po_id: string; status: PoStatus; expired: boolean; lead_time_days: number | null }>(
+      `SELECT o.po_id, o.status, ${EXPIRED_SQL} AS expired, s.lead_time_days
          FROM purchase_orders o JOIN suppliers s ON s.org_id = o.org_id AND s.supplier_id = o.supplier_id
         WHERE o.org_id = $1 AND o.po_number = $2
         FOR UPDATE OF o`,
@@ -303,6 +326,18 @@ export async function decidePurchaseOrder(
     );
     const o = found.rows[0];
     if (!o) return notFoundOrder(n);
+    if (o.expired) {
+      // Time ran out before anyone decided. It already reads as expired
+      // everywhere (src/po-rules.ts); store it too, now that a write is here
+      // anyway, closed at the moment it expired.
+      await db.query(
+        `UPDATE purchase_orders
+            SET status = 'expired', closed_at = created_at + make_interval(days => ${APPROVAL_EXPIRES_AFTER_DAYS}), updated_at = now()
+          WHERE org_id = $1 AND po_id = $2`,
+        [ctx.orgId, o.po_id],
+      );
+      return { ok: false, message: expiredMessage(n) };
+    }
     const target: PoStatus = decision === "approve" ? "sent" : "rejected";
     if (o.status !== "awaiting_approval") {
       // Already decided this way (a retry): answer as the first call did.
@@ -330,12 +365,13 @@ export async function decidePurchaseOrder(
 export async function cancelPurchaseOrder(ctx: TenantContext, n: number, reason?: string): Promise<({ ok: true; replayed: boolean } & Order) | Refusal> {
   return forTenant(ctx, async (db) => {
     const found = await db.query<{ po_id: string; status: PoStatus }>(
-      "SELECT po_id, status FROM purchase_orders WHERE org_id = $1 AND po_number = $2 FOR UPDATE",
+      `SELECT o.po_id, ${STATUS} AS status FROM purchase_orders o WHERE o.org_id = $1 AND o.po_number = $2 FOR UPDATE`,
       [ctx.orgId, n],
     );
     const o = found.rows[0];
     if (!o) return notFoundOrder(n);
     if (o.status === "cancelled") return { ok: true as const, replayed: true, ...(await readOrder(db, ctx.orgId, n))! };
+    if (o.status === "expired") return { ok: false, message: `${poLabel(n)} already expired without a decision, so it is closed and there is nothing to cancel.` };
     if (!["awaiting_approval", "approved", "sent"].includes(o.status)) {
       return {
         ok: false,
@@ -366,7 +402,7 @@ export async function receiveDelivery(
 ): Promise<({ ok: true; replayed: boolean; received: { sku: string; quantity: number }[] } & Order) | Refusal> {
   return forTenant(ctx, async (db) => {
     const found = await db.query<{ po_id: string; status: PoStatus }>(
-      "SELECT po_id, status FROM purchase_orders WHERE org_id = $1 AND po_number = $2 FOR UPDATE",
+      `SELECT o.po_id, ${STATUS} AS status FROM purchase_orders o WHERE o.org_id = $1 AND o.po_number = $2 FOR UPDATE`,
       [ctx.orgId, input.n],
     );
     const o = found.rows[0];
@@ -396,7 +432,9 @@ export async function receiveDelivery(
         message:
           o.status === "awaiting_approval"
             ? `${poLabel(input.n)} is still awaiting a manager's approval, so nothing can be received against it yet.`
-            : `${poLabel(input.n)} is ${o.status.replace("_", " ")}, so no delivery can be recorded against it.`,
+            : o.status === "expired"
+              ? `${poLabel(input.n)} expired without being approved, so it was never sent and nothing can be received against it.`
+              : `${poLabel(input.n)} is ${o.status.replace("_", " ")}, so no delivery can be recorded against it.`,
       };
     }
 

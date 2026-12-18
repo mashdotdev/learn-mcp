@@ -28,7 +28,7 @@
   // The built widgets (widgets/dist/<name>.html) are imported as strings
   // (src/widgets.ts) and served as ui:// resources, so they travel inside the
   // Worker bundle. `npm run build:widgets` makes them first. Markdown files
-  // travel the same way once the skills extra adds them (prompt 6); the glob
+  // (the skills extra's files, src/skills/) travel the same way; the glob
   // is "**/*.md" because wrangler deploy didn't match a narrower one. Only
   // imported files are bundled, so README.md and NOTES.md stay out.
   "rules": [{ "type": "Text", "globs": ["**/*.html", "**/*.md"], "fallthrough": true }],
@@ -66,8 +66,8 @@
   // The one Durable Object: each company's monthly usage, counted for its
   // plan (the billing extra, src/company-usage.ts). Named org:<orgId> by the
   // tenant helper. Each environment's Worker is a separate deployment, so
-  // its objects are separate too. The Workflow and queues of the other
-  // extras are added in prompt 6.
+  // its objects are separate too. There is no Workflow or queue: building
+  // them in prompt 6 showed they weren't needed (NOTES.md section 7).
   "durable_objects": {
     "bindings": [{ "name": "COMPANY_USAGE", "class_name": "CompanyUsage" }],
   },

@@ -97,7 +97,7 @@ describe.skipIf(!env.DATABASE_URL)("inventory tools", () => {
       await callTool(staff.token, "list_purchase_orders", { overdue_only: true }),
     );
     expect(overdue.orders.map((o) => [o.po_number, o.days_overdue])).toEqual([["PO-0002", 4]]);
-    expect(overdue.counts).toEqual({ awaiting_approval: 1, overdue: 1, open: 3 });
+    expect(overdue.counts).toEqual({ awaiting_approval: 1, overdue: 1, flagged: 0, open: 3 });
     const waiting = data<{ orders: { po_number: string }[] }>(await callTool(staff.token, "list_purchase_orders", { status: "awaiting_approval" }));
     expect(waiting.orders.map((o) => o.po_number)).toEqual(["PO-0003"]);
     // The same order however the number is written.
@@ -105,6 +105,91 @@ describe.skipIf(!env.DATABASE_URL)("inventory tools", () => {
       const r = await callTool(staff.token, "get_purchase_order", { po_number });
       expect(data<{ order: { po_number: string; total: number } }>(r).order, po_number).toMatchObject({ po_number: "PO-0003", total: 1068 });
     }
+  });
+
+  // --- The two screens (prompt 5) ------------------------------------------------
+  it("get_inventory_dashboard: the seeded company's figures", async () => {
+    const r = await callTool(staff.token, "get_inventory_dashboard", {});
+    expect(r.result?.isError, textOf(r)).toBeFalsy();
+    const d = data<{
+      currency: string;
+      stock: Record<string, number>;
+      orders: { by_status: { status: string; orders: number; value: number }[] } & Record<string, unknown>;
+      low_items: { sku: string; on_order: number }[];
+      overdue_orders: { po_number: string; supplier: string; days_overdue: number }[];
+    }>(r);
+    expect(d.currency).toBe("USD");
+    // On hand times the preferred supplier's price, product by product
+    // (44 x 6.40 + 20 x 4.10 + ... + 11 x 9.90).
+    expect(d.stock).toEqual({ active_products: 10, value_at_cost: 1026.05, unpriced_products: 0, low: 4, out_of_stock: 0 });
+    expect(d.orders).toMatchObject({ open: 3, open_value: 1360.5, awaiting_approval: 1, awaiting_approval_value: 1068, overdue: 1 });
+    // Every open status, in the order an order moves through, zeros included.
+    expect(d.orders.by_status).toEqual([
+      { status: "awaiting_approval", orders: 1, value: 1068 },
+      { status: "approved", orders: 0, value: 0 },
+      { status: "sent", orders: 2, value: 292.5 },
+      { status: "partially_received", orders: 0, value: 0 },
+    ]);
+    // Furthest below the reorder point first; on_order counts sent orders.
+    expect(d.low_items.map((i) => [i.sku, i.on_order])).toEqual([
+      ["HH-LED-9W", 100],
+      ["HH-EXT-4", 0],
+      ["HH-ANC-8", 30],
+      ["HH-TMS-5", 0],
+    ]);
+    expect(d.overdue_orders).toEqual([{ po_number: "PO-0002", supplier: "Brightline Electrical Supply", expected_by: inDays(-4), days_overdue: 4, flagged: false }]);
+    expect(textOf(r)).toContain("1 overdue");
+  });
+
+  it("open_reorder_form: low products not already on order, with every supplier's price", async () => {
+    const r = await callTool(staff.token, "open_reorder_form", {});
+    expect(r.result?.isError, textOf(r)).toBeFalsy();
+    const f = data<{
+      currency: string;
+      approval_threshold: number;
+      suppliers: { name: string; lead_time_days: number }[];
+      selected_supplier: string;
+      items: { sku: string; reorder_qty: number; covered: boolean; prices: { supplier: string; unit_cost: number; min_order_qty: number }[] }[];
+      covered_count: number;
+      truncated: boolean;
+    }>(r);
+    expect(f).toMatchObject({ currency: "USD", approval_threshold: 1000, covered_count: 2, truncated: false });
+    // Ridge Tools Co has no lead time of its own: the company's 7 days apply.
+    expect(f.suppliers).toEqual([
+      { name: "Brightline Electrical Supply", lead_time_days: 10 },
+      { name: "Coastal Fasteners Ltd", lead_time_days: 5 },
+      { name: "Ridge Tools Co", lead_time_days: 7 },
+    ]);
+    // HH-LED-9W and HH-ANC-8 are low but already on order (PO-0002, PO-0004).
+    expect(f.items.map((i) => [i.sku, i.reorder_qty, i.covered])).toEqual([
+      ["HH-EXT-4", 20, false],
+      ["HH-TMS-5", 18, false],
+    ]);
+    expect(f.items[1]!.prices).toEqual([{ supplier: "Ridge Tools Co", unit_cost: 4.6, min_order_qty: 6 }]);
+    // One vote each: the tie goes to the first name.
+    expect(f.selected_supplier).toBe("Brightline Electrical Supply");
+
+    // Asked for by SKU: that product, low or not, cheapest price first.
+    const bySku = data<typeof f>(await callTool(staff.token, "open_reorder_form", { skus: ["hh-scr-35"], supplier: "ridge tools co" }));
+    expect(bySku.items.map((i) => i.sku)).toEqual(["HH-SCR-35"]);
+    expect(bySku.items[0]!.prices.map((p) => p.supplier)).toEqual(["Coastal Fasteners Ltd", "Ridge Tools Co"]);
+    expect(bySku.selected_supplier).toBe("Ridge Tools Co");
+    expect(bySku.covered_count).toBe(0);
+
+    // Unknown names are recoverable errors that say where to look.
+    const noSupplier = await callTool(staff.token, "open_reorder_form", { supplier: "Nobody Ltd" });
+    expect(noSupplier.result?.isError).toBe(true);
+    expect(textOf(noSupplier)).toContain("list_suppliers");
+    const noSku = await callTool(staff.token, "open_reorder_form", { skus: ["HH-NOPE"] });
+    expect(noSku.result?.isError).toBe(true);
+    expect(textOf(noSku)).toContain("HH-NOPE");
+  });
+
+  it("the order tools tell the card whether this user may approve", async () => {
+    const asStaff = data<{ can_approve: boolean }>(await callTool(staff.token, "get_purchase_order", { po_number: "PO-0003" }));
+    const asBoss = data<{ can_approve: boolean }>(await callTool(boss.token, "get_purchase_order", { po_number: "PO-0003" }));
+    expect(asStaff.can_approve).toBe(false);
+    expect(asBoss.can_approve).toBe(true);
   });
 
   // --- Stock movements -----------------------------------------------------------

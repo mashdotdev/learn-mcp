@@ -20,7 +20,11 @@ import { BillingNotConfigured, handleStripeWebhook, startCheckout } from "./bill
 import { inviteMember, listMyCompanies, removeMember } from "./company";
 import { askToOpenLink, clientSupportsUrlElicitation, confirmationInput, confirmFirst, linkAnswer } from "./confirm";
 import { companyUsage, METERS } from "./company-usage";
-import { giveBack, PLAN_EXEMPT_TOOLS, planRefusal, plansPageUrl, refreshPlan, usePlan } from "./plan-check";
+import { giveBack, PLAN_EXEMPT_TOOLS, planRefusal, plansPageUrl, refreshPlan, shareText, usePlan } from "./plan-check";
+import { CSV_COLUMNS, CSV_LIMITS, IMPORT_KINDS, readCsv } from "./csv";
+import { runImport } from "./imports";
+import { getPlaybook, Playbook, PLAYBOOK_LIMITS, playbookChange, updatePlaybook } from "./playbook";
+import { registerSkills, reviewGuideFor } from "./skills";
 import { q as quoted, UNTRUSTED_FIELDS, UNTRUSTED_META_KEY, UNTRUSTED_NOTICE } from "./untrusted";
 import { findCompanyMember, listCompanyMembers } from "./members";
 import { renderPage } from "./pages";
@@ -29,7 +33,7 @@ import { CONNECT_SCOPES, requiredScopeFor, SCOPE, scopesToRequest, withToolScope
 import { FIRST_SAVE_DEFAULTS, getSettings, type Settings, updateSettings } from "./settings";
 import { resolveTenant, type TenantContext, tenantAuthExtra, tenantFrom } from "./tenant";
 import { type AuditOutcome, recordToolCall } from "./audit";
-import { PLAN_USAGE_URI, registerWidgets } from "./widgets";
+import { DASHBOARD_URI, PLAN_USAGE_URI, PO_CARD_URI, REORDER_FORM_URI, registerWidgets, STOCK_TABLE_URI } from "./widgets";
 import { cursorInput, cursorRefusal, decodeCursor, encodeCursor } from "./cursor";
 import {
   addProduct,
@@ -56,11 +60,14 @@ import {
   listPurchaseOrders,
   type Order,
   OrderPosition,
+  PO_CLOCK,
   PO_NUMBER_PATTERN,
   PO_STATUSES,
   parsePoNumber,
   receiveDelivery,
 } from "./purchase-orders";
+import { inventoryDashboard, reorderCandidates } from "./dashboard";
+import { CreatePurchaseOrderOutput, DashboardOutput, ListStockOutput, OrderFields, ProductShape, ReorderFormOutput, SupplierShape } from "./tool-shapes";
 
 // Read-only tools only read, and only from the caller's own company.
 const READ_ONLY = {
@@ -562,60 +569,11 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       .refine((lines) => new Set(lines.map((l) => l.sku)).size === lines.length, { error: "lines: each SKU may appear only once; add its quantities together." })
       .describe(what);
 
-  const stockItemShape = z.object({
-    sku: z.string(),
-    name: z.string(),
-    unit: z.string(),
-    category: z.string().nullable(),
-    on_hand: z.number().int(),
-    reorder_point: z.number().int(),
-    reorder_qty: z.number().int(),
-    low: z.boolean().describe("At or below its reorder point."),
-    preferred_supplier: z.string().nullable(),
-  });
-  const productShape = stockItemShape.extend({
-    active: z.boolean(),
-    on_order: z.number().int().describe("Ordered and not yet delivered, on approved or sent orders."),
-  });
-  const supplierShape = z.object({
-    name: z.string(),
-    email: z.string().nullable(),
-    phone: z.string().nullable(),
-    lead_time_days: z.number().int().nullable().describe("Null: the company's default lead time applies."),
-    payment_terms: z.string().nullable(),
-    notes: z.string().nullable(),
-    active: z.boolean(),
-    products_priced: z.number().int(),
-    open_orders: z.number().int(),
-  });
-  const orderHeaderShape = z.object({
-    po_number: z.string(),
-    supplier: z.string(),
-    supplier_email: z.string().nullable(),
-    status: z.enum(PO_STATUSES),
-    total: z.number(),
-    currency: z.string().nullable(),
-    note: z.string().nullable(),
-    created_at: z.string(),
-    decided_at: z.string().nullable(),
-    decision_note: z.string().nullable(),
-    sent_at: z.string().nullable(),
-    expected_by: z.string().nullable(),
-    overdue: z.boolean(),
-    days_overdue: z.number().int(),
-    closed_at: z.string().nullable(),
-  });
-  const orderLineShape = z.object({
-    line_no: z.number().int(),
-    sku: z.string(),
-    name: z.string(),
-    unit: z.string(),
-    quantity_ordered: z.number().int(),
-    quantity_received: z.number().int(),
-    unit_cost: z.number(),
-    line_total: z.number(),
-  });
-  const orderOutput = { order: orderHeaderShape, lines: z.array(orderLineShape) };
+  // The result shapes live in src/tool-shapes.ts, which the widgets read too.
+  // can_approve tells the PO card whether to offer Approve and Reject; the
+  // tools check the role again on every call.
+  const orderOutput = OrderFields;
+  const canApprove = ctx.role === MANAGER;
 
   const money = (amount: number, currency: string | null) => `${amount.toFixed(2)}${currency ? ` ${currency}` : ""}`;
   const statusText = (s: string) => s.replace("_", " ");
@@ -623,8 +581,10 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
   const describeOrder = ({ order: o, lines }: Order) => {
     const when =
       o.status === "sent" || o.status === "partially_received"
-        ? `, expected by ${o.expected_by}${o.overdue ? ` (OVERDUE by ${o.days_overdue} day(s))` : ""}`
-        : "";
+        ? `, expected by ${o.expected_by}${o.overdue ? ` (OVERDUE by ${o.days_overdue} day(s)${o.flagged ? `; FLAGGED for a manager: ${PO_CLOCK.flagAfterDaysOverdue}+ days late, past chasing` : ""})` : ""}`
+        : o.status === "awaiting_approval" && o.approval_expires_at
+          ? `, expires unapproved at ${o.approval_expires_at}`
+          : "";
     const out = [`${o.po_number} to ${quoted(o.supplier)}: ${statusText(o.status)}, total ${money(o.total, o.currency)}${when}.`];
     for (const l of lines) {
       out.push(
@@ -637,12 +597,13 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
   };
   const morePages = (more: boolean, next: string | null) => (more ? `\nMore on the next page: call again with cursor "${next}".` : "");
 
-  server.registerTool(
+  registerAppTool(
+    server,
     "list_stock",
     {
       title: "List stock",
       description:
-        "List the company's active products with how many are on hand, their reorder point and preferred supplier, by SKU, a page at a time. low_only lists only products at or below their reorder point (what needs reordering). Use when the user asks what is in stock, what is running low, or how many of something they have; use get_product for one product's suppliers, prices and recent movements. Every reply also says how many products are low in all.",
+        "List the company's active products, a page at a time by SKU: name, category, on hand, reorder point, reorder quantity and preferred supplier. low_only lists only products at or below their reorder point (what needs reordering). Use when the user wants to see, browse or search stock, asks what is running low, or how many of something they have. Use get_inventory_dashboard instead for an overview (stock value, low counts, open and overdue orders), get_product for one product's suppliers, prices and movements, and open_reorder_form to start reordering. Every reply also says how many products are low in all. In apps that show widgets, the list appears as a sortable stock table the user can filter and page through, so reply with a one-line summary instead of repeating the rows.",
       inputSchema: z.object({
         search: z.string().trim().max(80, { error: "search can be at most 80 characters." }).optional().describe("Part of a product's name or SKU."),
         category: z.string().trim().max(60, { error: "category can be at most 60 characters." }).optional().describe("Only this category (exact name, any case)."),
@@ -650,12 +611,9 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         limit: limitInput,
         cursor: cursorInput,
       }),
-      outputSchema: z.object({
-        items: z.array(stockItemShape),
-        low_count: z.number().int().describe("Active products at or below their reorder point, in all."),
-        next_cursor: z.string().nullable(),
-      }),
+      outputSchema: ListStockOutput,
       annotations: READ_ONLY,
+      _meta: { ui: { resourceUri: STOCK_TABLE_URI } },
     },
     safely("list_stock", ctx, async ({ search, category, low_only, limit, cursor }) => {
       let after: string | null = null;
@@ -687,10 +645,10 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Get a product",
       description:
-        "Get one product by SKU: on hand, reorder point and quantity, how many are on order, every supplier's price and minimum order (cheapest first), and its last 10 stock movements. Use when the user asks about one product, before reordering it, or to check its price from each supplier. Find the SKU with list_stock if the user gives a name.",
+        "Get one product by SKU: on hand, reorder point and quantity, how many are on order, every supplier's price and minimum order (cheapest first), and its last 10 stock movements. Use when the user asks about one product, to check its price from each supplier, or before ordering it. Use list_stock for several products, and to find the SKU when the user gives a name.",
       inputSchema: z.object({ sku: skuInput }),
       outputSchema: z.object({
-        product: productShape,
+        product: ProductShape,
         suppliers: z.array(
           z.object({
             supplier: z.string(),
@@ -736,7 +694,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         limit: limitInput,
         cursor: cursorInput,
       }),
-      outputSchema: z.object({ suppliers: z.array(supplierShape), next_cursor: z.string().nullable() }),
+      outputSchema: z.object({ suppliers: z.array(SupplierShape), next_cursor: z.string().nullable() }),
       annotations: READ_ONLY,
     },
     safely("list_suppliers", ctx, async ({ search, include_inactive, limit, cursor }) => {
@@ -764,7 +722,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "List purchase orders",
       description:
-        "List the company's purchase orders, newest first, a page at a time, with supplier, status, total, expected date and whether each is overdue. Filter by status (awaiting_approval lists what waits for a manager), by part of the supplier's name, overdue_only (sent, past the expected date, not fully received) or open_only (not yet closed). Every reply also counts how many orders await approval, are overdue and are open. Use get_purchase_order for one order's lines.",
+        "List the company's purchase orders, newest first, a page at a time, with supplier, status, total, expected date and whether each is overdue. Filter by status (awaiting_approval lists what waits for a manager; an order nobody decides within 3 days becomes expired), by part of the supplier's name, overdue_only (sent, past the expected date, not fully received: chase the supplier) or open_only (not yet closed). An order 14 or more days overdue is flagged for a manager to decide. Every reply also counts how many orders await approval, are overdue, are flagged and are open. Use get_purchase_order for one order's lines.",
       inputSchema: z.object({
         status: z.enum(PO_STATUSES, { error: `status must be one of: ${PO_STATUSES.join(", ")}.` }).optional(),
         supplier: z.string().trim().max(120, { error: "supplier can be at most 120 characters." }).optional().describe("Part of the supplier's name."),
@@ -785,9 +743,10 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
             expected_by: z.string().nullable(),
             overdue: z.boolean(),
             days_overdue: z.number().int(),
+            flagged: z.boolean(),
           }),
         ),
-        counts: z.object({ awaiting_approval: z.number().int(), overdue: z.number().int(), open: z.number().int() }),
+        counts: z.object({ awaiting_approval: z.number().int(), overdue: z.number().int(), flagged: z.number().int(), open: z.number().int() }),
         currency: z.string().nullable(),
         next_cursor: z.string().nullable(),
       }),
@@ -806,14 +765,14 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       const next = page.more && last ? encodeCursor(ctx, "purchase_orders", { n: parsePoNumber(last.po_number)! }) : null;
       const lines = page.orders.map(
         (o) =>
-          `- ${o.po_number} ${quoted(o.supplier)}: ${statusText(o.status)}, ${money(o.total, currency)}${o.expected_by && (o.status === "sent" || o.status === "partially_received") ? `, expected ${o.expected_by}` : ""}${o.overdue ? ` (OVERDUE ${o.days_overdue} day(s))` : ""}`,
+          `- ${o.po_number} ${quoted(o.supplier)}: ${statusText(o.status)}, ${money(o.total, currency)}${o.expected_by && (o.status === "sent" || o.status === "partially_received") ? `, expected ${o.expected_by}` : ""}${o.overdue ? ` (OVERDUE ${o.days_overdue} day(s)${o.flagged ? ", FLAGGED for a manager" : ""})` : ""}`,
       );
       const c = page.counts;
       return {
         content: [
           {
             type: "text",
-            text: `${page.orders.length === 0 ? "No purchase orders match." : `${page.orders.length} purchase order(s):`}\n${lines.join("\n")}\nIn all: ${c.awaiting_approval} awaiting approval, ${c.overdue} overdue, ${c.open} open.${morePages(page.more, next)}`,
+            text: `${page.orders.length === 0 ? "No purchase orders match." : `${page.orders.length} purchase order(s):`}\n${lines.join("\n")}\nIn all: ${c.awaiting_approval} awaiting approval, ${c.overdue} overdue (${c.flagged} flagged), ${c.open} open.${morePages(page.more, next)}`,
           },
         ],
         structuredContent: { orders: page.orders, counts: c, currency, next_cursor: next },
@@ -821,20 +780,22 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     }),
   );
 
-  server.registerTool(
+  registerAppTool(
+    server,
     "get_purchase_order",
     {
       title: "Get a purchase order",
       description:
-        "Get one purchase order by number (PO-0012, or 12): supplier, status, each line ordered and received, the total, when it was sent and is expected, whether it is overdue, and any note. Use when the user asks about one order, before approving, cancelling or receiving it.",
+        "Show one purchase order by number (PO-0012, or 12): supplier, status, each line ordered and received, the total, when it was created, decided, sent and is expected, whether it is overdue, and any note. Use when the user asks about one order or wants to approve, reject or receive it. Use list_purchase_orders for several orders or to find a number. In apps that show widgets, it appears as a purchase-order card: a manager can approve or reject an order awaiting approval from the card, and anyone can record a delivery against a sent order, so reply with a one-line summary.",
       inputSchema: z.object({ po_number: poNumberInput }),
       outputSchema: z.object(orderOutput),
       annotations: READ_ONLY,
+      _meta: { ui: { resourceUri: PO_CARD_URI } },
     },
     safely("get_purchase_order", ctx, async ({ po_number }) => {
       const r = await getPurchaseOrder(ctx, parsePoNumber(po_number)!);
       if (!r.ok) return toolError(r.message);
-      return { content: [{ type: "text", text: describeOrder(r) }], structuredContent: { order: r.order, lines: r.lines } };
+      return { content: [{ type: "text", text: describeOrder(r) }], structuredContent: { order: r.order, lines: r.lines, can_approve: canApprove } };
     }),
   );
 
@@ -887,24 +848,22 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     }),
   );
 
-  server.registerTool(
+  registerAppTool(
+    server,
     "create_purchase_order",
     {
       title: "Create a purchase order",
       description:
-        "Create a purchase order to one supplier for one or more products, priced from that supplier's price list (get_product shows each supplier's price and minimum order). If the total is at or above the company's approval threshold (0 means always), it waits for a manager to approve it with approve_purchase_order; otherwise it is final at once, marked sent, with an expected date from the supplier's lead time. Stockroom sends no email: tell the user to send a sent order to the supplier. Anyone in the company may create one. Pass a new request_id per order; retrying with the same one returns the first order instead of a second.",
+        "Create a purchase order to one supplier for one or more products, priced from that supplier's price list (get_product shows each supplier's price and minimum order). Use when the user has given the supplier, the products and the quantities. When they only ask to reorder, restock or top up low stock, use open_reorder_form instead so they can choose. If the total is at or above the company's approval threshold (0 means always), it waits for a manager to approve it with approve_purchase_order, for up to 3 days before it expires; otherwise it is final at once, marked sent, with an expected date from the supplier's lead time. Stockroom sends no email: tell the user to send a sent order to the supplier. Anyone in the company may create one. Pass a new request_id per order; retrying with the same one returns the first order instead of a second. In apps that show widgets, the new order appears as a purchase-order card.",
       inputSchema: z.object({
         supplier: supplierNameInput.describe("The supplier's name, as list_suppliers shows it (any case)."),
         lines: linesInput("What to order: each product's SKU and quantity, once per SKU."),
         note: noteInput("A note for the order (optional), e.g. a delivery instruction."),
         request_id: requestIdInput,
       }),
-      outputSchema: z.object({
-        ...orderOutput,
-        needs_approval: z.boolean(),
-        replayed: z.boolean().describe("True if this request_id already made an order: that order is returned and nothing new was created."),
-      }),
+      outputSchema: CreatePurchaseOrderOutput,
       annotations: WRITE_ONCE,
+      _meta: { ui: { resourceUri: PO_CARD_URI } },
     },
     safely("create_purchase_order", ctx, async ({ supplier, lines, note, request_id }) => {
       const r = await createPurchaseOrder(ctx, { supplier, lines, note, requestId: request_id });
@@ -917,17 +876,18 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           : `Created ${o.po_number} and marked it sent: it is below the approval threshold. Stockroom sends no email, so the user must send it to the supplier. Expected by ${o.expected_by}.`;
       return {
         content: [{ type: "text", text: `${head}\n${describeOrder(r)}` }],
-        structuredContent: { order: r.order, lines: r.lines, needs_approval: r.needs_approval, replayed: r.replayed },
+        structuredContent: { order: r.order, lines: r.lines, can_approve: canApprove, needs_approval: r.needs_approval, replayed: r.replayed },
       };
     }),
   );
 
-  server.registerTool(
+  registerAppTool(
+    server,
     "receive_delivery",
     {
       title: "Receive a delivery",
       description:
-        "Record a supplier's delivery against a sent purchase order: the quantities go into stock. Leave out lines when everything still outstanding arrived; pass lines (SKU and quantity) for a partial delivery. More than is outstanding is refused (record any extra with record_stock_movement as an adjustment). The order becomes partially received or received. Anyone in the company may record one. Pass a new request_id per delivery; retrying with the same one never adds the stock twice.",
+        "Record a supplier's delivery against a sent purchase order: the quantities go into stock. Leave out lines when everything still outstanding arrived; pass lines (SKU and quantity) for a partial delivery. More than is outstanding is refused (record any extra with record_stock_movement as an adjustment). The order becomes partially received or received. Anyone in the company may record one. Pass a new request_id per delivery; retrying with the same one never adds the stock twice. In apps that show widgets, the updated order appears as a purchase-order card.",
       inputSchema: z.object({
         po_number: poNumberInput,
         lines: linesInput("Only for a partial delivery: what arrived, each SKU once. Leave out if everything outstanding arrived.").optional(),
@@ -940,6 +900,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         replayed: z.boolean().describe("True if this request_id was already recorded: nothing new was added to stock."),
       }),
       annotations: WRITE_ONCE,
+      _meta: { ui: { resourceUri: PO_CARD_URI } },
     },
     safely("receive_delivery", ctx, async ({ po_number, lines, note, request_id }) => {
       const r = await receiveDelivery(ctx, { n: parsePoNumber(po_number)!, lines, note, requestId: request_id });
@@ -950,17 +911,18 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         : `Received ${got} into stock. ${r.order.po_number} is now ${statusText(r.order.status)}.`;
       return {
         content: [{ type: "text", text: `${head}\n${describeOrder(r)}` }],
-        structuredContent: { order: r.order, lines: r.lines, received: r.received, replayed: r.replayed },
+        structuredContent: { order: r.order, lines: r.lines, can_approve: canApprove, received: r.received, replayed: r.replayed },
       };
     }),
   );
 
-  server.registerTool(
+  registerAppTool(
+    server,
     "approve_purchase_order",
     {
       title: "Approve or reject a purchase order",
       description:
-        "Approve or reject a purchase order that is awaiting approval. Company managers only; staff get a permission error. Approving makes it final and marks it sent, with an expected date from the supplier's lead time (Stockroom sends no email: the user sends it to the supplier). Rejecting closes it for good; give the reason in note. The user confirms by typing the PO number before anything changes: call it with the decision they gave, and it asks them. Use list_purchase_orders with status awaiting_approval to find what waits.",
+        "Approve or reject a purchase order that is awaiting approval. Company managers only; staff get a permission error. An order nobody decides within 3 days of its creation expires and can no longer be approved: the user creates a new one. Approving makes it final and marks it sent, with an expected date from the supplier's lead time (Stockroom sends no email: the user sends it to the supplier). Rejecting closes it for good; give the reason in note. The user confirms by typing the PO number before anything changes: call it with the decision they gave, and it asks them. Use list_purchase_orders with status awaiting_approval to find what waits. In apps that show widgets, the decided order appears as a purchase-order card.",
       inputSchema: z.object({
         po_number: poNumberInput,
         decision: z.enum(["approve", "reject"], { error: "decision must be approve or reject." }),
@@ -969,6 +931,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       }),
       outputSchema: z.object({ ...orderOutput, replayed: z.boolean() }),
       annotations: OVERWRITES,
+      _meta: { ui: { resourceUri: PO_CARD_URI } },
     },
     safely("approve_purchase_order", ctx, async (args, request) => {
       if (ctx.role !== MANAGER) return managersOnly("approve or reject purchase orders");
@@ -999,7 +962,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         : args.decision === "approve"
           ? `Approved ${r.order.po_number}; it is marked sent, expected by ${r.order.expected_by}. Stockroom sends no email, so the user must send it to the supplier.`
           : `Rejected ${r.order.po_number}; it is closed.`;
-      return { content: [{ type: "text", text: `${head}\n${describeOrder(r)}` }], structuredContent: { order: r.order, lines: r.lines, replayed: r.replayed } };
+      return { content: [{ type: "text", text: `${head}\n${describeOrder(r)}` }], structuredContent: { order: r.order, lines: r.lines, can_approve: canApprove, replayed: r.replayed } };
     }),
   );
 
@@ -1038,7 +1001,80 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
       const head = r.replayed
         ? `${r.order.po_number} was already cancelled; nothing changed.`
         : `Cancelled ${r.order.po_number}.${now.order.status === "sent" ? " It had been sent: the user must tell the supplier." : ""}`;
-      return { content: [{ type: "text", text: `${head}\n${describeOrder(r)}` }], structuredContent: { order: r.order, lines: r.lines, replayed: r.replayed } };
+      return { content: [{ type: "text", text: `${head}\n${describeOrder(r)}` }], structuredContent: { order: r.order, lines: r.lines, can_approve: canApprove, replayed: r.replayed } };
+    }),
+  );
+
+  // --- Prompt 5: the dashboard and the reorder form ---------------------------
+  registerAppTool(
+    server,
+    "get_inventory_dashboard",
+    {
+      title: "Show the inventory dashboard",
+      description:
+        "Show the stockroom at a glance: stock value at cost, how many products are low or out of stock, open purchase orders by status with their value, how many are overdue or wait for a manager's approval, and the five lowest products and most overdue orders. Use when the user asks for an overview or a summary, how their stock or purchasing is doing, or what needs attention today. Use list_stock to list products and list_purchase_orders to list orders. It reads only. In apps that show widgets, it appears as a KPI dashboard with a chart of open orders by status, so reply with a one-line summary of what needs attention.",
+      inputSchema: z.object({}),
+      outputSchema: DashboardOutput,
+      annotations: READ_ONLY,
+      _meta: { ui: { resourceUri: DASHBOARD_URI } },
+    },
+    safely("get_inventory_dashboard", ctx, async () => {
+      const d = await inventoryDashboard(ctx);
+      const st = d.stock;
+      const o = d.orders;
+      const text = [
+        `Stock: ${st.active_products} active product(s) worth ${money(st.value_at_cost, d.currency)} at cost${st.unpriced_products > 0 ? ` (${st.unpriced_products} with stock have no supplier price and aren't counted)` : ""}; ${st.low} at or below their reorder point, ${st.out_of_stock} out of stock.`,
+        `Orders: ${o.open} open worth ${money(o.open_value, d.currency)}; ${o.awaiting_approval} awaiting approval (${money(o.awaiting_approval_value, d.currency)}); ${o.overdue} overdue, ${o.flagged} of them flagged for a manager (${PO_CLOCK.flagAfterDaysOverdue}+ days late).`,
+        `Open by status: ${o.by_status.map((b) => `${statusText(b.status)} ${b.orders}`).join(", ")}.`,
+        ...(d.low_items.length > 0
+          ? ["Lowest products:", ...d.low_items.map((i) => `- ${i.sku} ${quoted(i.name)}: ${i.on_hand} ${quoted(i.unit)} on hand, reorder at ${i.reorder_point}, ${i.on_order} on order`)]
+          : ["No product is low."]),
+        ...(d.overdue_orders.length > 0
+          ? ["Overdue orders:", ...d.overdue_orders.map((x) => `- ${x.po_number} ${quoted(x.supplier)}: expected ${x.expected_by}, ${x.days_overdue} day(s) late${x.flagged ? " (FLAGGED)" : ""}`)]
+          : ["No order is overdue."]),
+      ];
+      if (d.currency === null) text.push("The company hasn't set its settings yet (currency, approval threshold): a manager sets them with update_company_settings.");
+      return { content: [{ type: "text", text: text.join("\n") }], structuredContent: d };
+    }),
+  );
+
+  registerAppTool(
+    server,
+    "open_reorder_form",
+    {
+      title: "Open the reorder form",
+      description:
+        "Open a reorder form, filled in with what needs reordering: each product at or below its reorder point that isn't already covered by what is on order, with its reorder quantity as the suggestion, every supplier's price and minimum order, and the supplier most of them prefer. Use when the user wants to reorder, restock or top up low stock but hasn't given exact lines; pass skus to reorder particular products (low or not) and supplier to start with that supplier. It reads only and orders nothing: the user picks the supplier, lines and quantities in the form, which then calls create_purchase_order. When the user already gave the supplier, SKUs and quantities, call create_purchase_order directly instead. In apps without widgets, propose the order from the suggested lines and ask the user to confirm before calling create_purchase_order. In apps that show widgets, reply with a one-line summary.",
+      inputSchema: z.object({
+        supplier: supplierNameInput.optional().describe("Start the form with this supplier (its name, any case). Leave out to start with the supplier most of the products prefer."),
+        skus: z
+          .array(skuInput, { error: "skus must be a list of SKUs." })
+          .min(1, { error: "skus needs at least one SKU, or leave it out for every low product." })
+          .max(50, { error: "skus can have at most 50 SKUs." })
+          .refine((skus) => new Set(skus).size === skus.length, { error: "skus: list each SKU once." })
+          .optional()
+          .describe("Only these products, low or not. Leave out for every low product not already covered by what is on order."),
+      }),
+      outputSchema: ReorderFormOutput,
+      annotations: READ_ONLY,
+      _meta: { ui: { resourceUri: REORDER_FORM_URI } },
+    },
+    safely("open_reorder_form", ctx, async ({ supplier, skus }) => {
+      const r = await reorderCandidates(ctx, { supplier, skus });
+      if (!r.ok) return toolError(r.message);
+      const { ok: _ok, ...form } = r;
+      const sel = form.selected_supplier;
+      const lines = form.items.map((i) => {
+        const price = sel ? i.prices.find((p) => p.supplier === sel) : undefined;
+        const priced = price ? `${price.unit_cost.toFixed(2)} each from ${quoted(sel)}, minimum ${price.min_order_qty}` : sel ? `no price from ${quoted(sel)}` : "no supplier";
+        return `- ${i.sku} ${quoted(i.name)}: ${i.on_hand} ${quoted(i.unit)} on hand, reorder at ${i.reorder_point}, ${i.on_order} on order; suggest ${i.reorder_qty} (${priced})`;
+      });
+      const head =
+        form.items.length === 0
+          ? `Nothing needs reordering${form.covered_count > 0 ? `: ${form.covered_count} low product(s) already have enough on order` : ""}.`
+          : `${form.items.length} product(s) to reorder${sel ? `, starting with supplier ${quoted(sel)}` : ""}${form.covered_count > 0 ? ` (${form.covered_count} more are low but already have enough on order)` : ""}${form.truncated ? ". More need reordering than the form shows (50)" : ""}:`;
+      const tail = `Orders of ${money(form.approval_threshold, form.currency)} or more wait for a manager's approval. Nothing is ordered until create_purchase_order is called.`;
+      return { content: [{ type: "text", text: [head, ...lines, tail].join("\n") }], structuredContent: form };
     }),
   );
 
@@ -1079,7 +1115,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         reorder_qty: countInput("reorder_qty", 1).optional().describe("How many to order when it does (default 1)."),
         preferred_supplier: supplierNameInput.optional().describe("The usual supplier's name, as list_suppliers shows it."),
       }),
-      outputSchema: z.object({ product: productShape }),
+      outputSchema: z.object({ product: ProductShape }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     safely("add_product", ctx, async (args) => {
@@ -1110,7 +1146,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         active: z.boolean().optional(),
         ...confirmationInput,
       }),
-      outputSchema: z.object({ product: productShape }),
+      outputSchema: z.object({ product: ProductShape }),
       annotations: OVERWRITES,
     },
     safely("update_product", ctx, async (args, request) => {
@@ -1161,7 +1197,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         payment_terms: termsInput.optional().describe("e.g. Net 30."),
         notes: supplierNotesInput.optional(),
       }),
-      outputSchema: z.object({ supplier: supplierShape }),
+      outputSchema: z.object({ supplier: SupplierShape }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     safely("add_supplier", ctx, async (args) => {
@@ -1192,7 +1228,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         active: z.boolean().optional(),
         ...confirmationInput,
       }),
-      outputSchema: z.object({ supplier: supplierShape }),
+      outputSchema: z.object({ supplier: SupplierShape }),
       annotations: OVERWRITES,
     },
     safely("update_supplier", ctx, async (args, request) => {
@@ -1285,6 +1321,171 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
           },
         ],
         structuredContent: result,
+      };
+    }),
+  );
+
+  // --- Prompt 6: CSV imports, in one call (NOTES.md sections 3 and 7) --------
+  // A supplier's price list or a stock count. The file comes in as a tool
+  // argument (so it is small), every row is checked, and the good ones are
+  // written with the import's record in one transaction (src/imports.ts). No
+  // queue: see src/imports.ts for why one turned out not to be needed.
+  server.registerTool(
+    "import_csv",
+    {
+      title: "Import a price list or a stock count from CSV",
+      description:
+        `Import a CSV file into the user's company: kind price_list is one supplier's prices (header ${CSV_COLUMNS.price_list.required.join(",")}, optionally ${CSV_COLUMNS.price_list.optional.join(" and ")}; pass supplier), and kind stock_count is what was counted on the shelves (header ${CSV_COLUMNS.stock_count.required.join(",")}): each product's stock is set to the counted quantity, and the difference is recorded as a count movement. ` +
+        `Company managers only; staff get a permission error. At most ${CSV_LIMITS.maxRows} rows and ${CSV_LIMITS.maxBytes / 1000} KB: split a larger file and import each part with its own request_id. Pass the user's rows exactly as given: never invent, correct or drop one. ` +
+        "The user confirms by typing IMPORT before anything is written, and the rows count against the plan's monthly import rows. Good rows are saved at once, all together, and the reply lists the rows that failed and why (row 1 is the first row after the header): to fix them, send a CSV of only those rows, corrected, with a new request_id. Retrying with the same request_id and file never imports twice. " +
+        "For one price, use set_supplier_price; for one product's stock, record_stock_movement.",
+      inputSchema: z.object({
+        kind: z.enum(IMPORT_KINDS, { error: `kind must be one of: ${IMPORT_KINDS.join(", ")}.` }),
+        supplier: supplierNameInput.optional().describe("For a price_list only: the supplier's name, as list_suppliers shows it."),
+        csv: z
+          .string()
+          .min(1, { error: "csv is empty." })
+          .max(CSV_LIMITS.maxBytes, { error: `csv can be at most ${CSV_LIMITS.maxBytes} characters. Split it into smaller files.` })
+          .describe("The CSV text, header line first. Put values that contain a comma in double quotes."),
+        request_id: requestIdInput,
+        ...confirmationInput,
+      }),
+      outputSchema: z.object({
+        kind: z.enum(IMPORT_KINDS),
+        supplier: z.string().nullable(),
+        total_rows: z.number().int(),
+        changed_rows: z.number().int().describe("Rows that changed a price or a stock level."),
+        unchanged_rows: z.number().int().describe("Rows that matched what was already stored."),
+        failed_rows: z.number().int(),
+        failures: z.array(z.object({ reason: z.string(), count: z.number().int(), rows: z.string().describe("Row numbers, e.g. 2-4, 9.") })),
+        replayed: z.boolean().describe("True if this request_id already imported this file: nothing new was written."),
+      }),
+      // It replaces prices and stock levels, so hosts should ask too; the same
+      // request_id and file twice is one import.
+      annotations: OVERWRITES,
+    },
+    safely("import_csv", ctx, async (args, request) => {
+      if (ctx.role !== MANAGER) return managersOnly("import price lists and stock counts");
+      if (args.kind === "price_list" && !args.supplier) {
+        return toolError("A price list is one supplier's prices: pass supplier, the supplier's name as list_suppliers shows it. Nothing was imported.");
+      }
+      if (args.kind === "stock_count" && args.supplier) return toolError("A stock count isn't for one supplier: leave out supplier. Nothing was imported.");
+      const file = readCsv(args.kind, args.csv);
+      if (!file.ok) return toolError(`${file.reason} Nothing was imported.`);
+      // The rows come from the plan's monthly import rows (step 20). Checked
+      // before asking, counted after the user says yes.
+      const rows = file.rows.length;
+      const fits = await usePlan(ctx, { importRows: rows }, { dryRun: true });
+      if (!fits.ok) return planRefusal(ctx, "import_csv", fits.refusal);
+      // The seal binds a hash of these exact arguments, CSV included, so a
+      // confirmed file can't be swapped for another (src/confirm.ts).
+      const share = shareText(fits.planId, "importRows", rows, fits.used.importRows);
+      const confirmed = await confirmFirst(ctx, request, {
+        tool: "import_csv",
+        args,
+        summary:
+          args.kind === "price_list"
+            ? `Import a price list of ${rows} row(s) for the supplier ${quoted(args.supplier)}. Each listed product's price from this supplier is added, or replaced if it has one; orders already made keep their prices. This uses ${share}.`
+            : `Import a stock count of ${rows} row(s). Each listed product's stock is set to the counted quantity, and the difference is recorded as a count movement. This uses ${share}.`,
+        word: "IMPORT",
+        label: "Type IMPORT to import this file",
+      });
+      if (!confirmed.ok) return confirmed.result;
+      const taken = await usePlan(ctx, { importRows: rows });
+      if (!taken.ok) return planRefusal(ctx, "import_csv", taken.refusal);
+      const undo = () => giveBack(ctx, { importRows: rows }, taken.month);
+      const r = await runImport(ctx, { kind: args.kind, supplier: args.supplier, rows: file.rows, requestId: args.request_id }).catch(async (err: unknown) => {
+        await undo();
+        throw err;
+      });
+      // Only a new import uses the plan: a refused or repeated one doesn't.
+      if (!r.ok || r.replayed) await undo();
+      if (!r.ok) return toolError(r.message);
+      const { ok: _ok, ...result } = r;
+      const what = result.kind === "price_list" ? `Price list for ${quoted(result.supplier)}` : "Stock count";
+      const text = [
+        `${result.replayed ? "Already imported with this request_id; nothing new was written. " : ""}${what}: ${result.total_rows} row(s), ${result.changed_rows} changed, ${result.unchanged_rows} already up to date, ${result.failed_rows} failed.`,
+        ...result.failures.map((f) => `- ${f.count} row(s) failed: ${f.reason} Rows ${f.rows}.`),
+        result.failed_rows > 0 ? "To fix the failed rows, send a CSV of only those rows, corrected, with a new request_id." : "",
+      ].filter(Boolean);
+      return { content: [{ type: "text", text: text.join("\n") }], structuredContent: result };
+    }),
+  );
+
+  // --- Prompt 6: the weekly reorder review (the Skills extra) ----------------
+  // The skills themselves are served by registerSkills (src/skills.ts). These
+  // two tools are the playbook's editor and the fallback for clients that
+  // don't support Skills over MCP yet.
+  server.registerTool(
+    "update_company_playbook",
+    {
+      title: "Set the company's purchasing playbook",
+      description: `Set the user's company's purchasing playbook: its weekly purchasing budget, its reorder rules and who approves what. Use when the user wants to set or change the weekly budget, the rules for how much to reorder, or the approvers. Company managers only; staff get a permission error. Stockroom serves it to everyone in the company as the company-playbook skill, used by the weekly reorder review. Pass only what changes; the first time, all three are required. Each rule or approver line is one short line of plain text (no line breaks or backticks): at most ${PLAYBOOK_LIMITS.rulesItems} rules of ${PLAYBOOK_LIMITS.ruleLength} characters and ${PLAYBOOK_LIMITS.approversItems} approver lines of ${PLAYBOOK_LIMITS.approverLength} characters, and a list you pass replaces the current one. The user confirms by typing UPDATE before it is saved: call it with the values they gave, and it asks them. After a change, AI apps may ask each user to approve the updated skill again.`,
+      inputSchema: playbookChange.extend(confirmationInput),
+      outputSchema: z.object({ playbook: Playbook }),
+      // It overwrites the previous playbook; the same values twice leave the
+      // same playbook (and the same skill).
+      annotations: OVERWRITES,
+    },
+    safely("update_company_playbook", ctx, async (args, request) => {
+      if (ctx.role !== MANAGER) return managersOnly("change the company playbook");
+      const { confirmation_token: _token, confirm: _confirm, ...change } = args;
+      if (change.weekly_budget === undefined && change.reorder_rules === undefined && change.approvers === undefined) {
+        return toolError("Nothing to change: pass at least one of weekly_budget, reorder_rules and approvers.");
+      }
+      // Counts, not the stored text, so the form can't be filled with
+      // injected words (src/untrusted.ts).
+      const now = await getPlaybook(ctx);
+      const changes = [
+        change.weekly_budget !== undefined && `weekly budget ${now ? now.weekly_budget.toFixed(2) : "(not set)"} -> ${change.weekly_budget.toFixed(2)}`,
+        change.reorder_rules !== undefined && `replace the ${now?.reorder_rules.length ?? 0} reorder rule(s) with ${change.reorder_rules.length}`,
+        change.approvers !== undefined && `replace the ${now?.approvers.length ?? 0} approver line(s) with ${change.approvers.length}`,
+      ].filter(Boolean);
+      const confirmed = await confirmFirst(ctx, request, {
+        tool: "update_company_playbook",
+        args,
+        summary: `Change the purchasing playbook that everyone in this company gets as a skill: ${changes.join("; ")}. The previous values are overwritten.`,
+        word: "UPDATE",
+        label: "Type UPDATE to save the playbook",
+      });
+      if (!confirmed.ok) return confirmed.result;
+      const result = await updatePlaybook(ctx, change);
+      if (!result.ok) {
+        return toolError(`This company has no playbook yet, so the first update must set all three. Missing: ${result.missing.join(", ")}. Ask the user for them.`);
+      }
+      const p = result.playbook;
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Company playbook saved: weekly budget ${p.weekly_budget > 0 ? `${p.weekly_budget.toFixed(2)} ${p.currency ?? "(currency not set)"}` : "none"}, ${p.reorder_rules.length} reorder rule(s), ${p.approvers.length} approver line(s). Everyone in the company now gets it as the company-playbook skill; AI apps that already loaded it may ask each user to approve the new version.`,
+          },
+        ],
+        structuredContent: { playbook: p },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "get_reorder_review_guide",
+    {
+      title: "Get the weekly reorder review guide",
+      description:
+        "Get the steps of Stockroom's weekly reorder review, its write-up template, and the user's company's purchasing playbook (weekly budget, reorder rules, approvers), as text. Use when the user asks for the weekly review, a weekly stock check or what to order this week, and the weekly-reorder-review skill isn't available in this app; if the skill is available, load it instead. Then follow the steps: each one is an ordinary tool call. It reads only.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        procedure: z.string().describe("The weekly-reorder-review SKILL.md."),
+        template: z.string().describe("The review's write-up template."),
+        playbook: Playbook.nullable().describe("The company's playbook, or null if a manager hasn't set one."),
+      }),
+      annotations: READ_ONLY,
+    },
+    safely("get_reorder_review_guide", ctx, async () => {
+      const g = await reviewGuideFor(ctx);
+      const playbook = g.playbookText ?? "This company has no purchasing playbook yet: there is no weekly budget and no special reorder rules or approvers, so don't invent any. A manager can set one with update_company_playbook.";
+      return {
+        content: [{ type: "text", text: `${g.procedure}\n\n---\n\nThe review template (references/review-template.md):\n\n${g.template}\n\n---\n\n${playbook}` }],
+        structuredContent: { procedure: g.procedure, template: g.template, playbook: g.playbook },
       };
     }),
   );
@@ -1504,6 +1705,10 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
 
   // --- Widgets (step 9): the ui:// resources tools point to ---------------
   registerWidgets(server);
+
+  // --- Skills over MCP (the Skills extra): weekly-reorder-review for every
+  // company, and the company-playbook skill for the caller's own company only.
+  registerSkills(server, ctx);
 
   return server;
 }

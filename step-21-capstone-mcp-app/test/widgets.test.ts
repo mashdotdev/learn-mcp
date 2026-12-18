@@ -12,6 +12,13 @@ beforeAll(async () => {
 // answers in text and structured content only.
 const LINKS: Record<string, string> = {
   get_my_plan: "ui://stockroom/plan-usage.html",
+  get_inventory_dashboard: "ui://stockroom/kpi-dashboard.html",
+  list_stock: "ui://stockroom/stock-table.html",
+  open_reorder_form: "ui://stockroom/reorder-form.html",
+  get_purchase_order: "ui://stockroom/po-card.html",
+  create_purchase_order: "ui://stockroom/po-card.html",
+  receive_delivery: "ui://stockroom/po-card.html",
+  approve_purchase_order: "ui://stockroom/po-card.html",
 };
 
 interface ListedTool {

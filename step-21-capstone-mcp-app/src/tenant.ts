@@ -76,8 +76,8 @@ function checkRoute({ tier, dbBinding }: { tier: string | null; dbBinding: strin
   return { tier, dbBinding };
 }
 
-// The company a queue message or Workflow run names, as forTenant needs it
-// (used again from prompt 6). Unlike
+// The company a job names, as forTenant needs it (in step 21, the Stripe
+// webhook and the tests; prompt 6 dropped the queue and the Workflow). Unlike
 // resolveTenant, it asks nothing about the user: work started by someone who
 // has since left must still reach their company's database, to be marked
 // refused there. So it gives no right to do anything: the caller checks the

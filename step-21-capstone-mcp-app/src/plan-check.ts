@@ -15,7 +15,7 @@ import { env } from "cloudflare:workers";
 import { MANAGER } from "./auth";
 import { getCompanyPlan } from "./billing";
 import { type Amounts, companyUsage, type Meter, resetsOn, type TakeResult } from "./company-usage";
-import { LARGE_SHARE, METER_LABELS, PLAN_USABLE_STATUSES, PLANS, type PlanId } from "./plans";
+import { LARGE_SHARE, METER_LABELS, PLANS, type PlanId } from "./plans";
 import type { TenantContext } from "./tenant";
 
 // Tools that always work, even with no plan or a limit reached, so a company
@@ -110,18 +110,6 @@ export function planRefusal(ctx: Pick<TenantContext, "role">, tool: string, refu
   };
 }
 
-// --- Background work (imports, purchase orders) ------------------------------
-//
-// A queued import or a purchase order Workflow can run long after the call that started it,
-// and the company may have cancelled meanwhile. So, like the membership
-// check, the job asks again right before each consequential write, and stops
-// if the plan no longer lets the company work. It reads Neon, the source of
-// truth, not the usage object's copy, and refreshes that copy on the way.
-
-// A fixed sentence: it reaches the model through the import's or purchase order's status.
-export const PLAN_LAPSED_REASON = "The company's Stockroom Inventory plan is no longer active, so the work was stopped.";
-
-export async function planStillActive(ctx: Pick<TenantContext, "orgId">): Promise<boolean> {
-  const plan = await refreshPlan(ctx);
-  return plan !== null && (PLAN_USABLE_STATUSES as readonly string[]).includes(plan.status);
-}
+// No background work re-checks the plan: prompt 6 dropped the Workflow and
+// the queue (NOTES.md section 7), so every import and purchase order is
+// checked by the plan check on the call that makes it.

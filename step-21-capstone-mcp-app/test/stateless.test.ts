@@ -122,19 +122,24 @@ describe("tool metadata", () => {
       "cancel_purchase_order",
       "create_purchase_order",
       "get_company_settings",
+      "get_inventory_dashboard",
       "get_my_plan",
       "get_product",
       "get_purchase_order",
+      "get_reorder_review_guide",
+      "import_csv",
       "invite_member",
       "list_company_members",
       "list_my_companies",
       "list_purchase_orders",
       "list_stock",
       "list_suppliers",
+      "open_reorder_form",
       "receive_delivery",
       "record_stock_movement",
       "remove_member",
       "set_supplier_price",
+      "update_company_playbook",
       "update_company_settings",
       "update_product",
       "update_supplier",
@@ -144,7 +149,16 @@ describe("tool metadata", () => {
     // anything, and a repeated request_id returns the first result.
     const ADDS = ["record_stock_movement", "create_purchase_order", "receive_delivery", "add_product", "add_supplier"];
     // They replace what was there, or close an order for good.
-    const OVERWRITES = ["approve_purchase_order", "cancel_purchase_order", "update_product", "update_supplier", "set_supplier_price"];
+    const OVERWRITES = [
+      "approve_purchase_order",
+      "cancel_purchase_order",
+      "update_product",
+      "update_supplier",
+      "set_supplier_price",
+      // Prompt 6: replaces prices or stock levels; replaces the playbook.
+      "import_csv",
+      "update_company_playbook",
+    ];
     for (const name of ADDS) {
       expect(tools.get(name)?.annotations, name).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false });
     }
@@ -213,6 +227,8 @@ describe("tool metadata", () => {
       "update_product",
       "update_supplier",
       "set_supplier_price",
+      "import_csv",
+      "update_company_playbook",
     ];
     for (const name of CONFIRMED) {
       expect(tools.get(name), name).toMatch(/[Cc]onfirm|type UPDATE/);

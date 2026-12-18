@@ -17,15 +17,16 @@
 import { z } from "zod";
 import { containsPattern } from "./cursor";
 import { type Db, forTenant } from "./db";
+import { PO_STATUS_SQL } from "./po-rules";
 import { readSettings } from "./settings";
 import type { TenantContext } from "./tenant";
+import { MOVEMENT_REASONS, type MovementReason } from "./tool-shapes";
 
 export type Refusal = { ok: false; message: string };
 
 // --- Shapes ------------------------------------------------------------------------
 
-export const MOVEMENT_REASONS = ["sale", "return", "damage", "adjustment", "count"] as const;
-export type MovementReason = (typeof MOVEMENT_REASONS)[number];
+export { MOVEMENT_REASONS, type MovementReason };
 
 export interface StockItem {
   sku: string;
@@ -322,7 +323,7 @@ export async function listSuppliers(
         `SELECT s.name, s.email, s.phone, s.lead_time_days, s.payment_terms, s.notes, s.active, lower(s.name) AS sort_key,
                 (SELECT count(*)::int FROM supplier_products sp WHERE sp.org_id = s.org_id AND sp.supplier_id = s.supplier_id) AS products_priced,
                 (SELECT count(*)::int FROM purchase_orders o WHERE o.org_id = s.org_id AND o.supplier_id = s.supplier_id
-                   AND o.status IN ('awaiting_approval', 'approved', 'sent', 'partially_received')) AS open_orders
+                   AND ${PO_STATUS_SQL} IN ('awaiting_approval', 'approved', 'sent', 'partially_received')) AS open_orders
            FROM suppliers s
           WHERE s.org_id = $1
             AND ($2::boolean OR s.active)
@@ -389,7 +390,7 @@ async function supplierSummary(db: Db, orgId: string, name: string): Promise<Sup
     `SELECT s.name, s.email, s.phone, s.lead_time_days, s.payment_terms, s.notes, s.active,
             (SELECT count(*)::int FROM supplier_products sp WHERE sp.org_id = s.org_id AND sp.supplier_id = s.supplier_id) AS products_priced,
             (SELECT count(*)::int FROM purchase_orders o WHERE o.org_id = s.org_id AND o.supplier_id = s.supplier_id
-               AND o.status IN ('awaiting_approval', 'approved', 'sent', 'partially_received')) AS open_orders
+               AND ${PO_STATUS_SQL} IN ('awaiting_approval', 'approved', 'sent', 'partially_received')) AS open_orders
        FROM suppliers s WHERE s.org_id = $1 AND lower(s.name) = lower($2)`,
     [orgId, name.trim()],
   );

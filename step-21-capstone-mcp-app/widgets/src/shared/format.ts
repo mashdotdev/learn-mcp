@@ -33,6 +33,19 @@ export function formatCount(value: number, locale?: string): string {
   return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value);
 }
 
+// "partially_received" -> "Partially received": a purchase order's status as
+// people say it.
+export function statusLabel(status: string): string {
+  const words = status.replaceAll("_", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+// Money to the cent, so a form's total is the sum the server will charge
+// (the server rounds each line to 2 decimals the same way).
+export function roundMoney(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 export type SortDirection = "asc" | "desc";
 
 // A sorted copy (the input is left alone): numbers by value, everything else
@@ -45,6 +58,10 @@ export function sortRows<Row extends Record<string, unknown>>(rows: Row[], key: 
     .sort((a, b) => {
       const x = a.row[key];
       const y = b.row[key];
+      // Empty cells (no category, no supplier) go last either way.
+      const xEmpty = x === null || x === undefined;
+      const yEmpty = y === null || y === undefined;
+      if (xEmpty || yEmpty) return xEmpty && yEmpty ? a.index - b.index : xEmpty ? 1 : -1;
       const order =
         typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true });
       return order === 0 ? a.index - b.index : sign * order;

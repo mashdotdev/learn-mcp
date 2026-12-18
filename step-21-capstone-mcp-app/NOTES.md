@@ -49,11 +49,13 @@ What the client needs (from the design interview):
 | Add or edit products and suppliers; CSV imports | — | ✓ |
 | Members, settings, playbook, plan and upgrade | — | ✓ |
 
-- **Authority at run time.** Background work can run long after the request
-  that started it. The PO Workflow re-checks the approver's current
-  membership and role right before it sends a PO. If the approver has been
-  removed or demoted, it stops and records the reason. The import consumer
-  re-checks the importer in the same way before writing.
+- **Authority at run time.** There is no background work acting for a person:
+  prompt 6 dropped the PO Workflow and the import queue (section 7). Every
+  consequential action (approving or sending a PO, an import) happens inside
+  the request that asks for it, after that request has re-checked the
+  caller's membership and role, so a removed or demoted user is refused on
+  their next call. The one job with no person behind it, Stripe's webhook,
+  runs under its own service identity (`stockroom_billing`).
 
 ## 2. Neon tables
 
@@ -75,10 +77,10 @@ The schema is normalized to 3NF.
 | `supplier_products` | PK (org_id, supplier_id, product_id), supplier_sku, unit_cost, min_order_qty, updated_at | each supplier's price list; written by the CSV import |
 | `stock_movements` | movement_id, product_id, quantity ≠ 0 (signed), reason (receive, sale, return, damage, adjustment, count), po_id?, import_id?, note, created_by, created_at, request_id (unique per company) | append-only: the connector may only INSERT and SELECT |
 | view `stock_on_hand` | org_id, product_id, SUM(quantity) | on-hand stock is derived, not stored |
-| `purchase_orders` | po_id, po_number (per company), supplier_id, status, created_by, approved_by, approved_at, sent_at, expected_by, reminder_count, last_reminded_at, flagged_at, note, request_id | status is one of awaiting_approval, approved, sent, partially_received, received, rejected, cancelled, expired; "overdue" is derived (`expected_by` has passed and the PO isn't received) |
+| `purchase_orders` | po_id, po_number (per company), supplier_id, status, created_by, approved_by, approved_at, sent_at, expected_by, reminder_count, last_reminded_at, flagged_at, note, request_id | status is one of awaiting_approval, approved, sent, partially_received, received, rejected, cancelled, expired; "overdue", "flagged" and "expired" are derived from dates when read (section 6, prompt 6); `approved`, `reminder_count`, `last_reminded_at` and `flagged_at` were for the dropped Workflow and stay unused |
 | `purchase_order_lines` | PK (org_id, po_id, line_no), product_id (unique per PO), quantity_ordered > 0, unit_cost, quantity_received from 0 to ordered | |
-| `imports`, `import_row_errors` | import_id, kind (price_list, stock_count), supplier_id?, created_by, status, row counts; row_no, error | step 12's pattern |
-| `company_playbook` | org_id (PK), rules (reorder rules, approvers, weekly budget) | feeds the per-company skill |
+| `imports` | import_id, kind (price_list, stock_count), supplier_id (price lists only), request_id (unique per company), file_hash, total/changed/unchanged/failed rows, failures (reason, count, row ranges), created_by, created_at | one row per finished import, written in the same transaction as its rows; a count's movements point at it (`stock_movements.import_id`); migration 0006 |
+| `company_playbook` | org_id (PK), weekly_budget ≥ 0, reorder_rules (1 to 8 lines), approvers (1 to 6 lines), updated_at, updated_by | feeds the per-company skill; lines are single lines with no backticks; migration 0006 |
 | `audit_log`, billing tables | as in steps 16 and 20 | |
 
 Why on-hand stock is a view: storing it beside the movements would keep the
@@ -108,20 +110,19 @@ Every tool is `openWorldHint: false`.
 | `list_stock` | anyone | RO | **stock-table** | search, category, low_only, cursor and limit (1 to 50) |
 | `get_product` | anyone | RO | — | on hand, reorder point, supplier costs, last 10 movements |
 | `list_suppliers` | anyone | RO | — | paginated |
-| `list_purchase_orders` | anyone | RO | — | filter by status (awaiting_approval for what waits), supplier, overdue_only, open_only |
-| `get_purchase_order` | anyone | RO | **po-card** | lines, received against ordered, chase status |
+| `list_purchase_orders` | anyone | RO | — | filter by status (awaiting_approval for what waits), supplier, overdue_only, open_only; flags orders 14+ days overdue, counts flagged |
+| `get_purchase_order` | anyone | RO | **po-card** | lines, received against ordered, days overdue, flagged, when an unapproved order expires |
 | `get_inventory_dashboard` | anyone | RO | **kpi-dashboard** | stock value at cost, items below reorder point, open POs by status, overdue, awaiting approval |
-| `open_reorder_form` | anyone | RO | **reorder-form** | prefilled from low stock: preferred supplier, reorder quantity, cost |
+| `open_reorder_form` | anyone | RO | **reorder-form** | prefilled from low stock not already on order (or the SKUs given): reorder quantity, every supplier's price, the supplier most of them prefer |
 | `record_stock_movement` | staff, manager | W, idempotent by request_id | — | refuses a movement that would take stock below zero |
-| `create_purchase_order` | staff, manager | W, idempotent by request_id | po-card | prices come from `supplier_products`; starts the PO Workflow |
-| `receive_delivery` | staff, manager | W, idempotent by request_id | po-card | writes "receive" movements and tells the Workflow |
-| `approve_purchase_order` | manager | D, idempotent | po-card | approve or reject; asks the user to type the PO number, because it spends money (or closes the order for good) |
-| `cancel_purchase_order` | manager | D | — | asks to confirm; ends the Workflow |
+| `create_purchase_order` | staff, manager | W, idempotent by request_id | **po-card** | prices come from `supplier_products`; at or above the threshold it waits for a manager, up to 3 days |
+| `receive_delivery` | staff, manager | W, idempotent by request_id | **po-card** | writes "receive" movements |
+| `approve_purchase_order` | manager | D, idempotent | **po-card** | approve or reject; asks the user to type the PO number, because it spends money (or closes the order for good) |
+| `cancel_purchase_order` | manager | D | — | asks to confirm |
 | `add_product`, `add_supplier` | manager | W | — | |
 | `update_product`, `update_supplier` | manager | D | — | asks to confirm, showing before and after |
 | `set_supplier_price` | manager | D, idempotent | — | adds or replaces one supplier's price for one product; asks to confirm only when it replaces one |
-| `import_csv` | manager | W | — | kind = price_list or stock_count; queues the work; size-limited |
-| `get_import_status` | anyone | RO | — | progress, and the failed rows with reasons |
+| `import_csv` | manager | D, idempotent by request_id | — | kind = price_list or stock_count; at most 500 rows and 50 KB; asks the user to type IMPORT; writes the good rows in one transaction and replies with the failed rows and why; counts against the plan's import rows |
 | `list_company_members` | anyone | RO | — | as before |
 | `invite_member` | manager | W | — | as before |
 | `remove_member` | manager | D | — | asks to confirm; as before |
@@ -215,24 +216,97 @@ payloads small.
 `plan-usage` stays for billing. `sales-chart`, `report` and `task-status` are
 removed.
 
+### What prompt 5 built, and where it differs from the plan above
+
+Built: `src/dashboard.ts` (the dashboard figures and the reorder-form
+candidates), `src/tool-shapes.ts` (every inventory result shape in one file,
+used by the tools as output schemas and by the widgets as types), the tools
+`get_inventory_dashboard` and `open_reorder_form`, and the four widgets in
+`widgets/src/` (`stock-table`, `reorder-form`, `po-card`, `kpi-dashboard`).
+
+**Which screen, for which intent.** The model chooses from the tool
+descriptions, so each one says what it shows, when to use it and which tool
+to use instead. The widget descriptions in `src/widgets.ts` say the same
+from the screen's side.
+
+| The user says something like | Tool | Screen |
+|---|---|---|
+| "How's our stock?", "what needs attention?", "give me an overview" | `get_inventory_dashboard` | kpi-dashboard |
+| "What's running low?", "show me the fasteners", "how many hammers?" | `list_stock` | stock-table |
+| "Tell me about HH-SCR-35", "who sells the cheapest screws?" | `get_product` | text |
+| "Reorder the low stuff", "restock from Coastal" | `open_reorder_form` | reorder-form |
+| "Order 50 HH-SCR-35 from Coastal Fasteners" | `create_purchase_order` | po-card |
+| "Show PO-0003", "approve PO-0003", "PO-0004 arrived" | `get_purchase_order`, `approve_purchase_order`, `receive_delivery` | po-card |
+| "Which orders are overdue?" | `list_purchase_orders` | text |
+
+Each widget tool's description ends with "in apps that show widgets, reply
+with a one-line summary", so the chat doesn't repeat what the screen shows.
+Every one also returns full text, so the same requests work in a client with
+no widgets.
+
+Where it differs from the plan:
+
+- **The PO card has a Reject button and a Receive button.** A manager can
+  approve or reject an order awaiting approval. The card calls
+  `approve_purchase_order`. If the host doesn't show the server's
+  confirmation form, the card asks the user to type the PO number itself,
+  then sends the token and what they typed. Anyone can record a delivery
+  against a sent order from the card, with a `request_id` kept until it
+  succeeds. `cancel_purchase_order` stays text-only, as planned.
+- **`can_approve` is in every order result.** It tells the card whether to
+  show Approve and Reject (managers only). It only hides buttons: the server
+  still checks the role on every call.
+- **The dashboard's chart is open orders by status, by count.** It uses one
+  colour, the count at each bar's tip, a tooltip on hover or keyboard focus,
+  and a "Show as table" view. Every open status is always shown, zeros
+  included, so the chart keeps its shape from day to day. There are six stat
+  tiles, not four: stock value at cost, low, out of stock, open orders,
+  overdue and awaiting approval.
+- **Status colours are reserved for state.** In stock, low, out, overdue and
+  awaiting approval always come with an icon and a word, never colour alone.
+- **The reorder form suggests only what isn't already covered.** A low
+  product with enough on order to lift it above its reorder point is left
+  out and counted in `covered_count`. Asking for particular SKUs shows them
+  whether low or not. The form starts with the supplier most of the products
+  prefer, or the one the user named.
+- **The form's prices are a preview.** The server prices the order again and
+  decides on approval itself. The form keeps one `request_id` per order, so
+  pressing again after a network error never creates two orders, and
+  choosing another supplier starts a new one.
+- **Widget buttons ask the chat, and don't jump screens.** "Open the reorder
+  form", "Show overdue orders" and "Show the order" put a request in the
+  chat with `sendMessage`, so the model picks the next tool with its usual
+  checks. After a widget changes something or loads more, it tells the model
+  what the user now sees with `updateModelContext`.
+
+**Proof.** `test/inventory.test.ts` checks Harbor Hardware's dashboard
+figures (a stock value of 1026.05 USD at cost, 4 low, 3 open orders worth
+1360.50, and PO-0002 overdue by 4 days). It also checks the reorder form's
+candidates and `can_approve` for staff and for a manager.
+`test/widgets.test.ts` checks each tool's widget link,
+`test/widget-format.test.ts` the widget helpers, and the cross-tenant suite
+runs both new tools from each company.
+
 ## 5. The other Core rows
 
-- **Tenant isolation.** A cross-tenant suite covers every tool, queue
-  message, Workflow run and Durable Object name, adapted from `test/tenancy/`.
+- **Tenant isolation.** A cross-tenant suite covers every tool, the skills
+  (list, get and read of the company playbook) and the Durable Object name,
+  adapted from `test/tenancy/`. There are no queue messages or Workflow runs
+  to cover (section 7).
   Harbor Hardware and Green Basket Grocers never see each other's data.
 - **Safe against attack.** SECURITY.md has a threat model and a test for
   each risk:
   - another company's PO number or SKU, guessed
   - injection through supplier notes, PO notes and CSV cells
   - a forged or replayed approval
-  - an approver demoted before the PO is sent
+  - a manager demoted or removed before approving (the role is re-checked on that call)
   - a token issued for another audience
   - plan and usage limits
 - **Proven and observable.** Vitest in the Workers runtime, an eval set of 25
   prompts with the expected tool and screen for each, the audit log, and
   structured logs and traces.
 - **Production.** The top-level Worker, `learn-mcp-step-21`, is **staging**:
-  it uses the `step-21-dev` branches and its own D1 and queues. `env.production`
+  it uses the `step-21-dev` branches and its own D1. `env.production`
   (`learn-mcp-step-21-production`) is production. `npm run deploy` goes to
   staging, and `npm run deploy:production` to production. CI/CD runs in
   `.github/workflows/step-21.yml`, modelled on `step-18.yml`, with a release
@@ -243,14 +317,10 @@ removed.
 
 | Extra | The client's need | Why something simpler isn't enough | Running cost (estimate; check the pricing pages) |
 |---|---|---|---|
-| **Workflows**: PO approval and delivery chase | POs at or above the threshold wait up to 3 days for a manager. Once sent, the app waits for the expected date, reminds every 2 days and flags the PO after 14 days | A status column could handle the approval, but the chase needs a timer per PO that lasts days. A cron job would have to scan every company's POs, and rebuild its own retries and its own record of where each PO is. A Workflow gives each PO `step.waitForEvent` (approval, delivery), `step.sleep` (reminders), retries per step and a status the model can read | Free plan: included within its limits. Workers Paid ($5 a month base): steps are billed as Worker requests and CPU time, and time spent sleeping or waiting isn't billed. About $0 extra at tens of companies |
-| **Queues**: CSV price lists and stock counts | Suppliers send price lists of hundreds to thousands of rows, and stock counts are done in spreadsheets | One tool call can't safely parse and write thousands of rows within a request's limits, and a failure halfway leaves the work half done. Batched messages, idempotent writes, a dead-letter queue and a report of failed rows make the import resumable | Free: 10,000 operations a day. Paid: 1 million a month included, then about $0.40 per million. A 2,000-row file in 100-row messages is about 60 operations, so about $0 |
 | **Skills over MCP**: `weekly-reorder-review`, plus each company's playbook | Every week a manager reviews low stock and overdue POs and proposes orders the same way, following company rules (approvers, weekly budget) | A long tool description can't carry a procedure of several steps, and a prompt (step 3) isn't specific to a company. A skill packages the procedure, and the playbook adds each company's rules, served only to that company (`cacheScope: "private"`) | $0: Markdown bundled in the Worker, plus one playbook row in Neon |
 | **Self-serve plans and billing** | Sold to many small companies who sign up and pay by card, with usage limits per plan | Invoicing by hand doesn't scale to many small customers, and limits must be checked by the server on every call, not trusted to the client | Stripe test mode: $0 (live: about 2.9% + $0.30 per card payment). The per-company usage counter is one Durable Object request per tool call (Free: 100,000 a day; Paid: 1 million a month included) |
 
 Pricing pages: [Workers](https://developers.cloudflare.com/workers/platform/pricing/),
-[Queues](https://developers.cloudflare.com/queues/platform/pricing/),
-[Workflows](https://developers.cloudflare.com/workflows/reference/pricing/),
 [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/),
 [Neon](https://neon.com/docs/introduction/plans) and
 [Stripe](https://stripe.com/pricing).
@@ -261,8 +331,60 @@ For them, the read-only tool `get_reorder_review_guide` returns the same
 SKILL.md procedure and the caller's company playbook as text. Every step of
 the procedure is a plain tool call (`list_stock` with low_only,
 `list_purchase_orders` with overdue_only, then `open_reorder_form`), so the
-review works even with no skill at all. Workflows, Queues and billing run on
-the server and need nothing from the client.
+review works even with no skill at all. Billing runs on the server and needs
+nothing from the client.
+
+The CSV imports and the PO approval and delivery chase are still built, but
+without the Queues and Workflows extras first planned for them (section 7
+says why).
+
+### What prompt 6 built, and where it differs from the plan above
+
+Built: the two extras that stayed (billing was already built in prompt 3),
+plus the imports and the PO clock done the simpler way.
+
+- **Skills over MCP** (step 10's pattern): `src/skills.ts` serves the shared
+  `weekly-reorder-review` skill (`src/skills/weekly-reorder-review/SKILL.md`
+  and its review template) and the per-company `company-playbook` skill,
+  rendered from the company's `company_playbook` row by `src/playbook.ts`.
+  Every list and get is `cacheScope: "private"` with a 60-second TTL. The
+  playbook is listed only once a manager has set it; its values sit inside one
+  fenced block marked as data, and the rendered file depends only on the
+  stored values, so its digest changes exactly when the content does.
+- **`update_company_playbook`**: managers only. The user types UPDATE to
+  confirm, and the summary holds counts, never the manager's text. The first
+  save needs the budget, the rules and the approvers.
+- **`get_reorder_review_guide`**: the fallback. It returns the same files
+  byte for byte, plus the playbook, or says plainly that there is none.
+- **`import_csv`** in one call (`src/csv.ts`, `src/imports.ts`): a price list
+  for one supplier (`sku,unit_cost`, optionally `min_order_qty`,
+  `supplier_sku`) or a stock count (`sku,counted`). Every row is checked, the
+  good rows and the import's record are written in one transaction, and the
+  reply lists the failed rows by number with a fixed reason (never a value
+  from the file). Idempotent by `request_id`: the same key and file returns
+  the first answer, a different file is refused. The plan says W with no
+  confirmation; I made it **destructive and confirmed** (the user types
+  IMPORT), because it replaces prices and stock levels in bulk, like
+  `set_supplier_price` and `update_product`. Every row in the file counts
+  against the plan's import rows; a refused or repeated import gives them back.
+- **The PO clock** (`src/po-rules.ts`): SQL fragments every query uses. An
+  order awaiting approval for 3 days reads as **expired** (it can no longer
+  be approved, cancelled or received, and the refusal stores it as expired).
+  An order 14 or more days overdue is **flagged** for a manager in the order,
+  the list, the counts, the dashboard and the PO card. Nothing is stored or
+  scheduled, so the answer is always current.
+- **Migration `0006_playbook_and_imports.sql`**: `company_playbook`, `imports`
+  and `stock_movements.import_id`, with RLS forced. Applied to the staging
+  branch only; production gets it with `npm run db:migrate:all:prod` at the
+  next deploy.
+
+**Proof.** `test/skills.test.ts` (the extension as a host sees it, digests,
+the playbook's quoting, staff refused, injection kept as data, the fallback),
+`test/imports.test.ts` (price list and stock count, failed rows, replay,
+reused keys, plan rows, refusals), `test/po-clock.test.ts` (expiry and
+flagging at the limits), and new rows in the cross-tenant suite: each company
+gets only its own playbook and guide, and can't import against the other's
+supplier or SKUs.
 
 ## 7. Extras we left out
 
@@ -275,6 +397,8 @@ the server and need nothing from the client.
 - **Tasks**: there is no long-running report, and the month-end valuation isn't needed.
 - **Events**: nobody asked for push alerts. Overdue POs and POs awaiting approval show on the dashboard and the PO card.
 - **Directory listing**: sold directly for now; the submission pack can follow the first paying customers.
+- **Workflows** (chosen in section 6, dropped in prompt 6): building the PO approval and delivery chase showed a Workflow wasn't needed. Stockroom sends no email, so a Workflow's reminders would reach nobody, and everything it would store (expired after 3 days unapproved, overdue, flagged after 14 days overdue) follows from dates each order already has. So these are worked out when an order is read (`src/po-rules.ts`), always current, with nothing in the background to fail or to re-check a user's role later. Approving still checks the manager's role on that call and sends the order at once. It comes back if Stockroom ever sends reminders itself.
+- **Queues** (chosen in section 6, dropped in prompt 6): building the CSV import showed a queue wasn't needed. The file reaches the server as a tool argument the model writes out, which keeps it small (at most 500 rows and 50 KB), and that many rows are checked and written in one transaction in well under a second. So `import_csv` does it in one call, all or nothing, idempotent by `request_id`, and replies with the failed rows; there is no `get_import_status`. It comes back if files ever arrive another way (an upload or an email inbox) at thousands of rows.
 
 ## 8. What changes in the step 20 skeleton (prompts 3 to 6)
 
@@ -286,11 +410,12 @@ the server and need nothing from the client.
 - **Keep and adapt**:
   - auth (roles become manager and staff), tenant, db, confirm, untrusted, audit, scopes, service-identity
   - plans, plan-check, company-usage and billing
-  - imports and the import consumer, which become CSV price lists and stock counts
+  - the CSV parser, for CSV price lists and stock counts (prompt 6 dropped the
+    import queue and its consumer: section 7)
   - skills and the playbook
   - the widget build and the test harness
-- **Replace** the `GenerateSalesReport` Workflow with `PurchaseOrderFlow`,
-  named `learn-mcp-step-21-purchase-order` (and `-production-` in production).
+- **Remove** the `GenerateSalesReport` Workflow. Prompt 6 dropped the planned
+  `PurchaseOrderFlow` (section 7), so step 21 has no Workflow.
 - **Neon**: recreate the `step-21` and `step-21-dev` branches in `learn-mcp-3`
   from an empty root (check first that `main` is empty), then run the new
   migration series.

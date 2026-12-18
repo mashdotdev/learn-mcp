@@ -72,6 +72,8 @@ const MATRIX: Record<string, Row> = {
   list_suppliers: { managerOnly: false, valid: {}, invalid: { args: { limit: 99 }, field: "limit" }, smoke: "ok" },
   list_purchase_orders: { managerOnly: false, valid: { open_only: true }, invalid: { args: { status: "lost" }, field: "status" }, smoke: "ok" },
   get_purchase_order: { managerOnly: false, valid: { po_number: "PO-0001" }, invalid: { args: { po_number: "ABC" }, field: "po_number" }, smoke: "ok" },
+  get_inventory_dashboard: { managerOnly: false, valid: {}, invalid: null, smoke: "ok" },
+  open_reorder_form: { managerOnly: false, valid: { supplier: "coastal fasteners ltd" }, invalid: { args: { skus: ["HH-SCR-35", "HH-SCR-35"] }, field: "skus" }, smoke: "ok" },
   record_stock_movement: {
     managerOnly: false,
     valid: { sku: "HH-BLT-M10", reason: "sale", quantity: 1, request_id: "matrix-sale-0001" },
@@ -122,6 +124,21 @@ const MATRIX: Record<string, Row> = {
     invalid: { args: { supplier: "Ridge Tools Co", sku: "HH-TMS-5", unit_cost: -1 }, field: "unit_cost" },
     smoke: "ok",
   },
+
+  // Prompt 6: imports and the weekly reorder review (the Skills extra).
+  import_csv: {
+    managerOnly: true,
+    valid: { kind: "price_list", supplier: "Ridge Tools Co", csv: "sku,unit_cost\nHH-HAM-16,12.40", request_id: "matrix-import-0001" },
+    invalid: { args: { kind: "inventory", csv: "sku,counted\nHH-SCR-35,1", request_id: "matrix-bad-0003" }, field: "kind" },
+    smoke: "ok",
+  },
+  update_company_playbook: {
+    managerOnly: true,
+    valid: { weekly_budget: 1500, reorder_rules: ["Fasteners: order whole boxes of 100"], approvers: ["Over 1000: the owner"] },
+    invalid: { args: { weekly_budget: -5 }, field: "weekly_budget" },
+    smoke: "ok",
+  },
+  get_reorder_review_guide: { managerOnly: false, valid: {}, invalid: null, smoke: "ok" },
 };
 
 const textOf = (r: ToolReply) => r.result?.content.map((c) => c.text).join("\n") ?? "";

@@ -1,0 +1,98 @@
+/* StockTable layout. Colours and fonts come from theme.css (the host's own
+   tokens), so this file only arranges things. */
+.stock-header,
+.stock-tools,
+.stock-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+
+.stock-title {
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.stock-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.stock-scroll {
+  /* Wide tables scroll sideways on narrow screens; long ones scroll inside
+     the widget, so the chat doesn't jump. */
+  overflow: auto;
+  max-height: 420px;
+  border: 1px solid var(--sr-border);
+  border-radius: var(--sr-radius);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 6px 10px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--sr-border);
+}
+
+td.name {
+  white-space: normal;
+  min-width: 10em;
+}
+
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+th {
+  position: sticky;
+  top: 0;
+  background: var(--sr-bg-muted);
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+/* Numbers line up in a column. */
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--sr-font-mono);
+  font-size: 0.92em;
+}
+
+tbody tr:hover {
+  background: var(--sr-bg-muted);
+}
+
+/* The header buttons look like header text, but stay real buttons. */
+button.sort {
+  all: unset;
+  cursor: pointer;
+  font-weight: inherit;
+}
+
+.num button.sort {
+  display: block;
+  width: 100%;
+  text-align: right;
+}
+
+.stock-footer {
+  margin: 8px 0 0;
+  justify-content: flex-start;
+}
+
+.stock-footer:empty {
+  display: none;
+}

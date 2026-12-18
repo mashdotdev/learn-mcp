@@ -33,6 +33,9 @@ const BUSINESS_TABLES = [
   "purchase_orders",
   "purchase_order_lines",
   "stock_movements",
+  // The purchasing playbook and the CSV import records (migration 0006).
+  "company_playbook",
+  "imports",
 ];
 // The Stripe webhook's service role (migration 0004) may look up one
 // session's or one subscription's company, by the ID set for its transaction.

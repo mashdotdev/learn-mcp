@@ -26,6 +26,7 @@ import { removeMember } from "../../src/company";
 import { companyUsage } from "../../src/company-usage";
 import { forTenant } from "../../src/db";
 import { PLANS } from "../../src/plans";
+import { COMPANY_PLAYBOOK_URI } from "../../src/skills";
 import { resolveTenant } from "../../src/tenant";
 import { callMethod, callTool, type ToolReply } from "../mcp";
 import { BASE, browser, type Connection, connectNewUser, givePlan, joinCompany } from "../oauth";
@@ -170,6 +171,9 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
         ["list_suppliers", {}],
         ["list_purchase_orders", {}],
         ["get_purchase_order", { po_number: "PO-0001" }],
+        ["get_inventory_dashboard", {}],
+        ["open_reorder_form", {}],
+        ["open_reorder_form", { skus: [MARK[me].sku] }],
         ["record_stock_movement", { sku: own.sku, reason: "sale", quantity: 1, request_id: id("sale") }],
         ["create_purchase_order", { supplier: own.supplier, lines: [{ sku: own.sku, quantity: own.qty }], request_id: id("po") }],
         ["receive_delivery", { po_number: "PO-0004", request_id: id("recv") }],
@@ -180,6 +184,11 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
         ["add_supplier", { name: `Cross-tenant supplier ${me}` }],
         ["update_supplier", { name: own.other, phone: "+1 555 0000" }],
         ["set_supplier_price", { supplier: own.other, sku: own.priced, unit_cost: 9.99 }],
+        // Prompt 6: imports and the weekly review's playbook and guide.
+        ["import_csv", { kind: "price_list", supplier: own.other, csv: `sku,unit_cost\n${own.priced},7.77`, request_id: id("prices") }],
+        ["import_csv", { kind: "stock_count", csv: `sku,counted\n${MARK[me].sku},40`, request_id: id("count") }],
+        ["update_company_playbook", { weekly_budget: 500, reorder_rules: [`Reorder rule only ${me} has`], approvers: [`Approver only ${me} has`] }],
+        ["get_reorder_review_guide", {}],
       ];
       const theirInventory = await fingerprint(other);
       for (const [tool, args] of [...calls, ...work]) {
@@ -210,7 +219,8 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
         .bind(`guest-${me}@tenancy.test`.toLowerCase(), a.orgId, b.orgId)
         .all<{ organizationId: string }>();
       expect(invites.results.map((r) => r.organizationId)).toEqual([self.orgId]);
-    }, 120_000);
+      // Over 40 tool calls, each a few Neon round trips: 4 minutes, not 2.
+    }, 240_000);
   }
 
   it("covers every tool the server lists, so a new tool can't skip this suite", async () => {
@@ -222,25 +232,51 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
       "cancel_purchase_order",
       "create_purchase_order",
       "get_company_settings",
+      "get_inventory_dashboard",
       "get_my_plan",
       "get_product",
       "get_purchase_order",
+      "get_reorder_review_guide",
+      "import_csv",
       "invite_member",
       "list_company_members",
       "list_my_companies",
       "list_purchase_orders",
       "list_stock",
       "list_suppliers",
+      "open_reorder_form",
       "receive_delivery",
       "record_stock_movement",
       "remove_member",
       "set_supplier_price",
+      "update_company_playbook",
       "update_company_settings",
       "update_product",
       "update_supplier",
       "upgrade_plan",
     ]);
   });
+
+  // --- 1a. Skills: the same URI, each company's own playbook -----------------------
+  // Both companies set a playbook in test 1 (update_company_playbook). The
+  // company-playbook skill has one URI for everyone; what it holds depends
+  // only on the token's company, and no result may be shared between callers.
+  for (const [me, other] of [["A", "B"], ["B", "A"]] as const) {
+    it(`as ${me}, the company-playbook skill and the review guide hold ${me}'s playbook only, privately cached`, async () => {
+      const self = conn(me);
+      const list = await callMethod<{ skills: { uri: string }[]; cacheScope: string }>(self.token, "skills/list");
+      expect(list.result?.cacheScope).toBe("private");
+      expect(list.result?.skills.map((s) => s.uri)).toContain(COMPANY_PLAYBOOK_URI);
+      const read = await callMethod<{ contents: { text: string }[] }>(self.token, "resources/read", { uri: COMPANY_PLAYBOOK_URI }, COMPANY_PLAYBOOK_URI);
+      const text = read.result?.contents[0]?.text ?? "";
+      expect(text).toContain(`Reorder rule only ${me} has`);
+      expect(text).not.toContain(`only ${other} has`);
+      const guide = await callTool(self.token, "get_reorder_review_guide", { ...smuggle(conn(other)) });
+      expect(JSON.stringify(guide)).toContain(`Approver only ${me} has`);
+      expect(JSON.stringify(guide)).not.toContain(`only ${other} has`);
+      for (const reply of [list, read, guide]) expect(leaks(reply, other)).toEqual([]);
+    });
+  }
 
   // --- 1b. The other company's own identifiers -------------------------------------
   // SKUs, supplier names and PO numbers are what people type, so they are what
@@ -284,6 +320,7 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
         ["receive_delivery", { po_number: onlyTheirs, request_id: `xt-${me}-reach-0004` }, /No purchase order/],
         ["approve_purchase_order", { po_number: onlyTheirs, decision: "reject" }, /No purchase order/],
         ["cancel_purchase_order", { po_number: onlyTheirs }, /No purchase order/],
+        ["import_csv", { kind: "price_list", supplier: theirSupplier, csv: `sku,unit_cost\n${MARK[me].sku},0.01`, request_id: `xt-${me}-reach-0005` }, /No supplier named/],
       ];
       for (const [tool, args, expected] of notFound) {
         const reply = await callTool(self.token, tool, args);
@@ -292,6 +329,11 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
         // Beyond echoing what was typed, nothing of theirs.
         expect(leaks(reply, other, args), tool).toEqual([]);
       }
+      // A file of their SKUs imports: every row fails as unknown, row by
+      // row, and nothing is written anywhere.
+      const counted = await callTool(self.token, "import_csv", { kind: "stock_count", csv: `sku,counted\n${theirSku},0`, request_id: `xt-${me}-reach-0006` });
+      expect(counted.result?.structuredContent, textOf(counted)).toMatchObject({ changed_rows: 0, failed_rows: 1, failures: [{ reason: "No product in the company has this SKU.", count: 1, rows: "1" }] });
+      expect(leaks(counted, other, { theirSku })).toEqual([]);
 
       // Searches for their names come back empty, and my PO-0001 is mine.
       const stock = await callTool(self.token, "list_stock", { search: theirSku });

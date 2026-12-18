@@ -20,8 +20,8 @@
 //   stockroom:write  changes any staff member may make (stock movements,
 //                    purchase orders, deliveries)
 //   stockroom:admin  the manager tools: approvals and cancellations, the
-//                    catalog (products, suppliers, prices), members,
-//                    settings, the plan, and later imports
+//                    catalog (products, suppliers, prices), CSV imports,
+//                    members, settings, the playbook and the plan
 // Every request needs stockroom:read (checked at the /mcp gate). A write or
 // admin tool needs only its own scope on top, so the table below is the
 // whole policy in one place.
@@ -61,6 +61,9 @@ export const TOOL_SCOPES: Readonly<Record<string, Scope>> = {
   list_suppliers: SCOPE.read,
   list_purchase_orders: SCOPE.read,
   get_purchase_order: SCOPE.read,
+  get_inventory_dashboard: SCOPE.read,
+  open_reorder_form: SCOPE.read,
+  get_reorder_review_guide: SCOPE.read,
   // The everyday writes anyone in the company may make.
   record_stock_movement: SCOPE.write,
   create_purchase_order: SCOPE.write,
@@ -76,6 +79,8 @@ export const TOOL_SCOPES: Readonly<Record<string, Scope>> = {
   add_supplier: SCOPE.admin,
   update_supplier: SCOPE.admin,
   set_supplier_price: SCOPE.admin,
+  import_csv: SCOPE.admin,
+  update_company_playbook: SCOPE.admin,
   // Starts a payment for the whole company.
   upgrade_plan: SCOPE.admin,
 };

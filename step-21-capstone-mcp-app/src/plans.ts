@@ -6,7 +6,7 @@
 // real ones from the running costs in NOTES.md. Two meters:
 //   - toolCalls: every tool call, checked in safely() (src/index.ts);
 //   - importRows: rows in CSV price lists and stock counts, which keep Neon
-//     awake longest (the Queues extra, built in prompt 6).
+//     awake longest (import_csv, built in prompt 6 without a queue).
 // There is no dedicated-database plan: the enterprise tier was left out
 // (NOTES.md section 7), so every plan uses the shared, row-level-secured tables.
 //

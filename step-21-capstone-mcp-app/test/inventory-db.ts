@@ -8,6 +8,10 @@ import { withOwnerDb } from "./owner-db";
 // below never trip a foreign key.
 export const COMPANY_TABLES = [
   "stock_movements",
+  // After stock_movements (a count's movements point at their import),
+  // before suppliers (a price list's import points at its supplier).
+  "imports",
+  "company_playbook",
   "purchase_order_lines",
   "purchase_orders",
   "supplier_products",
@@ -20,8 +24,18 @@ export const COMPANY_TABLES = [
   "company_settings",
 ] as const;
 
-// The inventory tables alone (migration 0005).
-export const INVENTORY_TABLES = ["suppliers", "products", "supplier_products", "purchase_orders", "purchase_order_lines", "stock_movements"] as const;
+// The inventory tables alone (migration 0005), and the playbook and import
+// records (migration 0006).
+export const INVENTORY_TABLES = [
+  "suppliers",
+  "products",
+  "supplier_products",
+  "purchase_orders",
+  "purchase_order_lines",
+  "stock_movements",
+  "imports",
+  "company_playbook",
+] as const;
 
 export async function seedCompany(orgId: string, sample: SampleKey) {
   return withOwnerDb(async (db) => {

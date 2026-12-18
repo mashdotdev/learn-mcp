@@ -56,6 +56,12 @@ export const UNTRUSTED_FIELDS: Record<string, readonly string[]> = {
   add_supplier: SUPPLIER_FIELDS,
   update_supplier: SUPPLIER_FIELDS,
   set_supplier_price: ["supplier", "name", "supplier_sku"],
+  get_inventory_dashboard: ["low_items[].name", "low_items[].unit", "overdue_orders[].supplier"],
+  open_reorder_form: ["suppliers[].name", "selected_supplier", "items[].name", "items[].unit", "items[].preferred_supplier", "items[].prices[].supplier"],
+  // Prompt 6. A manager wrote the playbook; the failures are fixed sentences.
+  import_csv: ["supplier"],
+  update_company_playbook: ["playbook.reorder_rules[]", "playbook.approvers[]"],
+  get_reorder_review_guide: ["playbook.reorder_rules[]", "playbook.approvers[]"],
 };
 
 export const UNTRUSTED_META_KEY = "app.stockroom/untrusted";

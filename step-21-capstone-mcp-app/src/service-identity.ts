@@ -2,7 +2,8 @@
 //
 // Background work that acts for a person carries their tenant envelope and
 // re-checks their membership and role right before each consequential action
-// (the purchase order Workflow and the import consumer, from prompt 6).
+// (step 21 has none: prompt 6 dropped the purchase order Workflow and the
+// import queue, NOTES.md section 7).
 // Work with NO person behind it, such as a webhook from Stripe, never
 // borrows a user's authority. It runs as a service identity instead: a fixed
 // name for the logs, and a database role holding only what that job needs

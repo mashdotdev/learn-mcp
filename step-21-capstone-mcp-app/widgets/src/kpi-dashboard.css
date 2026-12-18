@@ -1,0 +1,209 @@
+/* KpiDashboard layout. Colours and fonts come from theme.css; the bars use
+   the one series colour (--sr-series-1) and status colours appear only in
+   badges, with an icon and a word. */
+.kpi {
+  display: grid;
+  gap: 16px;
+}
+
+.kpi h2,
+.kpi h3 {
+  margin: 0;
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.kpi h2 {
+  font-size: 1.15em;
+}
+
+.kpi h3 {
+  font-size: 1em;
+}
+
+.kpi-head,
+.kpi-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin-bottom: 8px;
+}
+
+.kpi-head {
+  margin-bottom: 0;
+}
+
+/* Stat tiles: label, then the figure, then a badge or a detail line. */
+.kpi-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kpi-tile {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--sr-border);
+  border-radius: var(--sr-radius);
+}
+
+.kpi-label {
+  color: var(--sr-text-muted);
+}
+
+.kpi-value {
+  font-size: 1.5em;
+  line-height: 1.25;
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.kpi-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-height: 1.4em;
+}
+
+/* The bar chart: a label column and a track. Bars are at most 24px thick,
+   square at the baseline and rounded (4px) at the data end, with the count
+   just past the tip in the text colour. */
+.bars {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bar-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(8em, 30%) 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px;
+  border-radius: var(--sr-radius);
+  cursor: default;
+}
+
+.bar-row:hover,
+.bar-row:focus-visible {
+  background: var(--sr-bg-muted);
+}
+
+.bar-label {
+  color: var(--sr-text-muted);
+}
+
+.bar-track {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  /* Room for the count after the longest bar. */
+  padding-right: 3em;
+  border-left: 1px solid var(--sr-border);
+  min-height: 24px;
+}
+
+.bar {
+  display: block;
+  height: 20px;
+  max-height: 24px;
+  min-width: 2px;
+  background: var(--sr-series-1);
+  border-radius: 0 4px 4px 0;
+}
+
+.bar-value {
+  font-weight: var(--font-weight-semibold, 600);
+}
+
+.bar-tip {
+  position: absolute;
+  z-index: 2;
+  top: 100%;
+  left: 30%;
+  display: grid;
+  gap: 2px;
+  padding: 6px 10px;
+  margin-top: 2px;
+  background: var(--sr-bg);
+  border: 1px solid var(--sr-border);
+  border-radius: var(--sr-radius);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.15);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.kpi-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.kpi-table th,
+.kpi-table td {
+  padding: 4px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--sr-border);
+}
+
+.num {
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--sr-font-mono);
+  font-size: 0.92em;
+}
+
+.kpi-lists {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 16px;
+}
+
+.kpi-list {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.kpi-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.kpi-list-name {
+  flex: 1;
+}
+
+.kpi-list-figure {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.kpi-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* A button that reads as a link. */
+button.kpi-link {
+  all: unset;
+  cursor: pointer;
+  color: var(--sr-accent);
+  text-decoration: underline;
+}
