@@ -13,9 +13,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
-import { type TenantDatabase, TENANT_DATABASES } from "./tenant-databases.ts";
+import { d1Target, type TenantDatabase, TENANT_DATABASES } from "./tenant-databases.ts";
 
-const D1_DATABASE = "learn-mcp-step-18-auth";
 // Strict, because these values end up in a D1 command (wrangler d1 execute
 // takes no query parameters). Anything else is refused before it gets there.
 const EMAIL = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
@@ -50,7 +49,7 @@ function queryD1<T>(sql: string, where: Where): T[] {
   const wrangler = join(import.meta.dirname, "..", "node_modules", "wrangler", "bin", "wrangler.js");
   const out = execFileSync(
     process.execPath,
-    [wrangler, "d1", "execute", D1_DATABASE, where, "--json", "--command", sql],
+    [wrangler, "d1", "execute", ...d1Target(), where, "--json", "--command", sql],
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
   );
   const parsed = JSON.parse(out) as { results: T[] }[];

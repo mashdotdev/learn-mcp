@@ -55,3 +55,15 @@ export const secretVar = (binding: string) => `${binding}_URL`;
 // the secret itself.
 export const localConnectionVar = (db: TenantDatabase) =>
   db.hyperdriveName ? `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${db.binding}` : secretVar(db.binding);
+
+// The auth database (D1) a script reads, as wrangler d1 execute arguments.
+// wrangler.jsonc names one per environment: without --env it is the
+// top-level one (wrangler dev's, with --local); with --env staging or
+// --env production it is that deployed environment's.
+export function d1Target(): string[] {
+  const i = process.argv.indexOf("--env");
+  if (i === -1) return ["learn-mcp-step-18-auth"];
+  const env = process.argv[i + 1];
+  if (env !== "staging" && env !== "production") throw new Error("--env must be staging or production.");
+  return [`learn-mcp-step-18-auth-${env}`, "--env", env];
+}

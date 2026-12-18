@@ -1,3 +1,5 @@
+Live MCP server: https://learn-mcp-step-17.mashhoodhussaincr.workers.dev/mcp
+
 # Step 17 notes
 
 ## Architecture check

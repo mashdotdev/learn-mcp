@@ -491,7 +491,8 @@ with no plan, and the first try of s01 in claude.ai was refused on every
 inventory tool. For the eval, the company was given **Team, active** by an
 operator grant: one owner-role row in production's `company_plans`, not a
 Stripe Checkout. Billing through Stripe is still to be tried in a client
-once production's webhook secret is set.
+once production's webhook secret is set (set 2026-12-19: Stripe test endpoint
+`we_1Uo6vZ4bgZt6wtOlD0XeW8oI`, so a client run of `upgrade_plan` can now be tried).
 
 **How the writes are run.** claude.ai offered no approval step for the
 everyday writes (they aren't destructive, so they don't ask), so s04 to s06
@@ -507,6 +508,15 @@ every call's tool and outcome, by company, in order.
 running low?", Claude loaded the `weekly-reorder-review` skill and then
 tried the dashboard, settings and order lists, instead of `list_stock` with
 `low_only`. Re-run after the plan grant to see whether it holds.
+
+**Automated run setup (2026-12-19).** A dedicated eval account,
+`evals@example.com`, was created on production with `npm run evals -- --setup`.
+It is the only member of its own company ("Eval Bot's company"), which was
+seeded with Harbor Hardware (3 suppliers, 10 products, 22 movements, 4 POs)
+and given the same operator grant (Team, active). The script signs in with a
+read-only token (`stockroom:read`), so neither part can change data. A dry
+check got as far as the Claude API: sign-in, consent and `tools/list`
+(28 tools) all worked.
 
 _(pass counts per client, widgets shown, the confusions, and what was
 changed because of them)_
@@ -544,10 +554,11 @@ prices:
   boundary, a burst of twenty calls, and each company counted on its own.
 - **Prices changed** from step 20's placeholders ($19, $59, $149) to $29,
   $79 and $199 (the reasoning is below): `src/plans.ts` and migration
-  `0007_plan_prices.sql`. Applied to staging. Still to do for production:
-  `npm run db:migrate:all:prod`, `npm run stripe:setup` (creates the new
-  Stripe test Prices under the same lookup keys and archives the old ones),
-  then a deploy.
+  `0007_plan_prices.sql`. On 2026-12-19 the migration was applied to staging
+  and production, `npm run stripe:setup` replaced the three Stripe test
+  Prices under the same lookup keys (the old ones are archived), and
+  production was deployed (version `5d1b0bd6`). The live `/plans` page shows
+  $29, $79 and $199.
 
 ### Architecture
 
@@ -643,7 +654,7 @@ To try it without real data, an operator can fill a company with a sample:
 | **Model choice isn't guaranteed** | The model may pick a nearby tool, for example the skill instead of `list_stock` (section 9). Tool descriptions say when to use each one, and the server checks everything again anyway. |
 | **Neon through a Worker secret, not a Hyperdrive binding** | To stay on the free plan's 10 Hyperdrive configs, the Worker gets the connector's pooled connection string as the `HYPERDRIVE_URL` secret. Every query still runs as `stockroom_app` under RLS. At launch: a Hyperdrive config on Workers Paid. |
 | **Neon cold starts** | After 5 idle minutes the compute suspends, so the first call after that is slower (about a second). Paid plans can keep it awake. |
-| **Production's Stripe webhook secret isn't set yet** | Until it is, a production Checkout succeeds at Stripe but the plan doesn't change. The eval company has an operator grant (section 9). |
+| **Stripe is in test mode** | Production's webhook endpoint (test mode, the four billing events, API version 2026-11-18) and its `STRIPE_WEBHOOK_SECRET` were set on 2026-12-19. Stripe stays in test mode by choice: this is a bootcamp project with no business set up to take real payments, and the server refuses a live key anyway. The eval company still has its operator grant (section 9). |
 | **No SSO, no dedicated database** | Left out (section 7). Both come back when a customer asks. |
 
 ### Three-minute demo script

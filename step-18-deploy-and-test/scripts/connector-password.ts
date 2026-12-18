@@ -7,6 +7,7 @@
 //   npm run db:connector -- --prod   deployed branch: creates or updates the Hyperdrive config,
 //                                    or the Worker secret of a database that has none
 //                                    (deploy the Worker first: a secret needs one)
+//   add --env production (or staging) to set that environment's Worker secret
 //
 // Add --tenant <binding> for a database other than the shared one, e.g.
 //   npm run db:connector -- --dev --tenant HYPERDRIVE_ENT_RETAILER
@@ -165,10 +166,17 @@ async function main(): Promise<void> {
   }
 
   // Production without Hyperdrive: the Worker's secret holds the string.
+  // --env staging|production picks that environment's Worker; without it the
+  // secret would land on the top-level Worker, which no client connects to.
   if (!target.hyperdriveName) {
     const name = secretVar(target.binding);
+    const i = process.argv.indexOf("--env");
+    const envName = i === -1 ? undefined : process.argv[i + 1];
+    if (envName !== undefined && envName !== "staging" && envName !== "production") {
+      throw new Error("--env must be staging or production.");
+    }
     try {
-      wrangler(["secret", "put", name], local.toString());
+      wrangler(["secret", "put", name, ...(envName ? ["--env", envName] : [])], local.toString());
     } catch {
       throw new Error(`Wrangler couldn't set the secret ${name}. Deploy the Worker first, and check you are logged in (npx wrangler whoami).`);
     }

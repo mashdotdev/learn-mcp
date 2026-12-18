@@ -17,8 +17,8 @@
 // the protection.
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { d1Target } from "./tenant-databases.ts";
 
-const D1_DATABASE = "learn-mcp-step-18-auth";
 const ROOT = join(import.meta.dirname, "..");
 const WRANGLER = join(ROOT, "node_modules", "wrangler", "bin", "wrangler.js");
 
@@ -39,7 +39,7 @@ const out = execFileSync(
     WRANGLER,
     "d1",
     "execute",
-    D1_DATABASE,
+    ...d1Target(),
     target,
     "--json",
     "--command",

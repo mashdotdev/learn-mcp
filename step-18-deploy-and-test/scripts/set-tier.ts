@@ -18,9 +18,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import pg from "pg";
-import { TENANT_DATABASES } from "./tenant-databases.ts";
+import { d1Target, TENANT_DATABASES } from "./tenant-databases.ts";
 
-const D1_DATABASE = "learn-mcp-step-18-auth";
 const ORG_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const BUSINESS_TABLES = [
   "categories",
@@ -40,7 +39,7 @@ const arg = (name: string) => {
 };
 
 function d1<T>(sql: string, where: string): T[] {
-  const out = execFileSync(process.execPath, [WRANGLER, "d1", "execute", D1_DATABASE, where, "--json", "--command", sql], {
+  const out = execFileSync(process.execPath, [WRANGLER, "d1", "execute", ...d1Target(), where, "--json", "--command", sql], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
