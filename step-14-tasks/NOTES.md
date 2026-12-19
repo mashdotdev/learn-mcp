@@ -117,8 +117,6 @@ Practice: _your answers, e.g. 1 B, 2 D, …_
 
 ## Reflection
 
-_Three lines in your own words:_
-
-- **What I learned:**
-- **What was hard, and how I got past it:**
-- **What I will learn next on my own:**
+- **What I learned:** One ID does three jobs: the task ID is the report ID and the Workflow run ID, so `tasks/get`, `tasks/update` and `tasks/cancel` keep nothing in Worker memory; each call reads the report row in Neon and asks Cloudflare whether the run is still alive. That mapping gives the statuses (report state to `working`, `input_required`, `completed`, `cancelled` or `failed`), and the ownership rule: a colleague's task, another company's task and a made-up ID all get the same "Task not found", because the ID comes from the client and proves nothing.
+- **What was hard, and how I got past it:** The SDK has no Tasks runtime and the client support matrix showed no Tasks support in Claude or ChatGPT, so the over-12-month confirmation form and `tasks/cancel` are proven only by automated tests. I wrote the `tasks/*` wire format myself and used `@modelcontextprotocol/ext-tasks` as a test-only dependency to check the replies. `generate_sales_report` has no `outputSchema` because a task reply carries no `structuredContent`. Both clients took the fallback (a run ID plus the TaskStatus widget). ChatGPT's text lagged behind the card and Claude polled more than the description asked; the card asks the server directly, so it showed the current state. I also moved steps 14 to 20 to a second Cloudflare account because the first had used all 10 free D1 databases.
+- **What I will learn next on my own:** How a Tasks-supporting client handles `input_required` and sends `tasks/update`, from the MCP Tasks spec and the client support matrix, so I can test the confirmation and cancel paths in a real client once support ships.
