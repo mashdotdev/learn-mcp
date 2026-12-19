@@ -42,6 +42,6 @@ The threat model, every fix and the test that proves each one are in [SECURITY.m
 
 ## Reflection
 
-- What I learned:
-- What was hard, and how I got past it:
-- What I will learn next on my own:
+- What I learned: A threat model ranks the work before the code: each of my 11 risks names its attack, the fix and the test that makes the attack fail. The server has to hold the guard itself. Injected text is quoted as data, and destructive tools stop at a sealed `requestState`. Scopes per tool, the `audit_log` and limits on every kind of call each protect a different part of the server.
+- What was hard, and how I got past it: Binding the confirmation state, because the codec seals only the fields I give it, so I checked the bind list against the company, user, tool, arguments and expiry by hand until the cross-company replay test passed. Two smaller fights: running the sweeper as `service:outbox-sweeper` with no user behind it, and rotating `BETTER_AUTH_SECRET` without breaking the signing keys. That rotation is the runbook for the step 08 failure that broke ChatGPT's connection.
+- What I will learn next on my own: I will fill in the manual check table in Claude and ChatGPT myself, since it is still empty. Then I want to learn to write evals for the injection and stale-authority cases, because these tests prove the server's guards and say nothing about what the model does with quoted text.
