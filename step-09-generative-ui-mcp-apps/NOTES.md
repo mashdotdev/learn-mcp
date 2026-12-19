@@ -133,3 +133,17 @@ These are things to observe and note, not verified facts: the clients change oft
 
 - [ ] `claude.png`: a widget (table, chart or form) rendering in Claude
 - [x] `chatgpt.png`: a widget rendering in ChatGPT
+
+## Reflection
+
+**What I learned:** I learned how to build Generative UI using MCP Apps, where an AI model can display interactive React interfaces directly inside a conversation instead of just responding with text. I learned how tools can be connected to `ui://` resources, allowing the model to select the appropriate widget based on the user's intent. I also understood that good tool descriptions are important for accurate routing.
+
+Another important lesson was that security must be enforced on the backend. Even if a widget is already open, every request must verify the user's identity and company access. I also learned how `updateModelContext` allows widgets to communicate user interactions back to the model.
+
+**What was hard, and how I got past it:** One of the challenging parts was getting the React widgets to work correctly as MCP UI resources and making sure they behaved consistently across different clients. Bundling the widgets into a format that could be served through `ui://` resources required understanding how the frontend and MCP server communicate.
+
+Another challenge was tool routing. Sometimes the model's ability to select the correct widget depends heavily on how clearly the tool is described, so I experimented with different prompts and improved the tool descriptions.
+
+Testing error states and multi-tenancy also taught me a lot. I tested invalid dates, network failures and users losing access while a widget was already open. These tests helped me understand why backend validation and proper error handling are essential. I also discovered differences between Claude Desktop and ChatGPT, particularly around widget rendering, theming and caching.
+
+**What I will learn next on my own:** I want to explore more advanced Generative UI patterns, especially interfaces that adapt dynamically to user intent instead of relying only on predefined widgets. I also want to learn more about MCP Apps architecture, security, communication between widgets and models, and how to build more complex interactive experiences. My goal is to eventually build AI-native applications where users interact with AI through a combination of natural language, tools and dynamic interfaces rather than traditional dashboards and navigation.
