@@ -30,3 +30,18 @@ The checks:
 | A company setting surviving on a pooled connection | `set_config('app.tenant_id', $1, true)` in `forTenant` only | Query check, and the data matrix's 50 switches on one connection |
 | Hyperdrive's cache serving one company's rows to another | Caching disabled on the `learn-mcp-step-06` config | `npx wrangler hyperdrive get` |
 | Rows in logs and errors | Logs hold only the tool, company, error name, Postgres code and constraint. Tool errors never quote the database's message or detail. | Code review (`safely()` in `src/index.ts`, `src/db.ts`) |
+
+@ -30,3 +30,13 @@ The checks:
+| A company setting surviving on a pooled connection | `set_config('app.tenant_id', $1, true)` in `forTenant` only | Query check, and the data matrix's 50 switches on one connection |
+| Hyperdrive's cache serving one company's rows to another | Caching disabled on the `learn-mcp-step-06` config | `npx wrangler hyperdrive get` |
+| Rows in logs and errors | Logs hold only the tool, company, error name, Postgres code and constraint. Tool errors never quote the database's message or detail. | Code review (`safely()` in `src/index.ts`, `src/db.ts`) |
+
+## Reflection
+
+**What I learned:** I learned that RLS provides an additional layer of security at the database level, so even if a developer accidentally forgets a `WHERE` condition, PostgreSQL can still prevent users from accessing another company's data. I also learned that setting the company context inside each transaction is important because database connections can be reused.
+
+The most interesting part was planting bugs intentionally. It showed me that just reading code and assuming it is secure isn't enough. Each security mechanism has limitations, and testing those limitations is how we build confidence in the system.
+
+**What was hard, and how I got past it:** Understanding how RLS policies work, especially the difference between `USING` and `WITH CHECK`, was challenging. Another important detail was making sure the company context didn't leak between transactions when connections were reused through Hyperdrive. I got past these challenges by breaking the implementation into smaller parts, studying the policies and deliberately introducing mistakes to understand how PostgreSQL behaved in each situation.
+
+**What I will learn next on my own:** I want to explore PostgreSQL security in more depth, especially database roles, permissions, RLS policy design and transaction isolation. I also want to understand Hyperdrive's connection pooling and caching behavior better.
