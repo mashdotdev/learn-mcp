@@ -26,3 +26,11 @@ check-architecture: passed (5 rules checked; see ARCHITECTURE.md for what this c
 
 No code change was committed; the import was added and removed in the same
 working session, only to exercise the check.
+
+## Reflection
+
+**What I learned:** Tests check the code; evals check the model's behaviour. When I reworded a tool description, tests still passed, but only the eval prompts showed whether Claude still picked the right tool. I also learned that log types answer different questions: structured logs tell me which tool ran for which user and how long it took, a trace shows where that call spent its time across Neon, queues and workflows, and the audit log records who did what for which company. With coding agents writing most of the code, a written rule in `ARCHITECTURE.md` is only advice until a script fails the build when a tool imports the database driver directly.
+
+**What was hard, and how I got past it:** Picking the five boundaries was the hard part. Everything felt like it should be a rule, so I started from what the code already does: only `src/db.ts` opens a transaction and sets the company, only the tenant helpers in `src/tenant.ts` build KV keys and Durable Object names, and only `src/auth.ts`, `src/confirm.ts` and `src/outbox.ts` read secrets. Then I proved the check actually bites. I added `import { Client } from "pg"` to `src/index.ts`, ran `scripts/check-architecture.sh`, saved the failure output for NOTES.md and undid the edit. I also had to write logs that are useful without leaking data, so I log tool names, user IDs, duration and error type, and leave out arguments that could carry personal data or secrets.
+
+**What I will learn next on my own:** Next I want to try calibrating an LLM judge for answer quality against answers I've labelled by hand, and to add a trace across a queue consumer and a Workflow so I can follow one job from the first tool call to the final write.
