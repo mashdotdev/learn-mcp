@@ -207,3 +207,9 @@ How results are shaped for the model:
 - Ranked questions are capped at 25 rows.
 
 Step 6 adds row-level security, so Postgres enforces the company filter even if a query forgets it.
+
+## Reflection
+
+- **What I learned:** I learned how relational databases work in practice, including database normalization (1NF, 2NF, 3NF), primary and foreign keys, and how to prevent data anomalies. I also learned how composite keys with `org_id` enforce multi-tenant data isolation and how to use Neon Postgres with migrations.
+- **What was hard, and how I got past it:** Understanding the differences between 1NF, 2NF and 3NF was challenging, especially identifying dependencies and deciding how to split tables. Composite keys and ensuring data isolation between organizations also required careful thinking. I got through it by working with real data, understanding the relationships and testing the database structure.
+- **What I will learn next on my own:** I want to explore advanced PostgreSQL concepts, especially indexing, query optimization, transactions, joins and database performance. I also want to understand how to design scalable multi-tenant databases for real-world SaaS applications.
