@@ -114,3 +114,17 @@ Each area was checked by probing the local and live servers, not only by reading
 - A JWT access token stays valid until it expires (1 hour), but the per-request membership check limits what a removed user can do.
 - Sign-up is open to anyone, which is a product decision.
 - DCR stays open, because the spec requires registration before sign-in. It is now rate-limited and flagged on the consent page.
+
+## Reflection
+
+**What I learned:** I learned how OAuth authentication works in MCP, from the initial 401 response and metadata discovery to client registration, PKCE and JWT issuance. I also learned the difference between authentication and authorization, why roles should be verified against D1 on every request, and how to implement organization-based data isolation and admin-only tools.
+
+**What was hard, and how I got past it:**
+
+- **ZodLazy error:** fixed the startup crash using a `zod/v4` alias in `wrangler.jsonc`.
+- **CIMD bot protection:** my local server couldn't fetch ChatGPT's client metadata document, because chatgpt.com's bot protection blocked it, which made local OAuth testing difficult. The deployed Worker fetched it fine.
+- **Security fixes:** implemented D1-based rate limiting, unverified-app warnings and email verification requirements for invitations.
+
+These challenges taught me to look beyond functionality and consider real-world security.
+
+**What I will learn next on my own:** I want to explore Single Sign-On (SSO) as a capstone extra. I'll focus on SAML, OpenID Connect and integrating enterprise identity providers like Microsoft Entra ID and Okta. My goal is to understand how enterprise applications manage authentication across multiple organizations securely.
