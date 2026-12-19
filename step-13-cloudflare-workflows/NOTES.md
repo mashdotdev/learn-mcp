@@ -92,8 +92,6 @@ Practice: _your answers, e.g. 1 B, 2 D, …_
 
 ## Reflection
 
-_Three lines in your own words:_
-
-- **What I learned:**
-- **What was hard, and how I got past it:**
-- **What I will learn next on my own:**
+- **What I learned:** A Workflow can wait days for an approval without using CPU, but its run history outlives the request, so every step has to be safe to repeat and the state I save has to keep customer names out. Authority also has to be checked again at run time: in the tests an approver is demoted after approving, and the report is refused because the role from the start request is stale by then.
+- **What was hard, and how I got past it:** The free plan limits set the shape of this step: 10 ms of CPU per step, 50 subrequests per run and 10 Neon branches. I capped a report at 10,000 orders, moved the shared database to a new Neon project (`learn-mcp-2`), and used the account's last D1 database. ChatGPT's first run took about 4 seconds per step, most likely Neon waking up, while Claude's took about 2 seconds in total.
+- **What I will learn next on my own:** How Neon wakes a branch and how to avoid cold starts on the first run, and how to budget Cloudflare limits before a step uses the last of one.
