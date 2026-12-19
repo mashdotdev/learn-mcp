@@ -46,6 +46,8 @@ Screenshots: [claude.png](claude.png) (U1), [chatgpt.png](chatgpt.png) (U2) and 
 
 ## Reflection
 
-- **What I learned:** _(in your own words)_
-- **What was hard and how I got past it:** _(in your own words)_
-- **What I will learn next on my own:** _(in your own words)_
+**What I learned:** I learned how multi-tenancy works in real-world MCP applications and why tenant isolation is critical. I explored different isolation models and implemented a hybrid approach: shared database tables for regular companies and a dedicated Neon project for enterprise customers. I also learned that tenant identity should be determined and enforced by the server, not provided by the AI model or client. The server-side authorization checks are the actual security boundary, not the model's willingness to call a tool.
+
+**What was hard, and how I got past it:** The hardest part was understanding and verifying tenant isolation. I had to make sure companies could only access their own data, even when using the same MCP server. I got past this by testing different scenarios, checking database row counts and trying unauthorized operations. I also discovered some client-side limitations, such as the model refusing to call tools or failing to look up customer information before creating an order. These tests helped me distinguish between AI behavior and actual server-side security.
+
+**What I will learn next on my own:** I want to explore more advanced multi-tenant architectures, particularly automated tenant provisioning, database-per-tenant strategies, connection pooling and tenant-aware authorization.
