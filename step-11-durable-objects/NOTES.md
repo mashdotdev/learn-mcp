@@ -60,8 +60,6 @@ Practice: _your answers, e.g. 1 B, 2 D, …_
 
 ## Reflection
 
-_Three lines in your own words:_
-
-- **What I learned:**
-- **What was hard, and how I got past it:**
-- **What I will learn next on my own:**
+- **What I learned:** A Durable Object handles one call at a time, so a read-check-write with no await in between is atomic: of 25 writes sent at once, exactly 20 got through. Its name is an authorisation decision, org:<orgId>:user:<userId> from the verified token, and because an idle object is evicted, the draft, alarm time and write times live in ctx.storage. Saving the order and clearing the draft can fail separately, so beginSubmit locks the draft under an ID the order stores (migration 0011) and a retry finds the existing order. I also learned why a sliding window beats counting per minute, why refused calls are not recorded, and why the alarm checks the draft's age.
+- **What was hard, and how I got past it:** Making the limit hold under simultaneous calls: I cut every await from the check-and-record path and proved it with a test that fires 25 calls at once. The client tests did not add up, Claude got 19 where I expected 20 and ChatGPT said "1 succeeded". The stored draft and the database showed every write counts, so an earlier submit_draft had used a slot, and ChatGPT's first 40-call attempt had partly landed. I never checked that in the logs. Neon's slow connects failed unrelated tests until I ran them with --no-file-parallelism.
+- **What I will learn next on my own:** Step 12's Queues (idempotent consumers and a dead-letter queue), the Durable Objects storage docs (transactions, blockConcurrencyWhile, SQLite-backed storage), and logs and traces in step 17, so the next odd client number is one I can check myself.
