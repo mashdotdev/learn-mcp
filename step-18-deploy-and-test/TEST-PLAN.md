@@ -27,12 +27,12 @@ results in `NOTES.md` (see the submission checklist).
 - [ ] The connector appears in the client's connector list as "Stockroom" (`learn-mcp-step-18`)
 - [ ] The OAuth flow completes: you are redirected to Better Auth, sign in, and authorize
 - [ ] The token is bound to the production URL — reconnecting with a staging URL fails
-- [ ] `tools/list` returns all 23 tools (see section 2) — none are missing or renamed
+- [ ] `tools/list` returns 27 tools the model can call (see section 2), none missing or renamed. The server registers 28: `get_report_details` is for the task-status widget only (`visibility: ["app"]`), so the model never sees it
 - [ ] `resources/list` returns the expected resources (skills, policies, etc.)
 
 ---
 
-## 2. Tools (23 total — test each in every client)
+## 2. Tools (28 registered, 27 visible to the model — test each in every client)
 
 ### Company and people (read-only)
 
@@ -68,6 +68,8 @@ results in `NOTES.md` (see the submission checklist).
 | 2.10 | `find_products` | Returns products with name, price, currency |
 | 2.11 | `search_sales_policy` | Searches policy documents; returns matching passages with citations |
 | 2.12 | `list_recent_events` | Returns recent company events (order created, report generated, etc.) |
+| 2.12b | `list_orders` | Lists individual orders, newest first, one page at a time; shows the **orders-table** widget |
+| 2.12c | `get_sales_summary` | Totals and revenue per month, product or customer for a period; shows the **sales-chart** widget |
 
 ### Orders (create = destructive)
 
@@ -75,6 +77,7 @@ results in `NOTES.md` (see the submission checklist).
 |---|------|----------------|
 | 2.13 | `create_order` | Creates an order; appears in subsequent `find_products`/`list_recent_events` |
 | 2.13b | `create_order` | Confirmation elicited first (form mode or URL mode) — the model asks before creating |
+| 2.13c | `open_order_form` | Shows the **order-form** widget; the user picks a customer, adds lines and records the order with the form button |
 
 ### Drafts (per-user Durable Object state)
 
@@ -96,9 +99,11 @@ results in `NOTES.md` (see the submission checklist).
 
 | # | Tool | What to verify |
 |---|------|----------------|
-| 2.20 | `start_sales_report` | Starts a report generation; returns a report ID |
-| 2.21 | `generate_sales_report` | Generates the report (Workflow-backed); returns a chart/summary |
-| 2.22 | `approve_report` | Approves a generated report; confirmation elicited first |
+| 2.20 | `start_sales_report` | Starts a 12-month report (Workflow run); returns a run ID; for clients without MCP Tasks |
+| 2.21 | `generate_sales_report` | The same report for 1 to 24 months, as an MCP Task where the client supports Tasks |
+| 2.21b | `get_report_status` | Status, current step and, once built, a short summary; shows the **task-status** widget |
+| 2.21c | `get_report_details` | App-only (not visible to the model): the task-status widget calls it for progress and the full report |
+| 2.22 | `approve_report` | Admin only: publishes a finished report to the company; the model shows the summary and asks first |
 
 ### Policy documents
 
@@ -114,10 +119,10 @@ Widgets are `ui://` resources returned as part of tool results. The client decid
 
 | # | Widget | Tool that returns it | What to verify |
 |---|--------|---------------------|----------------|
-| 3.1 | `order-form` | `create_order` | Shows an order form you can fill in; submitting it creates an order |
-| 3.2 | `orders-table` | `list_recent_events`, `get_import_status` | Shows orders in a table; sortable/filterable if the client supports it |
-| 3.3 | `sales-chart` | `generate_sales_report`, `answer_business_question` | Shows a chart (bar/line) of sales data; axes and labels legible |
-| 3.4 | `task-status` | `start_sales_report`, `generate_sales_report` | Shows report generation status (pending, complete, failed) |
+| 3.1 | `order-form` | `open_order_form` | Shows an order form you can fill in; submitting it creates an order |
+| 3.2 | `orders-table` | `list_orders` | Shows orders in a table; sortable/filterable if the client supports it |
+| 3.3 | `sales-chart` | `get_sales_summary` | Shows a chart (bar/line) of sales data; axes and labels legible |
+| 3.4 | `task-status` | `get_report_status` (it calls `get_report_details` itself) | Shows report generation status (pending, complete, failed) |
 
 **Widget checks per client:**
 - [ ] claude.ai: widget renders inline in the conversation

@@ -1,15 +1,18 @@
-Live MCP server: _(not deployed yet: the production URL will be https://learn-mcp-step-18-production.mashhoodhussaincr.workers.dev/mcp)_
+Live MCP server: https://learn-mcp-step-18-production.mashhoodhussaincr.workers.dev/mcp
 
 # Step 18 notes: deploy and test
 
-## Status (2026-12-19)
+The code, the staging and production environments in `wrangler.jsonc`, [TEST-PLAN.md](TEST-PLAN.md) and [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md) were written on 2026-12-13. Production was first deployed on 2026-12-19.
 
-- The code, the staging and production environments in `wrangler.jsonc`, [TEST-PLAN.md](TEST-PLAN.md) and [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md) were written on 2026-12-13.
-- **Not deployed.** On 2026-12-19, `/mcp` answered 404 on `learn-mcp-step-18`, `-staging` and `-production`. The shared Neon `step-18` branch is missing, and both `learn-mcp-2` and `learn-mcp-ent-retailer-2` are at 10 of 10 branches. The D1 databases `learn-mcp-step-18-staging` and `-production` exist on the second Cloudflare account.
+## Deploy (production, 2026-12-19)
 
-## Deploy
-
-_(date, Neon branches used, secrets set, migrations applied, and the 401 check from outside)_
+- **Neon.** The step-18 branches planned in `learn-mcp-2` and `learn-mcp-ent-retailer-2` couldn't be made, because both projects were at the free plan's 10 branches. So production uses a new `step-18` branch from `main` in `learn-mcp-3` (shared) and in `learn-mcp-ent-retailer-3` (enterprise). All 19 migrations were applied to both with `npm run db:migrate:all:prod`.
+- **Cloudflare** (second account). Worker `learn-mcp-step-18-production` with D1 `learn-mcp-step-18-auth-production` (auth migrations applied), KV `learn-mcp-step-18-cache-production`, the four production queues, and the Workflow.
+- **Secrets** (`--env production`). New random `BETTER_AUTH_SECRET` and `REQUEST_STATE_KEY`. `HYPERDRIVE_URL` and `HYPERDRIVE_ENT_RETAILER_URL` were set by `npm run db:connector -- --prod --env production` (add `--tenant HYPERDRIVE_ENT_RETAILER` for the second). The script checked that each one signs in as `stockroom_app` without BYPASSRLS.
+- **Checked from outside.** `/mcp` without a token answers 401 with `WWW-Authenticate` naming the resource metadata and the scopes. The protected-resource and authorization-server metadata answer 200, and `/sign-in` loads.
+- **Script fixes found while deploying.** `db:connector` put the database secrets on the top-level Worker, so it now takes `--env`. `db:seed`, `embed`, `tenant:set-tier` and `auth:verify-email` read `learn-mcp-step-18-auth`, a D1 database that no longer exists. They now read the deployed environment's D1 when given `--env production` (`d1Target()` in `scripts/tenant-databases.ts`).
+- **Known limit: no outbox sweeper cron.** The account has reached the Workers Free limit of 5 cron triggers (error 10072), so the `*/5` sweeper isn't scheduled in production. Events are still published through the events queue when they happen. What's missing is the safety net: re-publishing an event whose queue message was lost, and deleting events older than 7 days.
+- **Staging** (`learn-mcp-step-18-staging`) is not deployed.
 
 ## Cross-tenant suite against staging
 
@@ -17,13 +20,23 @@ _(the run before the production release: date and pass count)_
 
 ## Cross-client test plan (production)
 
+Seeded on 2026-12-19: each test company (one per client account) has the sample sales data (16 products, 12 customers, 167 orders from December 2025 to November 2026) and Harbor's three sales policies.
+
+First pass, 2026-12-19 ([claude.png](claude.png), [chatgpt.png](chatgpt.png)):
+
 | Section of TEST-PLAN.md | claude.ai | Claude Desktop | ChatGPT |
 | --- | --- | --- | --- |
-| 1. Connection and authentication | | | |
-| 2. Tools list | | | |
-| Widgets | | | |
+| 1. Connection and authentication | ✅ OAuth sign-in, connector works | | ✅ OAuth sign-in, connector works |
+| 2. Tools list | ✅ 27 listed (it said "26" but named 27) | | ✅ 27 listed |
+| Company and members | ✅ `list_company_members` | | ✅ `get_company_settings` (no settings set yet, so null) |
+| Recent events | ✅ none in the last 7 days | | |
+| Widgets | ✅ order form: order SO-10168 recorded | | ✅ sales chart: Dec 2025 to Nov 2026, 167 orders, 25,172.40 |
+| Drafts | ✅ `add_to_draft` | | ✅ `add_to_draft` |
+| Settings | Asked which setting I meant (there is no "alert threshold") and that a currency be set first | | Same question: offered the monthly revenue target |
 | Confirmations | | | |
 | Differences between clients | | | |
+
+27 is right: the server registers 28 tools, and `get_report_details` is for the task-status widget only. The plan's "monthly sales alert threshold" prompt matched no setting. The real ones are the large-sale threshold (`update_company_settings`, which needs a currency the first time) and the monthly revenue target (the playbook). Both clients asked instead of guessing.
 
 ## Project defence
 
