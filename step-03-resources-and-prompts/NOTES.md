@@ -67,3 +67,19 @@ The test for each feature is **who should decide when it is used**: the model (t
 4. **Done: removed `src/bad-create-note.ts` from this step.** It was step 02's "bad tool" example and was never registered. It belongs to that lesson, and step 02 still has it.
 5. **Keep the overlap between tools and resources.** Removing `get_note` because the resource exists would leave the model unable to read a note by itself in most clients, and removing the resource would take away the user's choice of what to attach.
 6. **No move for confirmations yet.** `delete_note` is correctly a tool. Asking the user to confirm through elicitation comes in step 16 and changes how the tool runs, not which primitive it is.
+
+## Reflection
+
+**What I learned:** I learned that MCP tools, resources and prompts serve different purposes, and the biggest difference is who decides when they're used.
+
+- **Tools:** the model decides when to call them to perform an action or retrieve specific information.
+- **Resources:** the user or host application decides when to read them. They provide data or context through a URI.
+- **Prompts:** the user deliberately selects them to start a predefined workflow or provide structured instructions.
+
+One thing that changed my perspective is that not everything needs to be a tool. Previously, I would probably expose every feature as a tool, but now I understand that choosing the right MCP primitive makes the server easier to use and more predictable. I also learned why MCP prompts are less commonly used in many modern AI workflows. They require explicit selection by the user or application, whereas tools can be selected dynamically by the model. Skills are also becoming a more flexible way to package reusable instructions and workflows. However, they serve different purposes and don't completely replace MCP prompts.
+
+**What was hard, and how I got past it:** The most interesting challenge was understanding why `get_note` and the `note://{id}` resource overlap. Both can return the contents of a note, but their purpose is different. `get_note` is a tool that the model can decide to call when it needs a particular note. The resource provides a standard URI that the application or user can read directly.
+
+Another thing I had to think about was moving category and date filtering into `list_notes` instead of relying on the model to retrieve everything and filter it itself. I understood that filtering should happen on the server because it reduces unnecessary data transfer, saves tokens and makes pagination more reliable. The server should handle deterministic operations rather than leaving that responsibility to the model. Thinking about each feature through the question "Who decides when it's used?" helped me understand which primitive was appropriate.
+
+**What I will learn next on my own:** I want to explore MCP resource templates, resource subscriptions and how clients handle resource updates. I also want to understand MCP prompts and skills more deeply, especially how they differ in practical agentic workflows and when one makes more sense than the other. Finally, I want to experiment with building a more complete MCP server that combines tools, resources and skills, and test how different AI clients interact with it.
