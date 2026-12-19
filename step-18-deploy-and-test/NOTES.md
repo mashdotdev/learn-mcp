@@ -44,6 +44,8 @@ First pass, 2026-12-19 ([claude.png](claude.png), [chatgpt.png](chatgpt.png)):
 
 ## Reflection
 
-- What I learned:
-- What was hard, and how I got past it:
-- What I will learn next on my own:
+**What I learned:** A deploy tests the setup around the server as much as the server. Nothing in the local run would have caught the Neon branch limit, `db:connector` putting secrets on the top-level Worker instead of the `production` environment, or four scripts reading a D1 database that no longer existed. Production also runs without one of its planned safety nets: the account is at the free plan's 5 cron triggers, so the `*/5` outbox sweeper is not scheduled and a lost event message is never re-published. From the clients, the server's own count is the authority. Claude said "26 tools" and named 27, and 27 is right, because `get_report_details` is registered for the task-status widget and kept out of the normal list. Both clients asked which setting I meant instead of guessing at "alert threshold", which is what the schemas are for.
+
+**What was hard, and how I got past it:** Getting production to match staging took the longest, because each failure hid the next one. Error 10072 on the cron took me a while to read as a plan limit rather than a config mistake, so I deployed without the sweeper and wrote it down as a known limit. The scripts were the other half: once `db:connector` took `--env`, the seed, embed, `tenant:set-tier` and `auth:verify-email` scripts still pointed at `learn-mcp-step-18-auth`, so I moved them onto `d1Target()` in `scripts/tenant-databases.ts` and checked each one against the deployed environment. The test plan needed the same honesty. "Monthly sales alert threshold" matched no setting, so I recorded in NOTES.md that the real settings are the large-sale threshold and the monthly revenue target.
+
+**What I will learn next on my own:** I want to finish the rows this pass left open: the Claude Desktop column, confirmations, the differences between clients, and the cross-tenant suite against a deployed staging. After that I want the outbox sweep to run somewhere it fits, either folded into an existing cron or moved to a Workflow, so production gets the safety net back without buying a plan.
