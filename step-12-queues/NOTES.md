@@ -71,8 +71,6 @@ Practice: _your answers, e.g. 1 B, 2 D, …_
 
 ## Reflection
 
-_Three lines in your own words:_
-
-- **What I learned:**
-- **What was hard, and how I got past it:**
-- **What I will learn next on my own:**
+- **What I learned:** A queue delivers at least once, so the code has to survive a second copy. `saveRows` locks the import with `FOR UPDATE`, `rowsNotDone` skips rows already in `import_rows`, and orders plus `import_rows` go in one `forTenant` transaction. `recordRows` has no `ON CONFLICT` on purpose: a repeat insert fails and takes the orders with it, which is better than a quiet duplicate order.
+- **What was hard, and how I got past it:** Deciding what to retry. Retrying every throw would retry a bad CSV row forever, so `handleQueue` retries only unexpected errors, at 30, 60 and 120 seconds, and `max_retries: 3` with a `dead_letter_queue` in `wrangler.jsonc` ends the loop; a malformed message is logged and acked. Bad rows never throw, because `checkRow` returns a fixed sentence from `REASONS`, so they cannot be retried and cannot send CSV text back to the model. The role check sits inside `saveRows`, after the lock, because a user demoted between queueing and running should not keep the admin rights they had when they started. `test/import-consumer.test.ts` covers that demotion and a repeated message.
+- **What I will learn next on my own:** File Uploads with R2, so the CSV stops passing through the model (`CSV_LIMITS.maxBytes` is 50,000 for that reason), and how to force a retry and a dead letter on the live server, since only Vitest has exercised those paths.
