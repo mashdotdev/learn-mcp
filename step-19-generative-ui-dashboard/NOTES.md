@@ -70,10 +70,10 @@ Generative UI works best when widgets are small, well-described, and each maps t
 
 More MCP Apps widget patterns — particularly the Report widget for long-running Workflow reports, and widget-to-widget linking where a chart's bar click filters an orders table. Also, exploring the Tasks extension for long-running import jobs that update widgets incrementally.
 
-### Reflection
+## Reflection
 
-**What I learned:** Tool descriptions are the routing layer for generative UI — the model chooses the widget by choosing the tool, so descriptions must name intents clearly and say what screen appears. The KPI card works across three different result shapes (sales totals, company settings, import status) by checking the structuredContent shape defensively.
+**What I learned:** Tool descriptions are the routing layer for generative UI: the model chooses the widget by choosing the tool, so descriptions must name intents clearly and say what screen appears. The KPI card works across three different result shapes (sales totals, company settings, import status) by checking the structuredContent shape defensively.
 
-**What was hard:** Making the KPI card robust to three different result shapes without over-engineering a separate widget per tool. Also, ChatGPT doesn't yet render MCP Apps widgets — it shows text only — so widget testing had to be done in Claude, with ChatGPT confirming the text path still works.
+**What was hard, and how I got past it:** Making the KPI card robust to three different result shapes without over-engineering a separate widget per tool. I got past it by having the card check each shape before trusting it. I also built a Report widget and then removed it, because the TaskStatus widget from step 14 already shows a report's progress and the finished report.
 
-**What I'll learn next:** MCP Apps widget-to-widget linking, the Report widget for long-running Workflow reports, and the Tasks extension for long-running import jobs that update widgets incrementally.
+**What I will learn next on my own:** MCP Apps widget-to-widget linking, where clicking a bar in the sales chart filters the orders table.
