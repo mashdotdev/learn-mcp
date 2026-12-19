@@ -118,6 +118,10 @@ U1 in Claude is the shared company, with the Harbor policies. U2 in ChatGPT is t
 
 ## Reflection
 
-- **What I learned:** *(in your own words)*
-- **What was hard and how I got past it:** *(in your own words)*
-- **What I will learn next on my own:** *(in your own words)*
+**What I learned:** I learned how to implement semantic search using pgvector and PostgreSQL instead of relying on traditional keyword matching. I understood how embeddings work, how `bge-m3` converts policy documents into vectors using Cloudflare Workers AI, and how to retrieve relevant passages based on meaning. I also learned that good retrieval isn't just about finding similar text. It needs relevance thresholds, source citations and an abstention mechanism when the system isn't confident enough. I added a retrieval evaluation suite that tests search quality in CI using a test embedder.
+
+**What was hard, and how I got past it:** The hardest part was debugging an authentication issue that initially looked like a connection problem. ChatGPT kept reporting that the connection couldn't be confirmed, but `wrangler tail` revealed the actual error: "Failed to decrypt private key". I eventually traced it back to repeatedly changing `BETTER_AUTH_SECRET`. The JWKS signing key stored in D1 had been encrypted using an older secret. Deleting the stale JWKS row resolved the issue. I also discovered that my network was dropping around half of its TLS connections to Cloudflare, which made debugging even more confusing.
+
+On the search side, I had to investigate retrieval quality. One question wasn't retrieving the correct policy, while an unrelated parking question scored 0.509, barely passing my 0.50 threshold. This taught me that a similarity threshold alone doesn't guarantee relevant results.
+
+**What I will learn next on my own:** I want to explore more advanced retrieval techniques, particularly hybrid search combining vector similarity with keyword search. I'll also investigate reranking, query expansion and ways to improve retrieval precision. My next goal is to understand how production RAG systems evaluate retrieval quality, handle ambiguous queries and avoid confidently returning irrelevant information.
