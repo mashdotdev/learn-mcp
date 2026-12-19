@@ -11,7 +11,7 @@ Live `/mcp` URL: <https://learn-mcp-step-10.mashrtx7.workers.dev/mcp>
 - **ChatGPT fix (2026-12-06, version `579362f7`).**
   - **Symptom:** ChatGPT said "We couldn't confirm the connection" right after sign-in. The tail showed `server/discover` and `tools/list` both answering 200, then nothing more.
   - **Cause:** `update_company_playbook`'s schema had the pattern `` ^[^\p{Cc}\p{Zl}\p{Zp}`]+$ ``. ChatGPT's connector compiles schema patterns with Python's `re`, which rejects `\p` ("bad escape \p"), so it refused the whole tool list. Claude accepted it.
-  - **Fix:** the same set written as `^[^\x00-\x1F\x7F-\x9F  \x60]+$`, plus a test that fails on any pattern Python can't compile.
+  - **Fix:** the same set written as `^[^\x00-\x1F\x7F-\x9F\x60]+$`, plus a test that fails on any pattern Python can't compile.
 - Smoke test: `/mcp` without a token answers 401 with the `resource_metadata` link; both OAuth metadata documents load.
 
 ## Client support (check before testing)
@@ -147,3 +147,18 @@ Start a **new chat for each prompt**, with only the Stockroom connector on. The 
 | 9 | | | | |
 | Inspector + `skills:check`, A | | | | |
 | Inspector + `skills:check`, B | | | | |
+
+## Reflection
+
+**What I learned:** I learned how to serve skills through MCP instead of hardcoding all the instructions into the AI agent. I understood the difference between shared skills and company-specific skills, and how to keep each company's private playbook isolated from other companies. I also learned that security isn't just about protecting database records. Even instructions, cached resources and company-specific context need proper access control.
+
+Another important lesson was handling conflicts between different sources of instructions. If a company's playbook contradicts Harbor's policy, the AI should identify and explain the conflict instead of blindly following one instruction. Finally, I learned that different AI clients have different levels of support for MCP extensions, so I shouldn't assume every feature works everywhere.
+
+**What was hard, and how I got past it:** The hardest part was dealing with deployment differences and compatibility between AI clients. I encountered two major issues:
+
+- **Markdown loader issue:** the skill files worked locally during testing, but the Cloudflare deployment failed because no loader was configured for `.md` files. I fixed this by changing the glob from `src/skills/**/*.md` to `**/*.md`, which resolved the deployment issue.
+- **Schema compatibility issue:** ChatGPT rejected the entire tool list because the `update_company_playbook` schema contained the `\p{Cc}` regex pattern, which Python's regex engine couldn't compile. Claude accepted it, but ChatGPT didn't. I rewrote the pattern to be compatible and added a test to ensure all regex patterns could be compiled by Python.
+
+I also learned not to assume that a feature is supported just because one AI client supports it. I tested the behavior and documented ChatGPT's lack of skill-loading support honestly rather than pretending it worked.
+
+**What I will learn next on my own:** I want to explore how MCP Skills work internally, especially how AI clients discover, load and apply skills dynamically.
