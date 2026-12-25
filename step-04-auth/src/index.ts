@@ -19,7 +19,7 @@ import {
   listNotes,
 } from "./notes";
 
-// Shared schema pieces, so every tool describes a note the same way. Thestep-03-resources-and-prompts/src/index.ts
+// Shared schema pieces, so every tool describes a note the same way. The
 // `error` texts replace Zod's defaults ("Invalid UUID") with messages that say
 // how to fix the call, because the model reads them and retries.
 const noteId = z

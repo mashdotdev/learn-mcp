@@ -37,6 +37,7 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { Settings } from "./settings";
 import type { TenantContext } from "./tenant";
 
 // --- What this request's client can do ----------------------------------------
@@ -383,4 +384,130 @@ export async function askToOpenLink(
     inputRequests: { [LINK_KEY]: inputRequired.elicitUrl({ message: link.message, url: link.url }) },
     requestState: await codec.mint({ via: "url" }, request),
   });
+}
+
+// --- Decisions made on a page, not in the chat -----------------------------------
+//
+// Approving a purchase order spends money, and raising the approval limit
+// lets later orders skip approval. A typed word isn't enough for those: in the
+// two-call path the model receives both the token and the word, so it could
+// confirm by itself. So for these two the tool can't act at all. It returns a
+// link to /approve (src/pages.ts), where the manager signs in in their own
+// browser and presses the button; src/approval-page.ts makes the change.
+//
+// The link holds the request, encrypted and authenticated (AES-GCM), so
+// neither the chat nor the model can read or alter it. Holding the link gives
+// no right to do anything: the page also needs a signed-in session of the
+// very person it was made for, who is still a manager of that company.
+
+// Longer than a typed confirmation: the person may have to sign in first.
+export const APPROVAL_TTL_SECONDS = 15 * 60;
+
+const ApprovalAction = z.discriminatedUnion("kind", [
+  // `decision` and `note` are only what was asked for in the chat. The page
+  // shows them, and the person's own click and note are what count.
+  z.object({ kind: z.literal("order"), n: z.number().int().positive(), decision: z.enum(["approve", "reject"]), note: z.string().optional() }),
+  // `base` is the settings the change was asked against: the page refuses if
+  // they have changed since, so an old link can't undo a later change.
+  z.object({
+    kind: z.literal("settings"),
+    change: z.object({ currency: z.string().optional(), approval_threshold: z.number(), default_lead_time_days: z.number().optional() }),
+    base: Settings.nullable(),
+  }),
+]);
+export type ApprovalAction = z.infer<typeof ApprovalAction>;
+const ApprovalRequest = z.object({ orgId: z.string(), userId: z.string(), exp: z.number(), action: ApprovalAction });
+export type ApprovalRequest = z.infer<typeof ApprovalRequest>;
+
+// A key of its own, derived from REQUEST_STATE_KEY, so an approval link and a
+// confirmation seal can never stand in for each other.
+async function approvalKey(): Promise<CryptoKey> {
+  const secret = env.REQUEST_STATE_KEY;
+  if (!secret) throw new Error("REQUEST_STATE_KEY is not set");
+  const text = new TextEncoder();
+  const base = await crypto.subtle.importKey("raw", text.encode(secret), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: text.encode("stockroom.approve.v1") },
+    base,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+
+const IV_BYTES = 12;
+const toBase64Url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const fromBase64Url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+
+// ttlSeconds is a parameter only so the tests can make an expired link.
+export async function approvalLink(
+  tenant: Pick<TenantContext, "orgId" | "userId">,
+  action: ApprovalAction,
+  ttlSeconds = APPROVAL_TTL_SECONDS,
+): Promise<{ url: string; expiresAt: string }> {
+  const exp = Date.now() + ttlSeconds * 1000;
+  const request: ApprovalRequest = { orgId: tenant.orgId, userId: tenant.userId, exp, action };
+  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await approvalKey(), new TextEncoder().encode(JSON.stringify(request))));
+  const all = new Uint8Array(IV_BYTES + sealed.length);
+  all.set(iv);
+  all.set(sealed, IV_BYTES);
+  return { url: `${env.BETTER_AUTH_URL}/approve?request=${toBase64Url(all)}`, expiresAt: new Date(exp).toISOString() };
+}
+
+// What the link's request says, or why it can't be used.
+export async function openApproval(sealed: string): Promise<{ ok: true; request: ApprovalRequest } | { ok: false; why: "altered" | "expired" }> {
+  const key = await approvalKey();
+  let request: ApprovalRequest;
+  try {
+    const all = fromBase64Url(sealed);
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: all.slice(0, IV_BYTES) }, key, all.slice(IV_BYTES));
+    request = ApprovalRequest.parse(JSON.parse(new TextDecoder().decode(plain)));
+  } catch {
+    return { ok: false, why: "altered" };
+  }
+  return request.exp > Date.now() ? { ok: true, request } : { ok: false, why: "expired" };
+}
+
+// The tool's answer when a decision belongs on the page. It never means "go
+// ahead": every branch leaves things as they are.
+export async function confirmOnPage(
+  tenant: TenantContext,
+  request: ServerContext,
+  // `check` is the tool that shows whether the person has decided.
+  c: { tool: string; args: Record<string, unknown>; action: ApprovalAction; summary: string; check: string },
+): Promise<CallToolResult | InputRequiredResult> {
+  const answer = await linkAnswer(tenant, request, c.tool, c.args);
+  if (answer.kind === "refused") return answer.result;
+  if (answer.kind === "answered") {
+    const opened = answer.action === "accept";
+    return {
+      isError: true,
+      content: [
+        {
+          type: "text",
+          text: opened
+            ? `Not done yet: the user opened Stockroom's approval page but hasn't decided there. Don't say it is done. When they say they have decided, check with ${c.check}.`
+            : "The user didn't open Stockroom's approval page, so nothing was changed. Don't try again unless they ask.",
+        },
+      ],
+      structuredContent: opened ? { confirmation_required: true, summary: c.summary } : { confirmation_refused: answer.action },
+    };
+  }
+
+  const { url, expiresAt } = await approvalLink(tenant, c.action);
+  const minutes = APPROVAL_TTL_SECONDS / 60;
+  if (clientSupportsUrlElicitation(request.mcpReq)) {
+    return askToOpenLink(tenant, request, { tool: c.tool, args: c.args, url, message: `${c.summary} Open Stockroom's approval page to decide. Nothing changes until you do.` });
+  }
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: `Not done yet: only the user can decide this, on Stockroom's approval page. ${c.summary} Give the user this link to open in their browser: ${url} It works for ${minutes} minutes and only for them, signed in to Stockroom. You can't decide it for them, and typing a word in the chat doesn't either. Don't say it is done. When they say they have decided, check with ${c.check}.`,
+      },
+    ],
+    structuredContent: { confirmation_required: true, summary: c.summary, approve_url: url, expires_at: expiresAt },
+  };
 }

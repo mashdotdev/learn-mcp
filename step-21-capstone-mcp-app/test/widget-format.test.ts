@@ -3,6 +3,7 @@
 // tested here directly; the rendered widgets are checked by hand in each
 // client during the eval pass (evals/), because no test here runs a browser.
 import { describe, expect, it } from "vitest";
+import { askOnce } from "../widgets/src/shared/ask-once";
 import { formatAmount, formatCount, formatDate, formatMonth, roundMoney, sortRows, statusLabel, todayUtc } from "../widgets/src/shared/format";
 
 describe("dates", () => {
@@ -75,5 +76,43 @@ describe("purchase-order helpers", () => {
   it("rounds money to the cent, as the server does", () => {
     expect(roundMoney(3 * 0.85 + 0.1 + 0.2)).toBe(2.85);
     expect(roundMoney(18 * 4.6)).toBe(82.8);
+  });
+});
+
+// The reorder form's "Show the order" button (widgets/src/shared/ask-once.ts).
+// A client pressed it again because the form looked unchanged, and the chat
+// got the same request six times.
+describe("asking the chat once", () => {
+  it("sends a request once, however often the button is pressed", async () => {
+    const sent: string[] = [];
+    const once = askOnce(async (text) => {
+      sent.push(text);
+      return null;
+    });
+    await once.ask("Show purchase order PO-0006.");
+    await once.ask("Show purchase order PO-0006.");
+    await once.ask("Show purchase order PO-0006.");
+    expect(sent).toEqual(["Show purchase order PO-0006."]);
+    expect(once.wasAsked("Show purchase order PO-0006.")).toBe(true);
+  });
+
+  it("still sends a different request", async () => {
+    const sent: string[] = [];
+    const once = askOnce(async (text) => {
+      sent.push(text);
+      return null;
+    });
+    await once.ask("Show purchase order PO-0005.");
+    await once.ask("Show purchase order PO-0006.");
+    expect(sent).toEqual(["Show purchase order PO-0005.", "Show purchase order PO-0006."]);
+  });
+
+  it("lets the user try again when the chat app refused the request", async () => {
+    let calls = 0;
+    const once = askOnce(async () => (++calls === 1 ? "The chat app didn't accept the request." : null));
+    expect(await once.ask("Show purchase order PO-0006.")).toBe("The chat app didn't accept the request.");
+    expect(once.wasAsked("Show purchase order PO-0006.")).toBe(false);
+    expect(await once.ask("Show purchase order PO-0006.")).toBeNull();
+    expect(calls).toBe(2);
   });
 });

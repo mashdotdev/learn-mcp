@@ -115,6 +115,10 @@ Each area was checked by probing the local and live servers, not only by reading
 - Sign-up is open to anyone, which is a product decision.
 - DCR stays open, because the spec requires registration before sign-in. It is now rate-limited and flagged on the consent page.
 
+## Project defence
+
+- Video: _(link)_
+
 ## Reflection
 
 **What I learned:** I learned how OAuth authentication works in MCP, from the initial 401 response and metadata discovery to client registration, PKCE and JWT issuance. I also learned the difference between authentication and authorization, why roles should be verified against D1 on every request, and how to implement organization-based data isolation and admin-only tools.

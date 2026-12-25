@@ -96,10 +96,6 @@ input.qty {
   gap: 8px;
 }
 
-.po-reject-note {
-  flex: 1 1 12em;
-}
-
 .po-confirm {
   display: grid;
   gap: 8px;
@@ -111,9 +107,4 @@ input.qty {
 
 .po-confirm p {
   margin: 0;
-}
-
-.po-confirm label {
-  display: grid;
-  gap: 4px;
 }

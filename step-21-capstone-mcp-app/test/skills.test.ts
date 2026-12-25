@@ -175,7 +175,7 @@ describe.skipIf(!env.DATABASE_URL)("the company-playbook skill and the review gu
 
   it("serves the manager's values as quoted data in a fixed template, with the company's currency", async () => {
     const c = await newCompany("Playbook Manager");
-    await callTool(c.token, "update_company_settings", { currency: "PKR", approval_threshold: 1000, default_lead_time_days: 7 });
+    await callTool(c.token, "update_company_settings", { currency: "PKR", default_lead_time_days: 7 });
     const saved = await callTool(c.token, "update_company_playbook", PLAYBOOK);
     expect(saved.result?.isError, textOf(saved)).toBeFalsy();
     expect(saved.result?.structuredContent?.playbook).toMatchObject({ ...PLAYBOOK, currency: "PKR" });

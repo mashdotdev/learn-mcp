@@ -307,6 +307,10 @@ The subscription never started, so the decision was ChatGPT's. Possible causes, 
 
 Practice: _your answers, e.g. 1 B, 2 D, …_
 
+## Project defence
+
+- Video: _(link)_
+
 ## Reflection
 
 _Three lines in your own words:_

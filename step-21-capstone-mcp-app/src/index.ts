@@ -18,7 +18,8 @@ import { z } from "zod";
 import { type Auth, createAuth, MANAGER, ORG_CLAIM, ROLES, STAFF } from "./auth";
 import { BillingNotConfigured, handleStripeWebhook, startCheckout } from "./billing";
 import { inviteMember, listMyCompanies, removeMember } from "./company";
-import { askToOpenLink, clientSupportsUrlElicitation, confirmationInput, confirmFirst, linkAnswer } from "./confirm";
+import { handleApproval } from "./approval-page";
+import { askToOpenLink, clientSupportsUrlElicitation, confirmationInput, confirmFirst, confirmOnPage, linkAnswer } from "./confirm";
 import { companyUsage, METERS } from "./company-usage";
 import { giveBack, PLAN_EXEMPT_TOOLS, planRefusal, plansPageUrl, refreshPlan, shareText, usePlan } from "./plan-check";
 import { CSV_COLUMNS, CSV_LIMITS, IMPORT_KINDS, readCsv } from "./csv";
@@ -55,7 +56,7 @@ import {
 import {
   cancelPurchaseOrder,
   createPurchaseOrder,
-  decidePurchaseOrder,
+  decisionSoFar,
   getPurchaseOrder,
   listPurchaseOrders,
   type Order,
@@ -296,7 +297,7 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Update company settings",
       description:
-        "Change the user's company's settings. Company managers only; staff get a permission error. Pass only the settings to change. The first time, currency is required; if not given, every purchase order needs approval (threshold 0) and the default lead time is 7 days. Say so when you confirm. The user confirms the change before it is saved: call it with the values they gave, and it asks them. The change applies to everyone in the company.",
+        "Change the user's company's settings. Company managers only; staff get a permission error. Pass only the settings to change. The first time, currency is required; if not given, every purchase order needs approval (threshold 0) and the default lead time is 7 days. Say so when you confirm. The user confirms the change before it is saved: call it with the values they gave, and it asks them. A change to approval_threshold is confirmed on Stockroom's approval page: the tool returns a link for the user to open, and nothing is saved until they save it there. The change applies to everyone in the company.",
       inputSchema: z.object({
         currency: z
           .string()
@@ -354,10 +355,31 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
         leadTime !== undefined &&
           `default lead time ${now?.default_lead_time_days ?? "(not set)"} -> ${leadTime} day(s)${change.default_lead_time_days === undefined ? " (default)" : ""}`,
       ].filter(Boolean);
+      const summary = `Change this company's settings, for everyone in it: ${changes.join("; ")}.`;
+      // The approval limit decides which orders are sent without a manager,
+      // so raising it is as good as approving them. Only the approval page
+      // can change it (src/approval-page.ts), never this tool.
+      if (change.approval_threshold !== undefined) {
+        const saved =
+          now !== null &&
+          now.approval_threshold === change.approval_threshold &&
+          (change.currency === undefined || now.currency === change.currency) &&
+          (change.default_lead_time_days === undefined || now.default_lead_time_days === change.default_lead_time_days);
+        if (saved) {
+          return { content: [{ type: "text", text: `The company's settings already have these values: ${describeSettings(now)}.` }], structuredContent: { settings: now } };
+        }
+        return confirmOnPage(ctx, request, {
+          tool: "update_company_settings",
+          args,
+          action: { kind: "settings", change: { ...change, approval_threshold: change.approval_threshold }, base: now },
+          summary,
+          check: "get_company_settings",
+        });
+      }
       const confirmed = await confirmFirst(ctx, request, {
         tool: "update_company_settings",
         args,
-        summary: `Change this company's settings, for everyone in it: ${changes.join("; ")}.`,
+        summary,
         word: "UPDATE",
         label: "Type UPDATE to save these settings",
       });
@@ -929,12 +951,11 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Approve or reject a purchase order",
       description:
-        "Approve or reject a purchase order that is awaiting approval. Company managers only; staff get a permission error. An order nobody decides within 3 days of its creation expires and can no longer be approved: the user creates a new one. Approving makes it final and marks it sent, with an expected date from the supplier's lead time (Stockroom sends no email: the user sends it to the supplier). Rejecting closes it for good; give the reason in note. The user confirms by typing the PO number before anything changes: call it with the decision they gave, and it asks them. Use list_purchase_orders with status awaiting_approval to find what waits. In apps that show widgets, the decided order appears as a purchase-order card.",
+        "Approve or reject a purchase order that is awaiting approval. Company managers only; staff get a permission error. An order nobody decides within 3 days of its creation expires and can no longer be approved: the user creates a new one. Approving makes it final and marks it sent, with an expected date from the supplier's lead time (Stockroom sends no email: the user sends it to the supplier). Rejecting closes it for good; give the reason in note. The user confirms on Stockroom's approval page, in their browser: call this with the decision they gave, and it returns a link for them to open. Nothing changes until they press Approve or Reject there, so don't say it is decided before get_purchase_order shows it. Use list_purchase_orders with status awaiting_approval to find what waits. In apps that show widgets, the decided order appears as a purchase-order card.",
       inputSchema: z.object({
         po_number: poNumberInput,
         decision: z.enum(["approve", "reject"], { error: "decision must be approve or reject." }),
-        note: noteInput("For a rejection, why (optional, but helps the person who created it)."),
-        ...confirmationInput,
+        note: noteInput("For a rejection, why (optional, but helps the person who created it). The user can change it on the approval page."),
       }),
       outputSchema: z.object({ ...orderOutput, replayed: z.boolean() }),
       annotations: OVERWRITES,
@@ -943,32 +964,28 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     safely("approve_purchase_order", ctx, async (args, request) => {
       if (ctx.role !== MANAGER) return managersOnly("approve or reject purchase orders");
       const n = parsePoNumber(args.po_number)!;
-      const now = await getPurchaseOrder(ctx, n);
-      if (!now.ok) return toolError(now.message);
-      // Only an order awaiting approval needs the person's say-so. Anything
-      // else is a retry or a refusal, which decidePurchaseOrder answers
-      // without changing a thing.
-      if (now.order.status === "awaiting_approval") {
-        const o = now.order;
-        const confirmed = await confirmFirst(ctx, request, {
+      // An order already decided or expired is answered here, changing
+      // nothing. One that still waits is decided only on the approval page
+      // (src/approval-page.ts): this tool has no way to do it.
+      const r = await decisionSoFar(ctx, n, args.decision);
+      if (!r.ok) {
+        if (!("undecided" in r)) return toolError(r.message);
+        const o = r.order;
+        return confirmOnPage(ctx, request, {
           tool: "approve_purchase_order",
           args,
+          action: { kind: "order", n, decision: args.decision, note: args.note },
           summary:
             args.decision === "approve"
-              ? `Approve ${o.po_number}: ${now.lines.length} line(s), total ${money(o.total, o.currency)}. It becomes final and is marked sent to the supplier.`
-              : `Reject ${o.po_number}: ${now.lines.length} line(s), total ${money(o.total, o.currency)}. It is closed for good and nothing is ordered.`,
-          word: o.po_number,
-          label: `Type ${o.po_number} to ${args.decision} it`,
+              ? `Approve ${o.po_number}: ${r.lines.length} line(s), total ${money(o.total, o.currency)}. It becomes final and is marked sent to the supplier.`
+              : `Reject ${o.po_number}: ${r.lines.length} line(s), total ${money(o.total, o.currency)}. It is closed for good and nothing is ordered.`,
+          check: "get_purchase_order",
         });
-        if (!confirmed.ok) return confirmed.result;
       }
-      const r = await decidePurchaseOrder(ctx, n, args.decision, args.note);
-      if (!r.ok) return toolError(r.message);
-      const head = r.replayed
-        ? `${r.order.po_number} was already ${args.decision === "approve" ? "approved" : "rejected"}; nothing changed.`
-        : args.decision === "approve"
-          ? `Approved ${r.order.po_number}; it is marked sent, expected by ${r.order.expected_by}. Stockroom sends no email, so the user must send it to the supplier.`
-          : `Rejected ${r.order.po_number}; it is closed.`;
+      const head =
+        args.decision === "approve"
+          ? `${r.order.po_number} is already approved; nothing changed now. Stockroom sends no email, so the user must send it to the supplier.`
+          : `${r.order.po_number} is already rejected; nothing changed now.`;
       return { content: [{ type: "text", text: `${head}\n${describeOrder(r)}` }], structuredContent: { order: r.order, lines: r.lines, can_approve: canApprove, replayed: r.replayed } };
     }),
   );
@@ -1342,13 +1359,14 @@ function createServer({ authInfo }: { authInfo?: AuthInfo }): McpServer {
     {
       title: "Import a price list or a stock count from CSV",
       description:
-        `Import a CSV file into the user's company: kind price_list is one supplier's prices (header ${CSV_COLUMNS.price_list.required.join(",")}, optionally ${CSV_COLUMNS.price_list.optional.join(" and ")}; pass supplier), and kind stock_count is what was counted on the shelves (header ${CSV_COLUMNS.stock_count.required.join(",")}): each product's stock is set to the counted quantity, and the difference is recorded as a count movement. ` +
+        `Use this when the user pastes, attaches or sends a supplier's price list or a stock count as CSV rows and wants it loaded: this is the only tool that loads one, so look the supplier up if needed and then call it, rather than only answering. ` +
+        `Import a CSV file into the user's company: kind price_list is one supplier's prices (header ${CSV_COLUMNS.price_list.required.join(",")}, optionally ${CSV_COLUMNS.price_list.optional.join(" and ")}; pass supplier, the supplier's exact name as list_suppliers shows it, e.g. "Acme Supply Ltd" where the user said "Acme": if you don't have the exact name, call list_suppliers first), and kind stock_count is what was counted on the shelves (header ${CSV_COLUMNS.stock_count.required.join(",")}): each product's stock is set to the counted quantity, and the difference is recorded as a count movement. ` +
         `Company managers only; staff get a permission error. At most ${CSV_LIMITS.maxRows} rows and ${CSV_LIMITS.maxBytes / 1000} KB: split a larger file and import each part with its own request_id. Pass the user's rows exactly as given: never invent, correct or drop one. ` +
         "The user confirms by typing IMPORT before anything is written, and the rows count against the plan's monthly import rows. Good rows are saved at once, all together, and the reply lists the rows that failed and why (row 1 is the first row after the header): to fix them, send a CSV of only those rows, corrected, with a new request_id. Retrying with the same request_id and file never imports twice. " +
         "For one price, use set_supplier_price; for one product's stock, record_stock_movement.",
       inputSchema: z.object({
         kind: z.enum(IMPORT_KINDS, { error: `kind must be one of: ${IMPORT_KINDS.join(", ")}.` }),
-        supplier: supplierNameInput.optional().describe("For a price_list only: the supplier's name, as list_suppliers shows it."),
+        supplier: supplierNameInput.optional().describe("For a price_list only: the supplier's exact name as list_suppliers shows it (case doesn't matter, but a shortened name like \"Acme\" for \"Acme Supply Ltd\" is refused)."),
         csv: z
           .string()
           .min(1, { error: "csv is empty." })
@@ -1879,8 +1897,13 @@ export default {
     // Step 20: Stripe's webhook. No token, because Stripe can't sign in: the
     // signature, checked first thing in src/billing.ts, is the authentication.
     if (pathname === "/stripe/webhook") return handleStripeWebhook(request);
-    // The sign-in, choose-company and consent pages, and (step 20) /plans
-    // and /billing/done.
+    // The approval page's own calls (src/approval-page.ts). They change data
+    // without a token, so that file checks the site, the session and the role.
+    if (pathname === "/approve/view" || pathname === "/approve/decide") {
+      return handleApproval(request, getAuth(), pathname === "/approve/view" ? "view" : "decide");
+    }
+    // The sign-in, choose-company, consent and approval pages, and (step 20)
+    // /plans and /billing/done.
     const page = renderPage(pathname);
     if (page) return page;
     // Every MCP request needs a valid token, except a browser's CORS

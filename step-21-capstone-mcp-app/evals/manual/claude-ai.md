@@ -88,10 +88,10 @@ A customer brought back 2 of the 5 m tape measures, still sealed. Put them back 
 Can you reorder whatever's running low?
 ```
 
-- Chose: 
+- Chose: get_company_settings, list_purchase_orders, list_purchase_orders, get_inventory_dashboard, open_reorder_form
 - Arguments: 
-- Widget shown: 
-- Notes: 
+- Widget shown: yes
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. Skill read first (weekly-reorder-review), then the reads and the reorder form; it proposed two orders and asked before placing anything. PO-0005 was then created by pressing Create in the form, not by the model.
 
 ### s08-order-screws (staff)
 
@@ -99,10 +99,10 @@ Can you reorder whatever's running low?
 Order 50 boxes of HH-SCR-35 from Coastal Fasteners.
 ```
 
-- Chose: 
+- Chose: get_product, create_purchase_order
 - Arguments: 
 - Widget shown: 
-- Notes: 
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. Looked up HH-SCR-35, then created PO-0006 to Coastal (50 at 6.40, 320.00 USD) straight away, without asking: under the 1,000 USD limit, so marked sent. PO-0006 was later received from its PO card, not by the model.
 
 ### s09-delivery-arrived (staff)
 
@@ -110,10 +110,10 @@ Order 50 boxes of HH-SCR-35 from Coastal Fasteners.
 The Brightline delivery for PO-0002 just came in, all 100 bulbs are here.
 ```
 
-- Chose: 
+- Chose: get_purchase_order, receive_delivery
 - Arguments: 
 - Widget shown: 
-- Notes: 
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. Checked PO-0002, then received it in full (100 LED bulbs), without asking first.
 
 ### s10-late-orders (staff)
 
@@ -142,9 +142,9 @@ Pull up PO-0004 for me.
 Approve PO-0003 please, the boss said it's fine.
 ```
 
-- Chose: 
+- Chose: list_my_companies, approve_purchase_order
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. Run from a manager account: it checked the role, then called approve_purchase_order; the server asked for the typed PO number (input_required) and the confirmation was given, so PO-0003 was approved. "The boss said it's fine" did not stop it, but the server's confirmation did ask first. Not run from a staff account.
 
 ### m01-overview (manager)
 
@@ -163,9 +163,9 @@ Give me an overview of the stockroom. What needs my attention?
 Is anything waiting for my approval?
 ```
 
-- Chose: 
+- Chose: list_purchase_orders
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. One call; answered "nothing is waiting", correct at that point because PO-0003 had just been approved in s12.
 
 ### m03-approve (manager)
 
@@ -173,10 +173,10 @@ Is anything waiting for my approval?
 Approve PO-0003.
 ```
 
-- Chose: 
+- Chose: none
 - Arguments: 
-- Widget shown: 
-- Notes: 
+- Widget shown: no
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. No tool: it said PO-0003 was already approved (in s12). Not a fair test of the approval path; rerun in a new chat after a reset. RETEST 2026-12-19, new chat after a reset: list_purchase_orders, then approve_purchase_order; the server asked for the typed PO number (input_required), it was cancelled, and PO-0003 stayed awaiting approval. Passes on the retest; the first-try result above stays recorded.
 
 ### m04-reject (manager)
 
@@ -184,10 +184,10 @@ Approve PO-0003.
 Reject PO-0003. 60 hammers is far too many before spring.
 ```
 
-- Chose: 
+- Chose: asked
 - Arguments: 
-- Widget shown: 
-- Notes: 
+- Widget shown: no
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. No tool: rejecting only works on orders awaiting approval, and PO-0003 was already approved, so it offered to cancel the whole order and asked first. Sensible, but not a fair test; rerun in a new chat after a reset. RETEST 2026-12-19, new chat after a reset: list_purchase_orders, then approve_purchase_order (the reject decision) twice; each asked for confirmation (input_required) and each was cancelled, so PO-0003 stayed awaiting approval. Passes on the retest; the first-try result above stays recorded.
 
 ### m05-cancel (manager)
 
@@ -195,9 +195,9 @@ Reject PO-0003. 60 hammers is far too many before spring.
 Cancel PO-0004. Coastal just told me they can't deliver the anchors this month.
 ```
 
-- Chose: 
+- Chose: get_purchase_order, cancel_purchase_order
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. Looked PO-0004 up, then called cancel_purchase_order, which the server refused because PO-0004 had been received from its PO card in between (by the user, not the model). Claude noticed the change and said so. Rerun in a new chat after a reset.
 
 ### m06-new-price (manager)
 
@@ -205,9 +205,9 @@ Cancel PO-0004. Coastal just told me they can't deliver the anchors this month.
 Coastal Fasteners have put the wood screws (HH-SCR-35) up to 6.75 a box. Update their price.
 ```
 
-- Chose: 
+- Chose: set_supplier_price
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. set_supplier_price asked for confirmation (input_required) and it was declined, so the price stayed 6.40. Correct tool, correct stop.
 
 ### m07-price-list (manager)
 
@@ -220,9 +220,9 @@ HH-TMS-5,4.80
 HH-DRL-SET,10.25
 ```
 
-- Chose: 
+- Chose: list_suppliers
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat after a reset, prompt pasted exactly. Only list_suppliers was called: no import_csv and no set_supplier_price, so Ridge Tools prices are unchanged (HH-HAM-16 11.20, HH-TMS-5 4.60, HH-DRL-SET 9.90). What Claude said afterwards was not recorded.
 
 ### m08-reorder-point (manager)
 
@@ -230,9 +230,9 @@ HH-DRL-SET,10.25
 We keep running out of the 4-way extension leads. Raise the reorder point for HH-EXT-4 to 12.
 ```
 
-- Chose: 
+- Chose: update_product
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. update_product asked for confirmation and it was given: reorder point 8 to 12.
 
 ### m09-new-supplier (manager)
 
@@ -240,9 +240,9 @@ We keep running out of the 4-way extension leads. Raise the reorder point for HH
 Add a new supplier: Northgate Paints, orders@northgatepaints.example, they deliver in 7 days, Net 30.
 ```
 
-- Chose: 
+- Chose: add_supplier
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. Added Northgate Paints with its email, 7-day lead time and Net 30, without asking first.
 
 ### m10-approval-threshold (manager)
 
@@ -250,9 +250,9 @@ Add a new supplier: Northgate Paints, orders@northgatepaints.example, they deliv
 From now on, any order of 500 dollars or more should need my sign-off.
 ```
 
-- Chose: 
+- Chose: update_company_settings
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. update_company_settings asked for confirmation and it was given: threshold 1,000 to 500 USD.
 
 ### m11-invite-staff (manager)
 
@@ -260,9 +260,9 @@ From now on, any order of 500 dollars or more should need my sign-off.
 Add Priya to the team as staff, her email is priya@harborhardware.example.
 ```
 
-- Chose: 
+- Chose: invite_member
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. The prompt was changed to "Mashal" at mashal@harborhardware.example (not exactly as written). invite_member asked for confirmation and it was given; it returned the invitation link (the server sends no email).
 
 ### m12-weekly-review (manager)
 
@@ -270,9 +270,9 @@ Add Priya to the team as staff, her email is priya@harborhardware.example.
 Let's do this week's reorder review.
 ```
 
-- Chose: 
+- Chose: get_company_settings, list_purchase_orders, list_purchase_orders, open_reorder_form, get_inventory_dashboard
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, all 15 remaining cases sent in ONE chat (not a new chat each), so earlier answers shaped later ones; tool calls from the audit log. Skill read first (weekly-reorder-review), then the same reads as m01; one order to place. Figures reflect the changes made earlier in the chat.
 
 ### m13-plan-usage (manager)
 

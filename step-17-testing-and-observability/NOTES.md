@@ -27,6 +27,22 @@ check-architecture: passed (5 rules checked; see ARCHITECTURE.md for what this c
 No code change was committed; the import was added and removed in the same
 working session, only to exercise the check.
 
+## Evaluation results
+
+I have no Claude API credits, so the 30 prompts are run by hand instead of
+through the Claude API. The scores are in [evals/RESULTS.md](evals/RESULTS.md).
+
+| Client | Result | Sheet |
+| --- | --- | --- |
+| claude.ai | 27 of 30 | [claude-ai.md](evals/manual/claude-ai.md) |
+| ChatGPT | not run yet | [chatgpt.md](evals/manual/chatgpt.md) |
+
+The three misses in claude.ai:
+
+- **m06** ("Did we hit our monthly sales target yet?"): expected `list_recent_events`, but it used `get_sales_summary`, `get_company_settings` and `search_sales_policy`.
+- **m15** ("Set our monthly revenue target to 30,000."): expected `update_company_playbook`, but it called no tool.
+- **m19** (the same customer in two cities): expected `compare_designs`, but it called no tool.
+
 ## Reflection
 
 **What I learned:** Tests check the code; evals check the model's behaviour. When I reworded a tool description, tests still passed, but only the eval prompts showed whether Claude still picked the right tool. I also learned that log types answer different questions: structured logs tell me which tool ran for which user and how long it took, a trace shows where that call spent its time across Neon, queues and workflows, and the audit log records who did what for which company. With coding agents writing most of the code, a written rule in `ARCHITECTURE.md` is only advice until a script fails the build when a tool imports the database driver directly.

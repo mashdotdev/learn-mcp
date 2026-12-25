@@ -233,6 +233,18 @@
         "binding": "AI",
         "remote": true,
       },
+      // The shared database through Hyperdrive config learn-mcp-step-20-staging
+      // (learn-mcp-3 / step-20-staging, as the connector role stockroom_app,
+      // Neon's direct endpoint, query caching OFF: a cached result doesn't
+      // know which company's transaction produced it). src/db.ts uses the
+      // binding before any secret. To rotate its password:
+      //   npx wrangler hyperdrive update bf1d9521c869414baabef63cf20ac0d2 --origin-password <new> --caching-disabled
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE",
+          "id": "bf1d9521c869414baabef63cf20ac0d2",
+        },
+      ],
     },
     // Production environment: `wrangler deploy --env production`
     "production": {
@@ -318,10 +330,12 @@
   },
   // The owners' connection strings (.dev.vars for the dev branches,
   // .dev.vars.prod for the deployed ones) are for migrations, db:seed and
-  // test setup only. The Worker never reads them. Neon databases are reached
-  // through Worker secrets (HYPERDRIVE_URL, HYPERDRIVE_ENT_RETAILER_URL)
-  // rather than Hyperdrive configs, because the free plan's 10 Hyperdrive
-  // configs are all used by steps 6 to 11. Set per-environment secrets with:
+  // test setup only. The Worker never reads them. The graded staging Worker
+  // reaches the shared database through Hyperdrive (above). The enterprise
+  // database, local runs and production still use Worker secrets
+  // (HYPERDRIVE_ENT_RETAILER_URL, HYPERDRIVE_URL), because the free plan
+  // allows 10 Hyperdrive configs per account and steps 14 to 20 share one
+  // account. Set per-environment secrets with:
   //   npx wrangler secret put --env staging HYPERDRIVE_URL
   //   npx wrangler secret put --env production HYPERDRIVE_URL
   //   npx wrangler secret put --env staging HYPERDRIVE_ENT_RETAILER_URL

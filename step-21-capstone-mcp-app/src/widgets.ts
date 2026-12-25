@@ -78,7 +78,7 @@ export const WIDGETS: Widget[] = [
     name: "Purchase order card",
     uri: PO_CARD_URI,
     description:
-      "The purchase-order card, shown by get_purchase_order, create_purchase_order, receive_delivery and approve_purchase_order: number, supplier, status, total, an overdue badge, a timeline, and the lines ordered and received. A manager can approve or reject an order awaiting approval (typing the PO number to confirm), and anyone can record a delivery against a sent order.",
+      "The purchase-order card, shown by get_purchase_order, create_purchase_order, receive_delivery and approve_purchase_order: number, supplier, status, total, an overdue badge, a timeline, and the lines ordered and received. A manager can start approving or rejecting an order awaiting approval (they decide on Stockroom's approval page, which the card opens), and anyone can record a delivery against a sent order.",
     html: poCardHtml,
   },
 ];

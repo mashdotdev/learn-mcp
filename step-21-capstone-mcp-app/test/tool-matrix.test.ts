@@ -42,7 +42,8 @@ const MATRIX: Record<string, Row> = {
   update_company_settings: {
     managerOnly: true,
     // A company's first settings must name the currency (the tool says so).
-    valid: { currency: "USD", approval_threshold: 500, default_lead_time_days: 7 },
+    // (The approval limit is saved on the approval page: test/approval-page.test.ts.)
+    valid: { currency: "USD", default_lead_time_days: 7 },
     invalid: { args: { default_lead_time_days: 400 }, field: "default_lead_time_days" },
     smoke: "ok",
   },
@@ -96,7 +97,8 @@ const MATRIX: Record<string, Row> = {
     managerOnly: true,
     valid: { po_number: "PO-0003", decision: "approve" },
     invalid: { args: { po_number: "PO-0003", decision: "maybe" }, field: "decision" },
-    smoke: "ok",
+    // It only returns a link: the approval page decides (test/approval-page.test.ts).
+    smoke: "refused",
   },
   cancel_purchase_order: { managerOnly: true, valid: { po_number: "PO-0002" }, invalid: { args: { po_number: "nope" }, field: "po_number" }, smoke: "ok" },
   add_product: {

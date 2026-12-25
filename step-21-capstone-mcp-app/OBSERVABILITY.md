@@ -32,6 +32,8 @@ a small product. Lower it if traffic grows enough to cost money.
 | `event` | Written by | When | Fields |
 |---|---|---|---|
 | `tool_call` | `src/index.ts` (`safely`) | After every tool call | `tool`, `outcome` (`ok`, `refused`, `input_required`, `plan_limited`, `failed`), `durationMs`, `orgId`, `userId`, `requestId`; on `failed` also `error`, `code`, `constraint` |
+| `approval_page` | `src/approval-page.ts` | A button pressed on the approval page | As `tool_call`, with `tool` one of `page_approve_order`, `page_reject_order`, `page_save_settings`; on `failed` also `code` |
+| `approval_refused` | `src/approval-page.ts` | Someone no longer in the company opens an approval link | `reason`, `orgId`, `userId` |
 | `mcp_refused` | `src/index.ts` (the `/mcp` gate) | A valid token whose user is no longer a member, or whose company isn't set up | `reason` (`not_member`, `no_company`, `not_set_up`), `orgId`, `userId` |
 | `db_route` | `src/db.ts` (`forTenant`) | Before every transaction | `orgId`, `db` |
 | `db_lookup` | `src/db.ts` (`forLookup`) | A service identity's narrow lookup (the Stripe webhook) | `actor`, `db` |

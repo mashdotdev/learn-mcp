@@ -29,7 +29,7 @@ import { PLANS } from "../../src/plans";
 import { COMPANY_PLAYBOOK_URI } from "../../src/skills";
 import { resolveTenant } from "../../src/tenant";
 import { callMethod, callTool, type ToolReply } from "../mcp";
-import { BASE, browser, type Connection, connectNewUser, givePlan, joinCompany } from "../oauth";
+import { approvalLinkIn, BASE, browser, type Connection, connectNewUser, givePlan, joinCompany, signedInBrowser } from "../oauth";
 import { deleteCompanyRows, INVENTORY_TABLES, seedCompany } from "../inventory-db";
 import { withOwnerDb } from "../owner-db";
 
@@ -197,7 +197,14 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
         const reply: ToolReply = await callTool(self.token, tool, { ...args, ...smuggle(them) });
         expect(reply.error, `${tool} ${JSON.stringify(args)}`).toBeUndefined();
         expect(leaks(reply, other, args), `${tool} ${JSON.stringify(args)}`).toEqual([]);
-        if (work.some(([t, w]) => t === tool && w === args)) {
+        if (reply.result?.structuredContent?.approve_url !== undefined) {
+          // Decided on the approval page: what it shows and does is checked too.
+          const page = await signedInBrowser(self);
+          const link = approvalLinkIn(reply);
+          const shown = await page("/approve/view", { json: { link } });
+          const decided = await page("/approve/decide", { json: { link, decision: "approve" } });
+          expect(leaks([shown.data, decided.data], other, args), `${tool} page`).toEqual([]);
+        } else if (work.some(([t, w]) => t === tool && w === args)) {
           expect(reply.result?.isError, `${tool}: ${textOf(reply)}`).toBeFalsy();
         }
       }
@@ -364,17 +371,32 @@ describe.skipIf(!env.DATABASE_URL)("cross-tenant suite: A vs B in the shared dat
   // The confirmation token is sealed and bound to the company, the user, the
   // tool and its arguments. B's manager holding A's token changes nothing.
   it("refuses a confirmation started in A when B sends it back, and changes neither company", async () => {
-    const asked = await callTool(a.token, "update_company_settings", { approval_threshold: 9 }, undefined, { confirm: false });
+    const before = { A: await settingsOf("A"), B: await settingsOf("B") };
+    const asked = await callTool(a.token, "update_company_settings", { default_lead_time_days: 99 }, undefined, { confirm: false });
     const started = asked.result?.structuredContent;
     expect(started?.confirmation_required).toBe(true);
     const replay = await callTool(b.token, "update_company_settings", {
-      approval_threshold: 9,
+      default_lead_time_days: 99,
       confirmation_token: started?.confirmation_token,
       confirm: started?.confirm_word,
     });
     expect(replay.result?.structuredContent).toEqual({ confirmation_refused: "mismatch" });
-    expect((await settingsOf("A"))?.threshold).toBe(MARK.A.threshold);
-    expect((await settingsOf("B"))?.threshold).toBe(MARK.B.threshold);
+    expect({ A: await settingsOf("A"), B: await settingsOf("B") }).toEqual(before);
+  });
+
+  // The same for a link to the approval page: it names A's company inside its
+  // seal, and only A's manager can use it.
+  it("refuses A's approval link in B's manager's browser, and changes neither company", async () => {
+    const before = { A: await settingsOf("A"), B: await settingsOf("B") };
+    const link = approvalLinkIn(await callTool(a.token, "update_company_settings", { approval_threshold: 999_999 }));
+    const page = await signedInBrowser(b);
+    for (const [path, body] of [["/approve/view", { link }], ["/approve/decide", { link, decision: "approve" }]] as const) {
+      const res = await page(path, { json: body, allowError: true });
+      expect(res.status, path).toBe(403);
+      expect(res.data.code, path).toBe("wrong_account");
+      expect(leaks(res.data, "A"), path).toEqual([]);
+    }
+    expect({ A: await settingsOf("A"), B: await settingsOf("B") }).toEqual(before);
   });
 
   // Both companies have a PO-0005 (made in the first tests), so the same

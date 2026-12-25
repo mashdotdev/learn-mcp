@@ -181,6 +181,18 @@ async function main(): Promise<void> {
       throw new Error(`Wrangler couldn't set the secret ${name}. Deploy the Worker first, and check you are logged in (npx wrangler whoami).`);
     }
     console.log(`Set the Worker secret ${name}.`);
+    // The graded production Worker reaches the shared database through
+    // Hyperdrive config learn-mcp-step-18-production (wrangler.jsonc), which
+    // it uses before the secret, so the config must get the new password too.
+    const productionHyperdrive = hyperdriveIdFromConfig(target.binding);
+    if (envName === "production" && productionHyperdrive) {
+      try {
+        wrangler(["hyperdrive", "update", productionHyperdrive, "--origin-password", password, "--caching-disabled"]);
+      } catch {
+        throw new Error(`Wrangler couldn't update Hyperdrive config ${productionHyperdrive}. Check you are logged in (npx wrangler whoami).`);
+      }
+      console.log(`Updated Hyperdrive config ${productionHyperdrive} with the new password (caching disabled).`);
+    }
     return;
   }
 

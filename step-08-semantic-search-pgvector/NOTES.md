@@ -116,6 +116,10 @@ U1 in Claude is the shared company, with the Harbor policies. U2 in ChatGPT is t
 - My first error ("closed the connection") was different: this machine's network was failing about half its TLS handshakes to Cloudflare (step 7's Worker too, while Google loaded fine), so pages in the sign-in flow sometimes didn't load. Retrying got through.
 - Before seeding, Mashal's company was moved to the enterprise tier with `npm run tenant:set-tier -- --org <id> --binding HYPERDRIVE_ENT_RETAILER --remote`. Then both companies were seeded and embedded (Harbor policies for Mashhood's company, Northline for Mashal's). The owner's row counts confirm each company's orders, 16 policy rules and 16 embedded products exist only in its own database.
 
+## Project defence
+
+- Video: _(link)_
+
 ## Reflection
 
 **What I learned:** I learned how to implement semantic search using pgvector and PostgreSQL instead of relying on traditional keyword matching. I understood how embeddings work, how `bge-m3` converts policy documents into vectors using Cloudflare Workers AI, and how to retrieve relevant passages based on meaning. I also learned that good retrieval isn't just about finding similar text. It needs relevance thresholds, source citations and an abstention mechanism when the system isn't confident enough. I added a retrieval evaluation suite that tests search quality in CI using a test embedder.

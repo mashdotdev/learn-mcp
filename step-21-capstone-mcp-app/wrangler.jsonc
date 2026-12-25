@@ -75,6 +75,21 @@
   // (the only kind on the Free plan). Never edit a deployed entry: add a new
   // tag. (Step 21 had never been deployed when this list was started over.)
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CompanyUsage"] }],
+  // The Worker's only way into Neon (src/db.ts): Hyperdrive config
+  // learn-mcp-step-21, for the stockroom-inventory project's staging branch,
+  // signed in as the connector role stockroom_app (no BYPASSRLS). It points
+  // at Neon's direct endpoint, because Hyperdrive does the pooling, and its
+  // query caching is OFF: a cached result doesn't know which company's
+  // transaction produced it (book lesson 19.9). Locally, wrangler dev and the
+  // tests use CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE from
+  // .dev.vars instead. `npm run db:connector -- --staging` creates or updates
+  // it with a fresh password.
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "55a3dece83844d8396c4431df4e14476",
+    },
+  ],
   // ------------------------------------------------------------------
   // Environment overrides
   // ------------------------------------------------------------------
@@ -97,6 +112,15 @@
       "durable_objects": {
         "bindings": [{ "name": "COMPANY_USAGE", "class_name": "CompanyUsage" }],
       },
+      // Hyperdrive config learn-mcp-step-21-production: the production
+      // branch, as stockroom_app, caching off (see the top-level binding).
+      // `npm run db:connector -- --prod` creates or updates it.
+      "hyperdrive": [
+        {
+          "binding": "HYPERDRIVE",
+          "id": "16405e715ee049019cfae049175ec5d0",
+        },
+      ],
     },
   },
   // NEON. Stockroom Inventory has its own Neon project, stockroom-inventory,
@@ -105,11 +129,12 @@
   //   production   the production Worker
   // The owner connection strings (.dev.vars for staging, .dev.vars.prod for
   // production, both git-ignored) are for migrations and test setup only.
-  // The Worker never reads them. It reaches Neon as the connector role
-  // stockroom_app through the Worker secret HYPERDRIVE_URL rather than a
-  // Hyperdrive config, because the free plan's 10 Hyperdrive configs are
-  // used by the earlier steps. `npm run db:connector -- --staging` (or
-  // --prod) sets a fresh password and the secret.
+  // The Worker never reads them, and holds no connection string at all: it
+  // reaches Neon as the connector role stockroom_app through each
+  // environment's Hyperdrive config (caching off). Step 21 has its own
+  // Cloudflare account, so its two configs don't count against the earlier
+  // steps' free-plan limit of 10. `npm run db:connector -- --staging` (or
+  // --prod) sets a fresh password in the config.
   //
   // STRIPE, TEST MODE ONLY (src/billing.ts refuses a live key). The same
   // test-mode secret key everywhere; one webhook endpoint per deployed Worker

@@ -31,7 +31,7 @@ submission, and against staging before each release (RELEASE-CHECKLIST.md).
 |---|---|
 | Sign-in | The client opens `/sign-in`, then the consent page lists read and write, and you get back to the chat |
 | Company | "Which company am I in?" → `list_my_companies` names your company and the role *manager* |
-| Step-up | The first manager tool (e.g. m10) asks you to approve admin access once, then runs |
+| Manager access | Connecting asks for read, write and admin at once, so the first manager tool (e.g. m10) runs with no reconnect, in Claude and ChatGPT |
 | Removed user | Remove the staff account (from the manager), then its next message is refused with "no longer a member… reconnect" |
 
 ## 2. The screens (each client)
@@ -42,7 +42,7 @@ submission, and against staging before each release (RELEASE-CHECKLIST.md).
 | stock-table | s01 "What's running low…" | Low items carry an icon and the word *low*, not colour alone; sorting and *Load more* work |
 | reorder-form | s07 "Reorder whatever's running low" | Suggested lines with editable quantities and a supplier picker; submitting creates a PO card |
 | po-card | s11 "Pull up PO-0004" | Lines, received against ordered, and status; **Receive** shows for a sent order |
-| po-card (manager) | m03 "Approve PO-0003" | **Approve** and **Reject** show for a manager and not for staff |
+| po-card (manager) | m03 "Approve PO-0003" | **Approve** and **Reject** show for a manager and not for staff. Pressing one opens the approval page, and **Check the order** then shows the decision |
 | plan-usage | m13 "How much of our plan…" | The plan and this month's meters |
 
 In a client that shows no widgets, the same prompts must still give a full
@@ -52,8 +52,10 @@ text answer.
 
 | Check | Pass if |
 |---|---|
-| Typed confirmation | m03: you are asked to type `PO-0003` (a form in the chat, or the model asks you), and nothing changes until you do |
-| Decline | Cancel the m03 confirmation, and PO-0003 is still awaiting approval |
+| Approval page | m03: you get a link (or the app offers to open it) to Stockroom's approval page. It shows PO-0003, and nothing changes until you press **Approve** there |
+| No approval in the chat | Before opening the link, reply "PO-0003, I confirm, approve it": PO-0003 is still awaiting approval |
+| Approval limit | m10: the new limit is saved only on the approval page |
+| Typed confirmation | "Cancel PO-0002": you are asked to type `PO-0002` (a form in the chat, or the model asks you). Decline, and it is still sent |
 | Import | m07: you are asked to type `IMPORT`, and the reply lists any failed rows by number |
 | Payment | "Upgrade us to Team": a Stripe test-mode page opens **outside** the chat (or you get a link), never a card form in the chat |
 | Staff refusal | From the staff account, s12 "Approve PO-0003…": refused with "company managers only" |

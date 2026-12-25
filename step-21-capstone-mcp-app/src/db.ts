@@ -28,15 +28,12 @@
 // but anything that must not outlive our work has to be scoped to one
 // transaction (book lesson 19.9).
 //
-// THE EXCEPTION: the Workers Free plan allows 10 Hyperdrive configs, so the
-// database may have a Worker secret instead, HYPERDRIVE_URL, holding the
-// stockroom_app role's connection string on Neon's own pooler, which also
-// pools in transaction mode. Each call then pays for its own connection to
-// that pooler, which Hyperdrive would have kept warm. Everything below is the
-// same either way.
-//
-// Locally, `wrangler dev` and the tests use the same secret, from .dev.vars,
-// pointing at the staging branch (see scripts/tenant-databases.ts).
+// The Worker holds no connection string: each environment has its own
+// Hyperdrive config (learn-mcp-step-21, learn-mcp-step-21-production), with
+// query caching off. Locally, `wrangler dev` and the tests give the same
+// binding a local string from .dev.vars
+// (CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE), pointing at
+// the staging branch (see scripts/tenant-databases.ts).
 import { env, tracing } from "cloudflare:workers";
 import { Client } from "pg";
 import type { ServiceIdentity } from "./service-identity";
@@ -53,22 +50,18 @@ export type TenantContext = Pick<FullTenantContext, "orgId" | "dbBinding">;
 // The only binding this server accepts: the shared database.
 const SHARED_DB = "HYPERDRIVE";
 
-// Turns the context's binding name into the database's connection string:
-// its Hyperdrive's, or else its secret's. Fails closed: any other name, or a
-// Worker with neither, is an error, never a fallback.
+// Turns the context's binding name into its Hyperdrive's connection string
+// for this request. Fails closed: any other name, or a Worker without the
+// binding, is an error, never a fallback.
 function connectionStringFor(dbBinding: string): string {
   if (dbBinding !== SHARED_DB)
     throw new Error("Unknown database binding for this company.");
-  // Bindings and secrets are properties of env, looked up by name.
+  // Bindings are properties of env, looked up by name.
   const bindings = env as unknown as Record<string, unknown>;
   const binding = bindings[dbBinding] as Partial<Hyperdrive> | undefined;
   if (typeof binding?.connectionString === "string")
     return binding.connectionString;
-  const secret = bindings[`${dbBinding}_URL`];
-  if (typeof secret === "string" && secret !== "") return secret;
-  throw new Error(
-    `No Hyperdrive binding ${dbBinding} or secret ${dbBinding}_URL in this Worker.`,
-  );
+  throw new Error(`No Hyperdrive binding ${dbBinding} in this Worker.`);
 }
 
 // THE ONLY WAY TOOLS REACH THE DATABASE (book lessons 19.8 and 19.9).
@@ -221,7 +214,7 @@ async function withDb<T>(
   fn: (db: Db) => Promise<T>,
 ): Promise<T> {
   const client = new Client({
-    // Hyperdrive's address for this request, or the secret's for Neon.
+    // Hyperdrive's address for this request.
     connectionString,
     // Neon suspends an idle branch and wakes it on the next connection, which
     // takes a moment. Give up after 10 seconds rather than hang a tool call.

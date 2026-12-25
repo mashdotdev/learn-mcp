@@ -14,7 +14,7 @@ import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { deleteCompanyRows, seedCompany } from "./inventory-db";
 import { callTool, type ToolReply } from "./mcp";
-import { type Connection, connectNewUser, joinCompany } from "./oauth";
+import { type Connection, connectNewUser, decideOnPage, joinCompany } from "./oauth";
 import { withOwnerDb } from "./owner-db";
 
 const textOf = (r: ToolReply) => r.result?.content.map((c) => c.text).join("\n") ?? "";
@@ -278,18 +278,21 @@ describe.skipIf(!env.DATABASE_URL)("inventory tools", () => {
     expect(textOf(r)).toContain("update_company_settings");
   });
 
-  it("approve_purchase_order: managers only, confirmed by the PO number, and a second approval changes nothing", async () => {
+  it("approve_purchase_order: managers only, decided on the approval page, and a second approval changes nothing", async () => {
     const asStaff = await callTool(staff.token, "approve_purchase_order", { po_number: "PO-0003", decision: "approve" });
     expect(textOf(asStaff)).toContain("Forbidden (403)");
 
     const asked = await callTool(boss.token, "approve_purchase_order", { po_number: "PO-0003", decision: "approve" }, undefined, { confirm: false });
-    expect(data(asked)).toMatchObject({ confirmation_required: true, confirm_word: "PO-0003" });
+    expect(asked.result?.isError).toBe(true);
+    expect(data(asked)).toMatchObject({ confirmation_required: true, approve_url: expect.stringContaining("/approve?request=") });
     // The summary is built from the number, counts and amounts, never stored text.
     expect(data<{ summary: string }>(asked).summary).not.toContain("Ridge");
 
-    const approved = await callTool(boss.token, "approve_purchase_order", { po_number: "PO-0003", decision: "approve" });
-    expect(data(approved)).toMatchObject({ replayed: false, order: { status: "sent", expected_by: inDays(7) } });
+    const approved = await decideOnPage(boss, "approve_purchase_order", { po_number: "PO-0003", decision: "approve" });
+    expect(approved.data).toMatchObject({ replayed: false, status: "sent" });
     // Ridge Tools Co has no lead time of its own: the company's 7 days apply.
+    const sent = await callTool(boss.token, "get_purchase_order", { po_number: "PO-0003" });
+    expect(data(sent)).toMatchObject({ order: { status: "sent", expected_by: inDays(7) } });
     const again = await callTool(boss.token, "approve_purchase_order", { po_number: "PO-0003", decision: "approve" });
     expect(data(again)).toMatchObject({ replayed: true, order: { status: "sent" } });
     const rejectNow = await callTool(boss.token, "approve_purchase_order", { po_number: "PO-0003", decision: "reject" });
@@ -297,7 +300,8 @@ describe.skipIf(!env.DATABASE_URL)("inventory tools", () => {
   });
 
   it("approve_purchase_order: a rejection closes the order, and nothing can be received against it", async () => {
-    const r = await callTool(boss.token, "approve_purchase_order", { po_number: "PO-0006", decision: "reject", note: "Too many hammers" });
+    await decideOnPage(boss, "approve_purchase_order", { po_number: "PO-0006", decision: "reject", note: "Too many hammers" });
+    const r = await callTool(boss.token, "get_purchase_order", { po_number: "PO-0006" });
     expect(data(r)).toMatchObject({ order: { status: "rejected", decision_note: "Too many hammers" } });
     const receive = await callTool(staff.token, "receive_delivery", { po_number: "PO-0006", request_id: rid("recv") });
     expect(textOf(receive)).toContain("rejected");

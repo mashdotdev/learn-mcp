@@ -67,7 +67,8 @@ section.
 
 `src/auth.ts` reads `BETTER_AUTH_SECRET`/`BETTER_AUTH_SECRETS` for Better
 Auth itself. `src/confirm.ts` reads `REQUEST_STATE_KEY` to seal a
-confirmation's `requestState`. `src/outbox.ts` reads the same
+confirmation's `requestState` and, through a key derived from it, to encrypt
+the approval page's links. `src/outbox.ts` reads the same
 `REQUEST_STATE_KEY` to sign the cursor tag an events client gets back from
 `events/list` (a separate HMAC use of the same key, not a shared helper).
 No other file reads any of these three.

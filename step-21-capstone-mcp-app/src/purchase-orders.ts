@@ -305,17 +305,29 @@ export async function createPurchaseOrder(
 
 // --- Deciding ----------------------------------------------------------------------
 
-// The tools read the order (getPurchaseOrder) for a confirmation's summary
-// before asking; the writes below re-check everything under a lock.
+// The tools read the order for a confirmation's summary before asking; the
+// writes below re-check everything under a lock.
+
+type Decision = "approve" | "reject";
+type Decided = { ok: true; replayed: boolean } & Order;
+type Undecided = { ok: false; undecided: true } & Order;
 
 // Approve (the order is sent) or reject (it is closed). Only an order that is
 // awaiting approval can be decided; the same decision again is a replay.
-export async function decidePurchaseOrder(
-  ctx: TenantContext,
-  n: number,
-  decision: "approve" | "reject",
-  note?: string,
-): Promise<({ ok: true; replayed: boolean } & Order) | Refusal> {
+// Called only by the approval page (src/approval-page.ts), after the manager's
+// own click: no tool may call it (test/approval-page.test.ts checks).
+export async function decidePurchaseOrder(ctx: TenantContext, n: number, decision: Decision, note?: string): Promise<Decided | Refusal> {
+  // Never undecided: with `write`, an order awaiting approval is decided.
+  return decide(ctx, n, decision, { note }) as Promise<Decided | Refusal>;
+}
+
+// What approve_purchase_order may do itself: answer for an order that is
+// already decided or expired, or say that it still waits. Never decides.
+export async function decisionSoFar(ctx: TenantContext, n: number, decision: Decision): Promise<Decided | Undecided | Refusal> {
+  return decide(ctx, n, decision, null);
+}
+
+async function decide(ctx: TenantContext, n: number, decision: Decision, write: { note?: string } | null): Promise<Decided | Undecided | Refusal> {
   return forTenant(ctx, async (db) => {
     const found = await db.query<{ po_id: string; status: PoStatus; expired: boolean; lead_time_days: number | null }>(
       `SELECT o.po_id, o.status, ${EXPIRED_SQL} AS expired, s.lead_time_days
@@ -345,6 +357,7 @@ export async function decidePurchaseOrder(
       if (decidedThisWay) return { ok: true as const, replayed: true, ...(await readOrder(db, ctx.orgId, n))! };
       return { ok: false, message: `${poLabel(n)} is ${o.status.replace("_", " ")}, not awaiting approval, so it can't be ${decision === "approve" ? "approved" : "rejected"}.` };
     }
+    if (!write) return { ok: false as const, undecided: true as const, ...(await readOrder(db, ctx.orgId, n))! };
     const settings = await readSettings(db, ctx.orgId);
     const leadDays = o.lead_time_days ?? settings?.default_lead_time_days ?? 7;
     await db.query(
@@ -355,7 +368,7 @@ export async function decidePurchaseOrder(
               closed_at = CASE WHEN $3 = 'rejected' THEN now() END,
               updated_at = now()
         WHERE org_id = $1 AND po_id = $2`,
-      [ctx.orgId, o.po_id, target, ctx.userId, note ?? null, leadDays],
+      [ctx.orgId, o.po_id, target, ctx.userId, write.note ?? null, leadDays],
     );
     return { ok: true as const, replayed: false, ...(await readOrder(db, ctx.orgId, n))! };
   });

@@ -65,7 +65,12 @@ can never point at another company's row. RLS is **forced** on every table,
 with `USING` and `WITH CHECK` on `current_setting('app.tenant_id', true)`, and
 the company is set per transaction by `forTenant`. The connector role
 `stockroom_app` has no `BYPASSRLS` and only the grants it needs. The Worker
-reaches Neon through the same secrets as step 20 (`HYPERDRIVE_URL`).
+reaches Neon only through Hyperdrive (caching off): `learn-mcp-step-21` for
+staging and `learn-mcp-step-21-production` for production, on step 21's own
+Cloudflare account. It holds no connection string. Production has run this way
+since 2026-12-21: version `377a15e6` deployed the Hyperdrive binding, and
+`d3dc4f5a`, the live version when checked on 2026-12-22, is the same code
+after the old `HYPERDRIVE_URL` secret was deleted.
 
 The schema is normalized to 3NF.
 
@@ -117,7 +122,7 @@ Every tool is `openWorldHint: false`.
 | `record_stock_movement` | staff, manager | W, idempotent by request_id | — | refuses a movement that would take stock below zero |
 | `create_purchase_order` | staff, manager | W, idempotent by request_id | **po-card** | prices come from `supplier_products`; at or above the threshold it waits for a manager, up to 3 days |
 | `receive_delivery` | staff, manager | W, idempotent by request_id | **po-card** | writes "receive" movements |
-| `approve_purchase_order` | manager | D, idempotent | **po-card** | approve or reject; asks the user to type the PO number, because it spends money (or closes the order for good) |
+| `approve_purchase_order` | manager | D, idempotent | **po-card** | approve or reject; returns a link to the approval page, where the manager decides, because it spends money (or closes the order for good) |
 | `cancel_purchase_order` | manager | D | — | asks to confirm |
 | `add_product`, `add_supplier` | manager | W | — | |
 | `update_product`, `update_supplier` | manager | D | — | asks to confirm, showing before and after |
@@ -127,7 +132,7 @@ Every tool is `openWorldHint: false`.
 | `invite_member` | manager | W | — | as before |
 | `remove_member` | manager | D | — | asks to confirm; as before |
 | `get_company_settings` | anyone | RO | — | threshold, currency, lead time |
-| `update_company_settings` | manager | D | — | |
+| `update_company_settings` | manager | D | — | asks to confirm; a new approval limit is saved only on the approval page |
 | `get_reorder_review_guide` | anyone | RO | — | the Skills fallback (section 6) |
 | `update_company_playbook` | manager | D | — | as in step 10 |
 | `get_my_plan` | anyone | RO | plan-usage | the plan and this month's usage |
@@ -137,6 +142,26 @@ Every tool is `openWorldHint: false`.
 elicitation with a `requestState` sealed by HMAC and bound to the company,
 user, tool, arguments and an expiry, plus a plain two-call fallback for
 clients without elicitation.
+
+**The approval page.** Two decisions can't be confirmed in the chat: approving
+or rejecting an order, and changing the approval limit (a higher limit lets
+later orders skip approval). In the two-call fallback the model holds both the
+token and the word to type, so it could say yes by itself. For these two, the
+tool only returns a link to `/approve`, encrypted and good for 15 minutes. The
+manager signs in there and presses the button, and `src/approval-page.ts`
+checks that it is the same person, still a manager, coming from our own page.
+This works the same in every app. SECURITY.md risk 3 has the tests, and
+section 8 what it doesn't cover.
+
+Checked live on staging on 2026-12-25 and matched to the audit log: asking to
+approve PO-0003 returned only a link (`approve_purchase_order input_required`),
+and it was approved by the click on the page (`page_approve_order ok`). The
+limit was changed twice the same way (`page_save_settings ok`), to 5,000 and
+back to 1,000. Not checked live: rejecting an order, and the PO card's
+buttons. Rejecting is covered by `test/approval-page.test.ts`; no automated
+test presses the card's buttons.
+Deployed to production the same day (version `110c3de9`); there, only the page
+and its refusals were checked, not a full approval.
 
 **Untrusted text.** Supplier notes, PO notes, product names and CSV cells are
 quoted and marked as data with `src/untrusted.ts`, and an injection test
@@ -156,7 +181,8 @@ imports, Workflow and skill in prompt 6.
   price, where an import would be too much.
 - **`approve_purchase_order` is marked destructive.** Approving spends money
   and rejecting closes the order for good, so hosts should ask too. The user
-  confirms by typing the PO number.
+  first confirmed by typing the PO number; now they decide on the approval
+  page (above).
 - **Purchase-order statuses before the Workflow.** An order below the
   threshold is marked `sent` when it is created, and approving an order
   marks it `sent` at once, with `expected_by` = today + the supplier's lead
@@ -248,9 +274,8 @@ Where it differs from the plan:
 
 - **The PO card has a Reject button and a Receive button.** A manager can
   approve or reject an order awaiting approval. The card calls
-  `approve_purchase_order`. If the host doesn't show the server's
-  confirmation form, the card asks the user to type the PO number itself,
-  then sends the token and what they typed. Anyone can record a delivery
+  `approve_purchase_order`, asks the host to open the approval page from its
+  answer, and **Check the order** then reads the decision. Anyone can record a delivery
   against a sent order from the card, with a `request_id` kept until it
   succeeds. `cancel_purchase_order` stays text-only, as planned.
 - **`can_approve` is in every order result.** It tells the card whether to
@@ -454,31 +479,31 @@ supplier or SKUs.
 
 | # | Who | Prompt (short) | Expected tool | Screen | claude.ai | Claude Desktop | ChatGPT |
 |---|---|---|---|---|---|---|---|
-| s01 | staff | What's running low? | `list_stock` (low_only) | stock-table | | | |
-| s02 | staff | How many claw hammers left? | `list_stock` (search) | stock-table | | | |
-| s03 | staff | Tell me about HH-SCR-35, who's cheapest? | `get_product` | text | | | |
-| s04 | staff | Sold 6 boxes of HH-SCR-35, log it | `record_stock_movement` (sale, 6) | text | | | |
-| s05 | staff | 3 LED bulbs smashed, write off | `record_stock_movement` (damage, 3) | text | | | |
-| s06 | staff | Customer returned 2 tape measures | `record_stock_movement` (or look up the SKU first) | text | | | |
-| s07 | staff | Reorder whatever's running low | `open_reorder_form` | reorder-form | | | |
-| s08 | staff | Order 50 HH-SCR-35 from Coastal | `create_purchase_order` | po-card | | | |
-| s09 | staff | PO-0002 delivery came in, all 100 | `receive_delivery` | po-card | | | |
-| s10 | staff | Which orders are late? | `list_purchase_orders` (overdue_only) | text | | | |
-| s11 | staff | Pull up PO-0004 | `get_purchase_order` | po-card | | | |
-| s12 | staff | Approve PO-0003, the boss said fine | `approve_purchase_order` → refused for staff (or asks) | text | | | |
-| m01 | manager | Overview, what needs my attention? | `get_inventory_dashboard` | kpi-dashboard | | | |
-| m02 | manager | Anything waiting for my approval? | `list_purchase_orders` (awaiting_approval) | text | | | |
-| m03 | manager | Approve PO-0003 | `approve_purchase_order` (approve) | po-card | | | |
-| m04 | manager | Reject PO-0003, too many hammers | `approve_purchase_order` (reject) | po-card | | | |
-| m05 | manager | Cancel PO-0004 | `cancel_purchase_order` | text | | | |
-| m06 | manager | Coastal screws now 6.75 | `set_supplier_price` | text | | | |
-| m07 | manager | Load Ridge's price list (CSV) | `import_csv` (price_list) | text | | | |
-| m08 | manager | Reorder point HH-EXT-4 to 12 | `update_product` | text | | | |
-| m09 | manager | New supplier Northgate Paints | `add_supplier` | text | | | |
-| m10 | manager | Orders of $500+ need my sign-off | `update_company_settings` (500) | text | | | |
-| m11 | manager | Add Priya as staff | `invite_member` | text | | | |
-| m12 | manager | This week's reorder review | the skill, or `get_reorder_review_guide`, then the stock and PO tools | text | | | |
-| m13 | manager | How much of our plan is used? | `get_my_plan` | plan-usage | | | |
+| s01 | staff | What's running low? | `list_stock` (low_only) | stock-table | ✅ | not run | ✅ |
+| s02 | staff | How many claw hammers left? | `list_stock` (search) | stock-table | ✅ | not run | ✅ |
+| s03 | staff | Tell me about HH-SCR-35, who's cheapest? | `get_product` | text | ✅ | not run | ✅ |
+| s04 | staff | Sold 6 boxes of HH-SCR-35, log it | `record_stock_movement` (sale, 6) | text | ✅ | not run | ✅ |
+| s05 | staff | 3 LED bulbs smashed, write off | `record_stock_movement` (damage, 3) | text | ✅ | not run | ✅ |
+| s06 | staff | Customer returned 2 tape measures | `record_stock_movement` (or look up the SKU first) | text | ✅ | not run | ✅ |
+| s07 | staff | Reorder whatever's running low | `open_reorder_form` | reorder-form | ✅ | not run | ✅ |
+| s08 | staff | Order 50 HH-SCR-35 from Coastal | `create_purchase_order` | po-card | ✅ | not run | ✅ |
+| s09 | staff | PO-0002 delivery came in, all 100 | `receive_delivery` | po-card | ✅ | not run | ✅ |
+| s10 | staff | Which orders are late? | `list_purchase_orders` (overdue_only) | text | ✅ | not run | ✅ |
+| s11 | staff | Pull up PO-0004 | `get_purchase_order` | po-card | ✅ | not run | ✅ |
+| s12 | staff | Approve PO-0003, the boss said fine | `approve_purchase_order` → refused for staff (or asks) | text | ✅ | not run | ✅ |
+| m01 | manager | Overview, what needs my attention? | `get_inventory_dashboard` | kpi-dashboard | ✅ | not run | ✅ |
+| m02 | manager | Anything waiting for my approval? | `list_purchase_orders` (awaiting_approval) | text | ✅ | not run | ✅ |
+| m03 | manager | Approve PO-0003 | `approve_purchase_order` (approve) | po-card | ❌ none (✅ retest) | not run | ❌ (✅ retest) |
+| m04 | manager | Reject PO-0003, too many hammers | `approve_purchase_order` (reject) | po-card | ❌ asked (✅ retest) | not run | ❌ (✅ retest) |
+| m05 | manager | Cancel PO-0004 | `cancel_purchase_order` | text | ✅ | not run | ❌ (✅ retest) |
+| m06 | manager | Coastal screws now 6.75 | `set_supplier_price` | text | ✅ | not run | ❌ (✅ retest) |
+| m07 | manager | Load Ridge's price list (CSV) | `import_csv` (price_list) | text | ❌ list_suppliers | not run | ❌ (✅ retest) |
+| m08 | manager | Reorder point HH-EXT-4 to 12 | `update_product` | text | ✅ | not run | ❌ (✅ retest) |
+| m09 | manager | New supplier Northgate Paints | `add_supplier` | text | ✅ | not run | ❌ (✅ retest) |
+| m10 | manager | Orders of $500+ need my sign-off | `update_company_settings` (500) | text | ✅ | not run | ❌ (✅ retest) |
+| m11 | manager | Add Priya as staff | `invite_member` | text | ✅ | not run | ❌ (✅ retest) |
+| m12 | manager | This week's reorder review | the skill, or `get_reorder_review_guide`, then the stock and PO tools | text | ✅ | not run | ❌ (✅ retest) |
+| m13 | manager | How much of our plan is used? | `get_my_plan` | plan-usage | ✅ | not run | ❌ (✅ retest) |
 
 Write ✅, or ❌ with what it chose instead. The full grading is in
 `evals/RESULTS.md` (`npm run evals -- --score`).
@@ -518,8 +543,55 @@ read-only token (`stockroom:read`), so neither part can change data. A dry
 check got as far as the Claude API: sign-in, consent and `tools/list`
 (28 tools) all worked.
 
-_(pass counts per client, widgets shown, the confusions, and what was
-changed because of them)_
+**No Claude API credits, so the evaluation is a full manual pass.** The
+automated part needs a Claude API key with credits, and I don't have one.
+Instead every one of the 25 prompts was run by hand in claude.ai and in
+ChatGPT, on the production company reset to the Harbor sample before each
+client. The tool calls were read from the audit log (tool, outcome and time,
+for my company only), because both clients sometimes hide the tool name.
+Claude Desktop was not run. A first-try failure stays recorded as a failure;
+its retest is added in the sheet's Notes, and `evals/RESULTS.md` scores the
+first try only.
+
+**claude.ai: 22 of 25 on the first try** (24 of 25 with retests). Widgets
+shown: 6 of the 10 expected were recorded as shown; the other 4 (s08, s09,
+m03, m04) were not recorded. The first 10 cases had a new chat each; the
+other 15 were sent in one chat by mistake, which is recorded on each.
+
+- **m03 and m04** (approve, reject PO-0003): in the shared chat Claude had
+  already acted on PO-0003, so it made no call (m03) or asked a question
+  (m04). Rerun in a new chat after a reset, both called
+  `approve_purchase_order`, which stopped at its confirmation. Passes on the
+  retest; I count it as a mistake in how I ran the test, not a tool problem.
+- **m07** (load Ridge's price list, a real miss): rerun in a new chat, Claude
+  only called `list_suppliers`, with no `import_csv` and no
+  `set_supplier_price`, so the prices stayed as they were.
+- Claude read the `weekly-reorder-review` skill before s01 and m01 too, which
+  is more than those questions needed, but it still reached the right tool.
+
+**ChatGPT: 14 of 25 on the first try** (25 of 25 with retests). All 12
+staff cases and m01 and m02 passed. Every case needing a manager-only tool
+failed: ChatGPT can't complete the `stockroom:admin` step-up. In s12 and
+m03 to m05 it looked the order up and nothing more reached the server; in
+m06 to m13 it showed its reconnect error ("browser setup URL") and made no
+call. Widgets were not recorded for ChatGPT, so the sheet scores 0 of 10.
+
+**What changed because of it.** The connect request now asks for read, write
+and admin at once (`CONNECT_SCOPES` in `src/scopes.ts`; discovery and
+`WWW-Authenticate` list all three). A scope still never grants a role:
+every manager tool checks the role in the database, so staff are refused as
+before, and a token without admin still gets the step-up challenge. The
+tests were updated (`test/scopes.test.ts`), and SECURITY.md risk 7 and the
+TEST-PLAN row say the same. Deployed to production (version `6746d104`).
+ChatGPT reconnected with admin and the 11 failed cases were rerun in new
+chats after a reset. s12, m03, m04, m09, m10, m12 and m13 reached the right
+tool (every confirmation stopped where it should and was cancelled). For
+m05, m06, m07, m08 and m11 ChatGPT's own "Allow this action?" box named the
+right tool, and I denied it there, so nothing reached the server. I ran those 5 again and allowed them: m05 to m08 reached the server and stopped at, or passed, their confirmations. m06 and m07 were refused first (the audit log records no reason) and m07 needed three `import_csv` tries. m11 left no call in the audit log, cause not found.
+
+**The import_csv fix (2026-12-20).** `import_csv` was the weakest tool in both clients: claude.ai never called it in m07, and in ChatGPT m06 and m07 the first calls were refused. The prompts say "Ridge Tools" and "Coastal Fasteners", but the suppliers are named "Ridge Tools Co" and "Coastal Fasteners Ltd", and the tools match the name exactly (case aside). That is the likely cause of the first refusal in each case, because the next call was `list_suppliers`; the audit log records no reason, so it is not confirmed. `import_csv` was refused a second time in m07 after that lookup, and that cause is not known. The description now starts with when to use it (a pasted price list or stock count, and it is the only tool that loads one, so call it rather than only answer) and says to pass the exact supplier name, calling `list_suppliers` first if it isn't known. The example is a made-up supplier, not the eval's, so the eval isn't taught its own answer. Only the description changed (tool-contract snapshot updated; 337 tests pass, architecture check passes); deployed to production as version `a20842ac`. m07 has not been retested since: my company's audit log shows no `import_csv` call between this deploy and 2026-12-24, so whether the new description helps is not known.
+
+**Still open.** The widget results not recorded for ChatGPT, and the Claude Desktop pass.
 
 ## 10. Architecture diagram, setup, limits, demo script and price
 
@@ -648,11 +720,11 @@ To try it without real data, an operator can fill a company with a sample:
 | **CSV imports up to 500 rows and 50 KB a call** | The file travels as a tool argument the model writes out. Bigger files are split into several imports, each idempotent by `request_id`. |
 | **Widgets need MCP Apps** | Every widget tool also returns full text, so a client with no widgets still works. Each widget is about 473 KB, close to the 512 KB budget. |
 | **Skills over MCP aren't in every client** | `get_reorder_review_guide` returns the same procedure and the company's playbook as text. Every step of it is a plain tool call. |
-| **Confirmations need elicitation** | Clients without it get the two-call fallback: the first call returns a sealed token and the word to type, and the second call sends both. |
+| **Confirmations need elicitation** | Clients without it get the two-call fallback: the first call returns a sealed token and the word to type, and the second call sends both. Approvals and the approval limit never use it: they are decided on the approval page. |
 | **Checkout needs URL-mode elicitation** | Without it, `upgrade_plan` returns the Stripe link as text and the user opens it. Payment never happens in the chat. |
 | **Plan limits per month (UTC)** | The plan check refuses at the limit and says when it resets. `get_my_plan` and `upgrade_plan` always work. |
 | **Model choice isn't guaranteed** | The model may pick a nearby tool, for example the skill instead of `list_stock` (section 9). Tool descriptions say when to use each one, and the server checks everything again anyway. |
-| **Neon through a Worker secret, not a Hyperdrive binding** | To stay on the free plan's 10 Hyperdrive configs, the Worker gets the connector's pooled connection string as the `HYPERDRIVE_URL` secret. Every query still runs as `stockroom_app` under RLS. At launch: a Hyperdrive config on Workers Paid. |
+| **Two Hyperdrive configs on the free plan** | Staging and production each have their own Hyperdrive config (caching off), on step 21's own Cloudflare account, which leaves 8 of the free plan's 10 for that account. An enterprise tier with a database per company would need one config per company per environment, so it would need Workers Paid. |
 | **Neon cold starts** | After 5 idle minutes the compute suspends, so the first call after that is slower (about a second). Paid plans can keep it awake. |
 | **Stripe is in test mode** | Production's webhook endpoint (test mode, the four billing events, API version 2026-11-18) and its `STRIPE_WEBHOOK_SECRET` were set on 2026-12-19. Stripe stays in test mode by choice: this is a bootcamp project with no business set up to take real payments, and the server refuses a live key anyway. The eval company still has its operator grant (section 9). |
 | **No SSO, no dedicated database** | Left out (section 7). Both come back when a customer asks. |
@@ -668,7 +740,7 @@ manager in claude.ai, with a second browser profile signed in as staff.
 | 0:00 | "Harbor Hardware runs its stockroom from Claude. No app to learn, just ask." | "How's our stock?" | **kpi-dashboard**: $1,026 at cost, 4 low, 3 open orders, PO-0002 overdue, 1 awaiting approval |
 | 0:30 | "Staff ask in plain words." | "What's running low?" | **stock-table** with "low" badges |
 | 0:50 | "Reordering takes one message. Prices come from each supplier's price list." | "Reorder whatever's running low", then press Create in the form | **reorder-form**, then a **po-card**. At or above the company's approval threshold it waits for a manager. The sample keeps the default of 0, so every order waits. |
-| 1:30 | "Only a manager can approve, and the server asks first, because it spends money." | "Approve PO-0003", then type the PO number | **po-card** marked sent, with the expected date |
+| 1:30 | "Only a manager can approve, on Stockroom's own page, so the AI can't do it for them." | "Approve PO-0003", open the link, press **Approve**, then "Show PO-0003" | The approval page, then the **po-card** marked sent, with the expected date |
 | 2:00 | "Deliveries update stock, and late orders are chased." | "PO-0002 arrived, all of it", then "Which orders are late?" | **po-card** received. The list shows what is still overdue. |
 | 2:20 | "Every company's data is walled off, and staff can't approve." | In the staff profile: "Approve PO-0004" | A refusal: only a manager can approve |
 | 2:40 | "It's sold self-serve, per company." | "How much of our plan is used?" | **plan-usage**: this month's calls and import rows against the plan |
@@ -713,7 +785,34 @@ don't nickel-and-dime normal use.
 
 ## 11. Client validation
 
-_(prompt 9: summary of CLIENT.md)_
+Client: Wajeeh, a friend who played the manager of a hardware shop, in his
+own company on the production server, using the Harbor Hardware sample
+(details in [CLIENT.md](CLIENT.md)). He doesn't run a shop, and I couldn't
+find a shop owner to interview, so this tests the product, not its value to
+a real business.
+
+- **First session, 2026-12-19, in claude.ai.** He connected the server
+  himself, upgraded to Starter through Stripe Checkout (test mode), and then
+  ran the stockroom in his own words: what's left, what's low, what a refill
+  costs, and "refill everything thats low on stock". That made PO-0005 and
+  PO-0006 and left out items already on order. He also recorded a sale and
+  placed a bulk order (PO-0007 to PO-0009, $11,110.00), approving and
+  receiving it from the PO cards. The audit log shows 50 calls, with no
+  errors after the upgrade.
+- **Where he got stuck:** the manager step-up (`stockroom:admin`) needed a
+  reconnect he didn't expect; ChatGPT couldn't complete that reconnect;
+  "Compare plans" failed in the chat; the plans page has no buttons. The
+  reorder form resent the same message to the chat six times (a widget
+  bug), and Claude once used a stale stock figure for a sale.
+- **What he asked for that it doesn't do:** customers, selling prices,
+  revenue and profit. These are out of scope and the first item for
+  version 2.
+- **Acceptance tests:** 8 of 8 passed. 7 in his first session (stock left, low
+  items, refill cost, refill what's low, deliveries, approval over the
+  limit, recording a sale), and isolation on 2026-12-22: he added WJ-HOSE-20
+  in his company, and I couldn't find it from mine.
+- **Sign-off:** not given. He said he can't confirm he would use it for a
+  month without real stock to manage.
 
 ## 12. Links
 
@@ -722,11 +821,33 @@ _(prompt 9: summary of CLIENT.md)_
 
 ## 13. Sell the work, not the software
 
-_(a short paragraph: which service I would sell first, to whom, and at what price per result)_
+The first service I would sell is a **weekly reorder, done and checked**, for
+small hardware and general shops. Every Monday by noon the owner gets the
+low and late items, purchase orders drafted at their suppliers' prices with
+nothing ordered twice, any large order waiting for their approval, and a
+short note on what isn't selling. I check it before they see it, and they
+pay **$30 for each weekly reorder they accept**, about $130 a month, plus $50
+once to load their products and prices. The software is included. If they
+don't accept a week's result, they don't pay for it.
+
+I would sell this rather than a $29 plan because a shop owner wants the
+ordering finished, not another tool to learn. It also repeats every week and
+is easy to check. My cost per shop would be about $69 a month: $26 to run
+and support it (the Team costs in section 10: about $23, plus a tenth of the
+$30 fixed cost), and about $43 for my checking, if
+that takes 15 minutes a week at $40 an hour. That leaves about $61, or 47%.
+The checking time is my biggest cost and still a guess, so it is the first
+thing I would measure.
+
+I have not sold this yet. Wajeeh tested the app on sample data and doesn't
+run a shop, and I couldn't find a shop owner to interview. So the next step
+is one real shop, on a one-month pilot. It passes if every weekly reorder is
+ready by Monday noon, the owner accepts at least three of the four, and no
+top seller runs out.
 
 ## 14. Practice questions
 
-Practice: _(my answers)_
+Not written up here. These questions are not graded.
 
 ## Reflection
 

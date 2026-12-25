@@ -189,6 +189,18 @@ async function main(): Promise<void> {
       throw new Error(`Wrangler couldn't set the secret ${name}. Deploy the Worker first, and check you are logged in (npx wrangler whoami).`);
     }
     console.log(`Set the ${deployed.env} Worker's secret ${name}.`);
+    // The graded staging Worker reaches the shared database through
+    // Hyperdrive config learn-mcp-step-20-staging (wrangler.jsonc), which it
+    // uses before the secret, so the config must get the new password too.
+    const stagingHyperdrive = hyperdriveIdFromConfig(target.binding);
+    if (deployed.env === "staging" && stagingHyperdrive) {
+      try {
+        wrangler(["hyperdrive", "update", stagingHyperdrive, "--origin-password", password, "--caching-disabled"]);
+      } catch {
+        throw new Error(`Wrangler couldn't update Hyperdrive config ${stagingHyperdrive}. Check you are logged in (npx wrangler whoami).`);
+      }
+      console.log(`Updated Hyperdrive config ${stagingHyperdrive} with the new password (caching disabled).`);
+    }
     return;
   }
 

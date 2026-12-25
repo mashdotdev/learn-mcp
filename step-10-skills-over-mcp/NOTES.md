@@ -148,6 +148,10 @@ Start a **new chat for each prompt**, with only the Stockroom connector on. The 
 | Inspector + `skills:check`, A | | | | |
 | Inspector + `skills:check`, B | | | | |
 
+## Project defence
+
+- Video: _(link)_
+
 ## Reflection
 
 **What I learned:** I learned how to serve skills through MCP instead of hardcoding all the instructions into the AI agent. I understood the difference between shared skills and company-specific skills, and how to keep each company's private playbook isolated from other companies. I also learned that security isn't just about protecting database records. Even instructions, cached resources and company-specific context need proper access control.

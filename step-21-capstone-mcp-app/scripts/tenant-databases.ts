@@ -23,22 +23,28 @@ export interface TenantDatabase {
   tier: "shared";
   // The owner's connection string's variable, in .dev.vars and .dev.vars.prod.
   ownerUrlVar: string;
-  // The Hyperdrive config's name in Cloudflare. Left out when the database is
-  // reached through the Worker secret <binding>_URL instead (src/db.ts).
+  // The staging Hyperdrive config's name in Cloudflare; production's is the
+  // same name plus "-production" (hyperdriveNameFor). Left out only for a
+  // database reached through a Worker secret <binding>_URL instead.
   hyperdriveName?: string;
 }
 
 export const TENANT_DATABASES: TenantDatabase[] = [
   {
     // Neon project stockroom-inventory: branch staging (.dev.vars) and
-    // branch production (.dev.vars.prod). No Hyperdrive config: the free
-    // plan's 10 are used by the earlier steps, so a Worker secret holds the
-    // connector string.
+    // branch production (.dev.vars.prod), each behind its own Hyperdrive
+    // config with caching off: learn-mcp-step-21 and
+    // learn-mcp-step-21-production.
     binding: "HYPERDRIVE",
     tier: "shared",
     ownerUrlVar: "DATABASE_URL",
+    hyperdriveName: "learn-mcp-step-21",
   },
 ];
+
+// The Hyperdrive config's name for one deployed environment.
+export const hyperdriveNameFor = (db: TenantDatabase, environment: "staging" | "production") =>
+  db.hyperdriveName && (environment === "production" ? `${db.hyperdriveName}-production` : db.hyperdriveName);
 
 // The secret that replaces a Hyperdrive config.
 export const secretVar = (binding: string) => `${binding}_URL`;

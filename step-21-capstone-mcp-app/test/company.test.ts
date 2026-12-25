@@ -7,7 +7,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { createAuth } from "../src/auth";
 import { removeMember as removeMemberFn } from "../src/company";
 import { callTool, type ToolReply } from "./mcp";
-import { browser, type Connection, connectNewUser, setRole } from "./oauth";
+import { browser, type Connection, connectNewUser, decideOnPage, setRole } from "./oauth";
 import { withOwnerDb } from "./owner-db";
 
 const textOf = (reply: ToolReply) => reply.result?.content[0]?.text ?? "";
@@ -93,7 +93,10 @@ describe.skipIf(!env.DATABASE_URL)("company settings", () => {
     expect(first.result?.structuredContent?.settings).toMatchObject({ currency: "EUR", approval_threshold: 0, default_lead_time_days: 7 });
     expect(textOf(first)).toContain("every purchase order needs a manager's approval");
 
-    const change = await callTool(c.token, "update_company_settings", { approval_threshold: 2500.5, default_lead_time_days: 14 });
+    // The approval limit is saved on the approval page, with anything asked
+    // for in the same call.
+    await decideOnPage(c, "update_company_settings", { approval_threshold: 2500.5, default_lead_time_days: 14 });
+    const change = await callTool(c.token, "get_company_settings", {});
     expect(change.result?.structuredContent?.settings).toMatchObject({ currency: "EUR", approval_threshold: 2500.5, default_lead_time_days: 14 });
     expect(textOf(change)).toContain("purchase orders of 2500.50 EUR or more need a manager's approval");
   });
@@ -117,7 +120,7 @@ describe.skipIf(!env.DATABASE_URL)("company settings", () => {
 
   it("reads Neon on every call, with no cache, so a change is seen at once", async () => {
     const c = await newCompany("Fresh Reads");
-    await callTool(c.token, "update_company_settings", { currency: "PKR", approval_threshold: 100000 });
+    await decideOnPage(c, "update_company_settings", { currency: "PKR", approval_threshold: 100000 });
     // Change Neon behind the server's back: the next read sees it.
     await withOwnerDb((db) => db.query("UPDATE company_settings SET approval_threshold = 5 WHERE org_id = $1", [c.orgId]));
     expect((await callTool(c.token, "get_company_settings", {})).result?.structuredContent?.settings).toMatchObject({
@@ -136,7 +139,7 @@ describe.skipIf(!env.DATABASE_URL)("company settings", () => {
   it("never shows one company another's settings", async () => {
     const a = await newCompany("Settings A");
     const b = await newCompany("Settings B");
-    await callTool(a.token, "update_company_settings", { currency: "JPY", approval_threshold: 9 });
+    await decideOnPage(a, "update_company_settings", { currency: "JPY", approval_threshold: 9 });
     const reply = await callTool(b.token, "get_company_settings", { org_id: a.orgId });
     expect(reply.result?.structuredContent?.settings).toBeNull();
     expect(JSON.stringify(reply)).not.toContain("JPY");

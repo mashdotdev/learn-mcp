@@ -50,16 +50,26 @@ export interface SettingsChange {
 // otherwise. A week is a common lead time for small distributors.
 export const FIRST_SAVE_DEFAULTS = { approval_threshold: 0, default_lead_time_days: 7 } as const;
 
+// True if two reads of the settings are the same row, unchanged.
+export function sameSettings(a: Settings | null, b: Settings | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.currency === b.currency && a.approval_threshold === b.approval_threshold && a.default_lead_time_days === b.default_lead_time_days && a.updated_at === b.updated_at;
+}
+
 // Changes some or all of the company's settings, in one transaction. The first
 // time, the currency must be given; the others fall back to FIRST_SAVE_DEFAULTS.
+// With `onlyFrom`, it saves only if the settings are still exactly those
+// (checked under the lock): the approval page's guard against an old link.
 export async function updateSettings(
   ctx: TenantContext,
   change: SettingsChange,
-): Promise<{ ok: true; settings: Settings } | { ok: false; missing: string[] }> {
+  onlyFrom?: { settings: Settings | null },
+): Promise<{ ok: true; settings: Settings } | { ok: false; missing: string[] } | { ok: false; stale: true }> {
   return forTenant(ctx, async (db) => {
     // FOR UPDATE: two managers saving at once queue here instead of one
     // overwriting the other's half-read row.
     const { rows } = await db.query<{ org_id: string }>("SELECT org_id FROM company_settings WHERE org_id = $1 FOR UPDATE", [ctx.orgId]);
+    if (onlyFrom && !sameSettings(await readSettings(db, ctx.orgId), onlyFrom.settings)) return { ok: false as const, stale: true as const };
     if (rows.length === 0) {
       if (change.currency === undefined) return { ok: false as const, missing: ["currency"] };
       await db.query(

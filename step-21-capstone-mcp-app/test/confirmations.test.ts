@@ -11,7 +11,8 @@ import { env, exports } from "cloudflare:workers";
 import type { ServerContext } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vitest";
 import { createAuth, ORG_CLAIM } from "../src/auth";
-import { CONFIRM_KEY, confirmationBinding, confirmationCodec } from "../src/confirm";
+import { CONFIRM_KEY, confirmationBinding, confirmationCodec, LINK_KEY } from "../src/confirm";
+import { deleteCompanyRows } from "./inventory-db";
 import { callTool } from "./mcp";
 import { type Connection, connectNewUser, setRole } from "./oauth";
 
@@ -367,6 +368,26 @@ describe("two-call fallback, for clients without form elicitation", () => {
     const reply = await confirmLater(admin.token, { email: target.email, confirmation_token: requestState, confirm: target.email });
     expect(reply.result?.structuredContent).toEqual({ confirmation_refused: "wrong_path" });
     expect(await isMember(admin.orgId, target.userId)).toBe(true);
+  });
+});
+
+// Decisions that belong on the approval page (test/approval-page.test.ts), in
+// an app that can open a link for the user.
+describe.skipIf(!env.DATABASE_URL)("opening the approval page (URL elicitation)", () => {
+  it("asks the app to open the page, and never takes 'I opened it' as a decision", async () => {
+    const c = await connectNewUser("Link Opener");
+    const url = { elicitation: { url: {} } };
+    const args = { currency: "USD", approval_threshold: 5000 };
+    const first = await call(c.token, "update_company_settings", args, {}, url);
+    expect(first.result?.resultType).toBe("input_required");
+    expect(first.result?.inputRequests?.[LINK_KEY]?.params).toMatchObject({ mode: "url", url: expect.stringContaining("/approve?request=") });
+    for (const [action, says] of [["accept", "hasn't decided there"], ["decline", "didn't open"]] as const) {
+      const retry = await call(c.token, "update_company_settings", args, { requestState: first.result!.requestState, inputResponses: { [LINK_KEY]: { action } } }, url);
+      expect(retry.result?.isError, action).toBe(true);
+      expect(textOf(retry), action).toContain(says);
+    }
+    expect((await callTool(c.token, "get_company_settings", {})).result?.structuredContent).toEqual({ settings: null });
+    await deleteCompanyRows([c.orgId]);
   });
 });
 

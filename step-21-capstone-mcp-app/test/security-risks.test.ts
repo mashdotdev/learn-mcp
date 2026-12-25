@@ -155,16 +155,16 @@ describe("risk 7: one company never reaches another's data", () => {
     const b = await connectNewUser("Risk Seven B");
     await callTool(a.token, "update_company_settings", { currency: "USD" });
     await callTool(b.token, "update_company_settings", { currency: "USD" });
-    const asked = (await callTool(a.token, "update_company_settings", { approval_threshold: 1 }, undefined, { confirm: false })).result?.structuredContent;
+    const asked = (await callTool(a.token, "update_company_settings", { default_lead_time_days: 30 }, undefined, { confirm: false })).result?.structuredContent;
     const replay = await callTool(
       b.token,
       "update_company_settings",
-      { approval_threshold: 1, confirmation_token: asked?.confirmation_token, confirm: asked?.confirm_word },
+      { default_lead_time_days: 30, confirmation_token: asked?.confirmation_token, confirm: asked?.confirm_word },
       undefined,
       { confirm: false },
     );
     expect(replay.result?.isError).toBe(true);
-    expect((await callTool(b.token, "get_company_settings", {})).result?.structuredContent?.settings).toMatchObject({ approval_threshold: 0 });
+    expect((await callTool(b.token, "get_company_settings", {})).result?.structuredContent?.settings).toMatchObject({ default_lead_time_days: 7 });
   });
 
   it("never lists another company", async () => {

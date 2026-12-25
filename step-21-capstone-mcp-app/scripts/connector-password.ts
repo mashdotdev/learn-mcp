@@ -5,17 +5,21 @@
 //
 //   npm run db:connector -- --dev       staging branch: writes the string into
 //                                       .dev.vars (wrangler dev and the tests)
-//   npm run db:connector -- --staging   staging branch: the same, and also sets
-//                                       the staging Worker's secret (the
-//                                       top-level learn-mcp-step-21)
-//   npm run db:connector -- --prod      production branch: sets the production
-//                                       Worker's secret, or creates or updates
-//                                       its Hyperdrive config
-// Deploy a Worker before setting its secret: a secret needs one.
+//   npm run db:connector -- --staging   staging branch: the same, and also
+//                                       creates or updates the staging
+//                                       Hyperdrive config, learn-mcp-step-21
+//   npm run db:connector -- --prod      production branch: creates or updates
+//                                       its Hyperdrive config,
+//                                       learn-mcp-step-21-production
+// A new config's id goes into wrangler.jsonc (the script prints it), then
+// deploy. Updating a config changes the password the deployed Worker uses at
+// once, so a rotation needs no redeploy.
 //
 // Local dev, the tests and the staging Worker share the staging branch and so
 // one connector password. --staging writes both places at once, so rotating
 // it for one never locks out the other.
+//
+// The Worker holds no connection string: the old HYPERDRIVE_URL secret is gone.
 //
 // It connects as the owner. --dev and --staging read the owner string from
 // .dev.vars (or the environment), --prod from .dev.vars.prod (both
@@ -24,14 +28,14 @@
 //
 // The password is never printed, logged or written to a file in git. It
 // exists only in the database, in .dev.vars (gitignored) and in Cloudflare's
-// Hyperdrive config or Worker secret.
+// Hyperdrive config.
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 import pg from "pg";
-import { localConnectionVar, secretVar, TENANT_DATABASES, type TenantDatabase } from "./tenant-databases.ts";
+import { hyperdriveNameFor, localConnectionVar, secretVar, TENANT_DATABASES, type TenantDatabase } from "./tenant-databases.ts";
 
 const ROLE = "stockroom_app";
 
@@ -76,12 +80,17 @@ function setDevVar(key: string, value: string): void {
   writeFileSync(DEV_VARS, updated);
 }
 
-// The id of this binding's Hyperdrive config in wrangler.jsonc, if it has
-// been added.
-function hyperdriveIdFromConfig(binding: string): string | undefined {
+// The id of this binding's Hyperdrive config for one environment in
+// wrangler.jsonc, if it has been added. Staging's binding is at the top level,
+// before "env"; production's is inside "env". Matching only that part of the
+// file keeps a staging id from ever being taken for production's.
+function hyperdriveIdFromConfig(binding: string, environment: "staging" | "production"): string | undefined {
   const config = readFileSync(join(ROOT, "wrangler.jsonc"), "utf8");
+  const envStart = config.indexOf('"env":');
+  if (envStart === -1) throw new Error('wrangler.jsonc has no "env" section.');
+  const part = environment === "production" ? config.slice(envStart) : config.slice(0, envStart);
   // String.raw keeps the backslashes, so \s reaches the RegExp intact.
-  return config.match(new RegExp(String.raw`"binding":\s*"${binding}",\s*"id":\s*"([0-9a-f]{32})"`))?.[1];
+  return part.match(new RegExp(String.raw`"binding":\s*"${binding}",\s*"id":\s*"([0-9a-f]{32})"`))?.[1];
 }
 
 const readVars = (path: string): Record<string, string | undefined> =>
@@ -194,20 +203,22 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Production: Hyperdrive holds the connector's string. Caching stays off,
-  // because the cache doesn't know which company a query ran for (lesson 19.9).
-  const existing = hyperdriveIdFromConfig(target.binding);
+  // Hyperdrive holds the connector's string, one config per environment.
+  // Caching stays off, because the cache doesn't know which company a query
+  // ran for (lesson 19.9).
+  const configName = hyperdriveNameFor(target, deployed.name)!;
+  const existing = hyperdriveIdFromConfig(target.binding, deployed.name);
   try {
     if (existing) {
       wrangler(["hyperdrive", "update", existing, "--origin-password", password, "--caching-disabled"]);
-      console.log(`Updated Hyperdrive config ${existing} with the new password (caching disabled).`);
+      console.log(`Updated Hyperdrive config ${configName} (${existing}) with the new password (caching disabled).`);
     } else {
       const prod = connectorUrl(owner, password, "require", false);
       prod.search = ""; // sslmode goes in its own flag
       const out = wrangler([
         "hyperdrive",
         "create",
-        target.hyperdriveName,
+        configName,
         "--connection-string",
         prod.toString(),
         "--sslmode",
@@ -217,7 +228,7 @@ async function main(): Promise<void> {
       const id = out.match(/"id":\s*"([0-9a-f]{32})"/)?.[1] ?? out.match(/\b([0-9a-f]{32})\b/)?.[1];
       if (!id) throw new Error("Hyperdrive was created, but its id wasn't in Wrangler's output. Run `npx wrangler hyperdrive list`.");
       console.log(
-        `Created Hyperdrive config ${target.hyperdriveName} (caching disabled). Put this id in wrangler.jsonc, binding ${target.binding}: ${id}`,
+        `Created Hyperdrive config ${configName} (caching disabled). Put this id in wrangler.jsonc, ${deployed.name}'s binding ${target.binding}: ${id}`,
       );
     }
   } catch (err) {

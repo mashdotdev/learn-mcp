@@ -6,6 +6,7 @@ import { env, exports } from "cloudflare:workers";
 import { createAuth, ORG_CLAIM } from "../src/auth";
 import { companyUsage } from "../src/company-usage";
 import type { PlanId } from "../src/plans";
+import { callTool, type ToolReply } from "./mcp";
 import { withOwnerDb } from "./owner-db";
 
 // Matches BETTER_AUTH_URL in vitest.config.ts. Requests must come from this
@@ -43,10 +44,12 @@ export function browser(ip = `198.51.100.${++ipCounter % 250}`) {
       form?: Record<string, string>;
       // Return error replies instead of throwing, for tests that expect one.
       allowError?: boolean;
+      // The site the request comes from, for tests that play another one.
+      origin?: string;
     } = {},
   ) {
     const headers: Record<string, string> = {
-      origin: BASE,
+      origin: init.origin ?? BASE,
       "cf-connecting-ip": ip,
       cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join("; "),
     };
@@ -207,4 +210,33 @@ export async function removeMember(c: Connection) {
   )
     .bind(c.userId, c.orgId)
     .run();
+}
+
+// A browser signed in as this user, as a manager's own browser is when they
+// open an approval link.
+export async function signedInBrowser(c: Pick<Connection, "email">) {
+  const call = browser();
+  await call("/api/auth/sign-in/email", { json: { email: c.email, password: "correct-horse-battery" } });
+  return call;
+}
+
+// The sealed request inside the approval link a tool returned.
+export function approvalLinkIn(reply: ToolReply): string {
+  const url = reply.result?.structuredContent?.approve_url;
+  if (typeof url !== "string") throw new Error(`No approval link in ${JSON.stringify(reply)}`);
+  return new URL(url).searchParams.get("request")!;
+}
+
+// Calls a tool whose decision belongs on the approval page, then plays the
+// manager who opens its link, signs in and presses the button. Returns the
+// page's reply; read the result with the get_ tool, as the chat would.
+export async function decideOnPage(
+  c: Connection,
+  tool: "approve_purchase_order" | "update_company_settings",
+  args: Record<string, unknown>,
+  decision: "approve" | "reject" = args.decision === "reject" ? "reject" : "approve",
+) {
+  const link = approvalLinkIn(await callTool(c.token, tool, args));
+  const call = await signedInBrowser(c);
+  return call("/approve/decide", { json: { link, decision, note: args.note } });
 }

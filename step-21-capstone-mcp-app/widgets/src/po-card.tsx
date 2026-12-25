@@ -5,10 +5,9 @@
 // timeline and the lines ordered and received. Two actions, each a call to
 // the same tool the chat would use:
 //   - a manager can approve or reject an order awaiting approval. The tool
-//     asks for confirmation first: in hosts that show the server's form the
-//     host asks; otherwise the tool answers "confirmation required" and the
-//     card asks the user to type the PO number, then calls again with the
-//     token and what they typed. The card never types it for them.
+//     can't decide it: it answers with a link to Stockroom's approval page,
+//     which the card asks the host to open. The manager decides there, and
+//     "Check the order" reads the result.
 //   - anyone can record a delivery against a sent order, with a request_id
 //     kept until it succeeds, so a retry never adds the stock twice.
 // can_approve only decides whether the buttons show. The server checks the
@@ -33,16 +32,27 @@ function readOrder(result: CallToolResult): OrderOutput | null {
   return { order: data.order, lines: data.lines, can_approve: data.can_approve === true };
 }
 
-interface Confirmation {
+// approve_purchase_order's answer while an order still waits: what is being
+// decided, and the approval page's link (null if the host opened it already).
+interface Approval {
   summary: string;
-  confirm_word: string;
-  confirmation_token: string;
+  url: string | null;
 }
 
-function readConfirmation(result: CallToolResult): Confirmation | null {
-  const data = result.structuredContent as Partial<Confirmation & { confirmation_required: boolean }> | undefined;
-  if (data?.confirmation_required !== true || typeof data.confirmation_token !== "string" || typeof data.confirm_word !== "string") return null;
-  return { summary: data.summary ?? "", confirm_word: data.confirm_word, confirmation_token: data.confirmation_token };
+function readApproval(result: CallToolResult): Approval | null {
+  const data = result.structuredContent as { confirmation_required?: unknown; summary?: unknown; approve_url?: unknown } | undefined;
+  if (data?.confirmation_required !== true) return null;
+  return { summary: typeof data.summary === "string" ? data.summary : "", url: typeof data.approve_url === "string" ? data.approve_url : null };
+}
+
+// Asks the host to open the page. Returns what to tell the user if it won't:
+// the link itself, to open by hand.
+async function openPage(app: App, url: string): Promise<string | null> {
+  const refused = await app.openLink({ url }).then(
+    (r) => r.isError === true,
+    () => true,
+  );
+  return refused ? `This app didn't open the page. Open this link yourself: ${url}` : null;
 }
 
 // How each status reads at a glance: icon + word, never colour alone.
@@ -61,13 +71,38 @@ function PoCardApp() {
   const { app, error, toolResult, resultSeq } = useStockroomApp("Stockroom purchase order");
   if (error) return <p className="sr-error">Couldn't connect to the chat app: {error.message}</p>;
   if (!app || !toolResult) return <p className="sr-muted" role="status">Loading the order…</p>;
-  // approve_purchase_order's first answer in hosts without a form: the
-  // model asks the user in the chat, so the card only says it is waiting.
-  if (readConfirmation(toolResult)) return <p className="sr-muted" role="status">Waiting for the user to confirm in the chat.</p>;
+  // approve_purchase_order was called from the chat and the order still waits.
+  const approval = readApproval(toolResult);
+  if (approval) return <Waiting key={resultSeq} app={app} approval={approval} />;
   if (toolResult.isError) return <p className="sr-error" role="alert">{resultText(toolResult)}</p>;
   const first = readOrder(toolResult);
   if (!first) return <p className="sr-muted">{resultText(toolResult)}</p>;
   return <PoCard key={resultSeq} app={app} first={first} />;
+}
+
+// Shown when the chat asked for an approval: there is no order to show yet,
+// only the page to open.
+function Waiting({ app, approval }: { app: App; approval: Approval }) {
+  const [message, setMessage] = useState<string | null>(null);
+  const { url } = approval;
+  return (
+    <div className="po-confirm" role="group" aria-label="Waiting for your decision">
+      <p>{approval.summary}</p>
+      <p className="sr-muted">Nothing changes until you decide on Stockroom's approval page.</p>
+      {url && (
+        <div className="po-actions">
+          <button type="button" className="sr-primary" onClick={async () => setMessage(await openPage(app, url))}>
+            Open the approval page
+          </button>
+        </div>
+      )}
+      {message && (
+        <p className="sr-error" role="alert">
+          {message}
+        </p>
+      )}
+    </div>
+  );
 }
 
 // decided_at is set only by an approval or a rejection (a rejection also
@@ -99,10 +134,8 @@ function PoCard({ app, first }: { app: App; first: OrderOutput }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
-  // Approve or reject, waiting for the typed PO number.
-  const [pending, setPending] = useState<{ decision: "approve" | "reject"; confirmation: Confirmation } | null>(null);
-  const [typed, setTyped] = useState("");
-  const [rejectNote, setRejectNote] = useState("");
+  // Approve or reject was pressed, and the approval page has the decision.
+  const [pending, setPending] = useState<Approval | null>(null);
   // Receiving: what arrived per line, and the request_id for this delivery.
   const [receiving, setReceiving] = useState<Record<string, string> | null>(null);
   const [deliveryId, setDeliveryId] = useState(newRequestId);
@@ -126,28 +159,37 @@ function PoCard({ app, first }: { app: App; first: OrderOutput }) {
     return true;
   }
 
-  async function decide(decision: "approve" | "reject", confirmation?: { token: string; typed: string }) {
+  async function decide(decision: "approve" | "reject") {
     setBusy(true);
     setMessage(null);
     try {
-      const result = await app.callServerTool({
-        name: "approve_purchase_order",
-        arguments: {
-          po_number: o.po_number,
-          decision,
-          ...(decision === "reject" && rejectNote.trim() ? { note: rejectNote.trim() } : {}),
-          ...(confirmation ? { confirmation_token: confirmation.token, confirm: confirmation.typed } : {}),
-        },
-      });
-      const ask = readConfirmation(result);
-      if (ask) {
-        // The server wants the user's say-so: ask here.
-        setPending({ decision, confirmation: ask });
-        setTyped("");
+      const result = await app.callServerTool({ name: "approve_purchase_order", arguments: { po_number: o.po_number, decision } });
+      const approval = readApproval(result);
+      if (!approval) {
+        // Already decided (perhaps by a colleague), expired, or refused.
+        accept(result, decision === "approve" ? "checked the already approved" : "checked the already rejected");
         return;
       }
-      setPending(null);
-      accept(result, decision === "approve" ? "approved" : "rejected");
+      setPending(approval);
+      if (approval.url) setMessage(await openPage(app, approval.url));
+    } catch {
+      setMessage("Couldn't reach the server. Try again in a moment.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Reads the order again after the user has been to the approval page.
+  async function check() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await app.callServerTool({ name: "get_purchase_order", arguments: { po_number: o.po_number } });
+      if (!result.isError && readOrder(result)?.order.status === "awaiting_approval") {
+        setMessage(`${o.po_number} is still waiting. Decide on the approval page, then check again.`);
+        return;
+      }
+      if (accept(result, "used the approval page for")) setPending(null);
     } catch {
       setMessage("Couldn't reach the server. Try again in a moment.");
     } finally {
@@ -265,23 +307,20 @@ function PoCard({ app, first }: { app: App; first: OrderOutput }) {
       {o.decision_note && <p className="po-note">Decision note: {o.decision_note}</p>}
 
       {pending ? (
-        <div className="po-confirm" role="group" aria-label="Confirm">
-          <p>{pending.confirmation.summary}</p>
-          <label>
-            Type {pending.confirmation.confirm_word} to {pending.decision} it
-            <input value={typed} onChange={(e) => setTyped(e.target.value)} disabled={busy} autoComplete="off" />
-          </label>
+        <div className="po-confirm" role="group" aria-label="Decide on the approval page">
+          <p>{pending.summary}</p>
+          <p className="sr-muted">Approve or reject it on Stockroom's approval page, then check it here.</p>
           <div className="po-actions">
-            <button
-              type="button"
-              className="sr-primary"
-              disabled={busy || typed.trim() === ""}
-              onClick={() => decide(pending.decision, { token: pending.confirmation.confirmation_token, typed: typed.trim() })}
-            >
-              {pending.decision === "approve" ? "Approve" : "Reject"} {o.po_number}
+            <button type="button" className="sr-primary" disabled={busy} onClick={check}>
+              Check the order
             </button>
+            {pending.url && (
+              <button type="button" disabled={busy} onClick={async () => setMessage(await openPage(app, pending.url!))}>
+                Open the page again
+              </button>
+            )}
             <button type="button" disabled={busy} onClick={() => setPending(null)}>
-              Keep it waiting
+              Back
             </button>
           </div>
         </div>
@@ -292,15 +331,6 @@ function PoCard({ app, first }: { app: App; first: OrderOutput }) {
               <button type="button" className="sr-primary" disabled={busy} onClick={() => decide("approve")}>
                 Approve
               </button>
-              <input
-                className="po-reject-note"
-                placeholder="Reason for rejecting (optional)"
-                aria-label="Reason for rejecting"
-                maxLength={500}
-                value={rejectNote}
-                onChange={(e) => setRejectNote(e.target.value)}
-                disabled={busy}
-              />
               <button type="button" disabled={busy} onClick={() => decide("reject")}>
                 Reject
               </button>

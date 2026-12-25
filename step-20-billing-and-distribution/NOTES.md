@@ -7,6 +7,7 @@ Live /mcp URL: https://learn-mcp-step-20-staging.mashhoodhussaincr.workers.dev/m
 - Worker `learn-mcp-step-20-staging`, deployed with `npm run deploy:staging`.
 - Neon: project learn-mcp-3, branch `step-20-staging` (shared); project learn-mcp-ent-retailer-3, branch `step-20-staging` (enterprise). All 21 migrations applied.
 - Secrets (`wrangler secret put --env staging`): BETTER_AUTH_SECRET, REQUEST_STATE_KEY, STRIPE_SECRET_KEY (test key), STRIPE_WEBHOOK_SECRET, HYPERDRIVE_URL and HYPERDRIVE_ENT_RETAILER_URL (set by `npm run db:connector -- --staging`).
+- Hyperdrive (2026-12-21): the shared database now goes through Hyperdrive config `learn-mcp-step-20-staging` (Neon's direct endpoint, query caching off, signed in as `stockroom_app`), bound as `HYPERDRIVE` in the staging environment. `src/db.ts` uses the binding before any secret. The enterprise database stays on its secret, because the second Cloudflare account's free plan allows 10 Hyperdrive configs and steps 14 to 20 share it. `npm run db:connector -- --staging` now updates the config along with the secret.
 - Stripe, test mode: a webhook endpoint to `/stripe/webhook` for `checkout.session.completed` and `customer.subscription.created/updated/deleted`. The customer portal allows switching between the three Stockroom prices, which is how an existing subscription changes plan.
 - Scripts run with `--remote` now work on staging by default, or production with `--env production`, and read that environment's D1 and owner strings together.
 

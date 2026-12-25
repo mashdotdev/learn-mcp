@@ -17,7 +17,7 @@ Stockroom Inventory starts from step 20's tenant module, router and tests, with 
 | Neon project `stockroom-inventory`, branch `staging` (local dev, tests, the staging Worker) or `production` | `company_settings`, `audit_log`, `company_plans`, `checkout_sessions`, `stripe_events`, and the inventory tables (`suppliers`, `products`, `supplier_products`, `purchase_orders`, `purchase_order_lines`, `stock_movements`, plus the `stock_on_hand` view, which is `security_invoker` so the same policies apply through it) | `org_id` in every key, forced row-level security, the connector role `stockroom_app` with no `BYPASSRLS` |
 | Durable Object `CompanyUsage` | The company's monthly usage and a copy of its plan | One object per company, named `org:<orgId>` with `tenantObjectName` from the verified company |
 
-The Worker reaches Neon through the `HYPERDRIVE_URL` secret (the connector role on Neon's pooler) rather than a Hyperdrive config, because the free plan's 10 configs are used by earlier steps. Migrations run with the owner's connection string from a git-ignored file (`npm run db:migrate:all`, `db:migrate:all:prod`).
+The Worker reaches Neon only through Hyperdrive, as the connector role: config `learn-mcp-step-21` for the staging branch and `learn-mcp-step-21-production` for production, both with query caching off (a cached result doesn't know which company it was for) and both pointing at Neon's direct endpoint. The Worker holds no connection string. Migrations run with the owner's connection string from a git-ignored file (`npm run db:migrate:all`, `db:migrate:all:prod`).
 
 ## Roles
 
@@ -37,6 +37,8 @@ The company's creator is its first manager (`creatorRole: "manager"` in `src/aut
 ## Confirmations
 
 Changing settings, inviting and removing people are confirmed by the user first (`src/confirm.ts`): an elicitation where the client supports it, or the two-call fallback. Either way the confirmation is sealed with HMAC and bound to the company, the user, the tool, its arguments and an expiry, so a confirmation started in one company, or by a colleague, is refused as `mismatch`.
+
+Approving or rejecting a purchase order, and changing the approval limit, are decided on the approval page instead (`/approve`, `src/approval-page.ts`). The link holds the company and the user, encrypted, so the page never takes a company from the browser, not even the session's active one. Before writing, the page checks that the signed-in user is the link's user and re-reads their membership and role in that company. A's link in B's manager's browser is refused (`test/tenancy/cross-tenant.test.ts`).
 
 ## Billing and usage
 

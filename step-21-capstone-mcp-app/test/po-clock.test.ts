@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { APPROVAL_EXPIRES_AFTER_DAYS, FLAG_AFTER_DAYS_OVERDUE } from "../src/po-rules";
 import { deleteCompanyRows, seedCompany } from "./inventory-db";
 import { callTool, type ToolReply } from "./mcp";
-import { type Connection, connectNewUser, joinCompany } from "./oauth";
+import { type Connection, connectNewUser, decideOnPage, joinCompany } from "./oauth";
 import { withOwnerDb } from "./owner-db";
 
 const textOf = (r: ToolReply) => r.result?.content.map((c) => c.text).join("\n") ?? "";
@@ -88,8 +88,8 @@ describe.skipIf(!env.DATABASE_URL)("the purchase-order clock", { timeout: 120_00
     expect(po.status).toBe("awaiting_approval");
     const n = Number(po.po_number.slice(3));
     await age(n, `created_at = now() - make_interval(days => ${APPROVAL_EXPIRES_AFTER_DAYS}) + interval '1 hour'`);
-    const approved = await callTool(boss.token, "approve_purchase_order", { po_number: po.po_number, decision: "approve" });
-    expect(data(approved)).toMatchObject({ order: { status: "sent" } });
+    const approved = await decideOnPage(boss, "approve_purchase_order", { po_number: po.po_number, decision: "approve" });
+    expect(approved.data).toMatchObject({ status: "sent" });
   });
 
   it("an order overdue by the flag limit or more is flagged, in the order, the list, the counts and the dashboard", async () => {

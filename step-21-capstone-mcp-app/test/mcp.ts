@@ -34,7 +34,9 @@ export async function callTool(
 ): Promise<ToolReply> {
   const reply = await callToolOnce(token, name, args, clientCapabilities);
   const asked = reply.result?.structuredContent;
-  if (!confirm || asked?.confirmation_required !== true) return reply;
+  // An approval link has no token: a call can't confirm it. Tests decide on
+  // the page itself, with decideOnPage() in test/oauth.ts.
+  if (!confirm || asked?.confirmation_required !== true || asked.confirmation_token === undefined) return reply;
   return callToolOnce(token, name, { ...args, confirmation_token: asked.confirmation_token, confirm: asked.confirm_word }, clientCapabilities);
 }
 

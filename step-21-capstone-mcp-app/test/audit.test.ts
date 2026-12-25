@@ -70,7 +70,7 @@ describe.skipIf(!env.DATABASE_URL)("the audit log", () => {
     const invited = `private-${crypto.randomUUID()}@example.com`;
     // Asks to confirm, then (callTool plays the user) confirms.
     // (A first save needs the currency, or it is refused before asking.)
-    await callTool(user.token, "update_company_settings", { currency: "USD", approval_threshold: 1 });
+    await callTool(user.token, "update_company_settings", { currency: "USD", default_lead_time_days: 5 });
     // Takes an email: personal data that must not reach the log.
     await callTool(user.token, "invite_member", { email: invited });
     const rows = await rowsFor(user.orgId, 4);

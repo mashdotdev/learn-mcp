@@ -57,8 +57,9 @@ export default defineConfig({
           // A real database can't be faked here, so this one is the staging
           // branch (see above), or empty to skip the Neon tests.
           DATABASE_URL,
-          // The database is reached through a secret instead of Hyperdrive
-          // (src/db.ts).
+          // A database reached through a secret instead of Hyperdrive (none
+          // today: the HYPERDRIVE binding gets its local string from the
+          // environment variable set above).
           ...Object.fromEntries(
             TENANT_DATABASES.filter((db) => !db.hyperdriveName).map((db) => [localConnectionVar(db), process.env[localConnectionVar(db)]!]),
           ),

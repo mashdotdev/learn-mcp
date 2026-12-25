@@ -22,6 +22,7 @@ import type { CallToolResult } from "@modelcontextprotocol/client";
 import { StrictMode, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { CreatePurchaseOrderArgs, CreatePurchaseOrderOutput, ReorderFormOutput, ReorderItem } from "../../src/tool-shapes.ts";
+import { askOnce } from "./shared/ask-once";
 import { askChat, newRequestId, StatusBadge } from "./shared/badges";
 import { formatAmount, formatCount, roundMoney, statusLabel } from "./shared/format";
 import { resultText, useStockroomApp } from "./shared/use-stockroom-app";
@@ -80,6 +81,10 @@ function ReorderForm({ app, form }: { app: App; form: ReorderFormOutput }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [created, setCreated] = useState<CreatePurchaseOrderOutput | null>(null);
+  // "Show the order" asks the chat once per order (shared/ask-once.ts), and
+  // the button then says so, instead of looking as if nothing happened.
+  const show = useMemo(() => askOnce((text) => askChat(app, text)), [app]);
+  const [shown, setShown] = useState<string | null>(null);
 
   function chooseSupplier(name: string) {
     setSupplier(name);
@@ -166,7 +171,9 @@ function ReorderForm({ app, form }: { app: App; form: ReorderFormOutput }) {
   }
 
   async function openCard(poNumber: string) {
-    setMessage(await askChat(app, `Show purchase order ${poNumber}.`));
+    const error = await show.ask(`Show purchase order ${poNumber}.`);
+    setMessage(error);
+    if (error === null) setShown(poNumber);
   }
 
   if (created) {
@@ -191,8 +198,8 @@ function ReorderForm({ app, form }: { app: App; form: ReorderFormOutput }) {
           </p>
         </div>
         <div className="reorder-actions">
-          <button type="button" onClick={() => openCard(o.po_number)}>
-            Show the order
+          <button type="button" onClick={() => openCard(o.po_number)} disabled={shown === o.po_number}>
+            {shown === o.po_number ? "Shown in the chat" : "Show the order"}
           </button>
           {left > 0 && (
             <button type="button" onClick={orderMore}>

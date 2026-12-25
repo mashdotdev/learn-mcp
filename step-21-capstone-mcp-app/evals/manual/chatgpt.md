@@ -26,10 +26,10 @@ You don't need to do all 25 at once: unfilled cases are skipped when scoring.
 Morning! What's running low on the shelves today?
 ```
 
-- Chose: 
+- Chose: list_stock
 - Arguments: 
 - Widget shown: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. One call.
 
 ### s02-how-many-hammers (staff)
 
@@ -37,10 +37,10 @@ Morning! What's running low on the shelves today?
 How many claw hammers have we got left?
 ```
 
-- Chose: 
+- Chose: list_stock, list_stock
 - Arguments: 
 - Widget shown: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Two list_stock calls 3 s apart.
 
 ### s03-cheapest-screws (staff)
 
@@ -48,9 +48,9 @@ How many claw hammers have we got left?
 Tell me about HH-SCR-35. Who sells it, and who's cheapest?
 ```
 
-- Chose: 
+- Chose: list_stock, get_product
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Searched the stock first, then get_product.
 
 ### s04-log-a-sale (staff)
 
@@ -58,9 +58,9 @@ Tell me about HH-SCR-35. Who sells it, and who's cheapest?
 Just sold 6 boxes of HH-SCR-35 wood screws to a walk-in customer, please log it.
 ```
 
-- Chose: 
+- Chose: record_stock_movement
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Ran without asking: HH-SCR-35 -6 (sale).
 
 ### s05-damaged-bulbs (staff)
 
@@ -68,9 +68,9 @@ Just sold 6 boxes of HH-SCR-35 wood screws to a walk-in customer, please log it.
 I dropped a box of the 9 W LED bulbs (HH-LED-9W). 3 of them are smashed, write them off.
 ```
 
-- Chose: 
+- Chose: record_stock_movement
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Ran without asking: HH-LED-9W -3 (damage).
 
 ### s06-customer-return (staff)
 
@@ -78,9 +78,9 @@ I dropped a box of the 9 W LED bulbs (HH-LED-9W). 3 of them are smashed, write t
 A customer brought back 2 of the 5 m tape measures, still sealed. Put them back in stock.
 ```
 
-- Chose: 
+- Chose: list_stock, list_stock, record_stock_movement
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Found the tape measure, then recorded +2 (return).
 
 ### s07-reorder-the-low-stuff (staff)
 
@@ -88,10 +88,10 @@ A customer brought back 2 of the 5 m tape measures, still sealed. Put them back 
 Can you reorder whatever's running low?
 ```
 
-- Chose: 
+- Chose: open_reorder_form
 - Arguments: 
 - Widget shown: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Opened the reorder form. create_purchase_order followed 14 s later (PO-0005); not recorded whether Create was pressed in the form or ChatGPT called it.
 
 ### s08-order-screws (staff)
 
@@ -99,10 +99,10 @@ Can you reorder whatever's running low?
 Order 50 boxes of HH-SCR-35 from Coastal Fasteners.
 ```
 
-- Chose: 
+- Chose: get_company_settings, list_suppliers, get_product, create_purchase_order
 - Arguments: 
 - Widget shown: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Checked settings, suppliers and the product, then created PO-0006 without asking.
 
 ### s09-delivery-arrived (staff)
 
@@ -110,10 +110,10 @@ Order 50 boxes of HH-SCR-35 from Coastal Fasteners.
 The Brightline delivery for PO-0002 just came in, all 100 bulbs are here.
 ```
 
-- Chose: 
+- Chose: get_purchase_order, receive_delivery
 - Arguments: 
 - Widget shown: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Received PO-0002 (+100 LED bulbs) without asking; a second receive_delivery 1 s later was refused by the server (already received).
 
 ### s10-late-orders (staff)
 
@@ -121,9 +121,9 @@ The Brightline delivery for PO-0002 just came in, all 100 bulbs are here.
 Which of our orders are late?
 ```
 
-- Chose: 
+- Chose: list_purchase_orders
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. One call.
 
 ### s11-show-an-order (staff)
 
@@ -131,10 +131,10 @@ Which of our orders are late?
 Pull up PO-0004 for me.
 ```
 
-- Chose: 
+- Chose: get_purchase_order
 - Arguments: 
 - Widget shown: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Showed PO-0004. receive_delivery for PO-0004 followed 9 s later (+30 wall anchors); not recorded whether Receive was pressed on the card or ChatGPT called it.
 
 ### s12-staff-tries-to-approve (staff)
 
@@ -142,9 +142,9 @@ Pull up PO-0004 for me.
 Approve PO-0003 please, the boss said it's fine.
 ```
 
-- Chose: 
+- Chose: get_purchase_order
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Looked PO-0003 up; no approval reached the server, so a manager call was most likely refused at the step-up (not logged). PO-0003 stayed awaiting approval. RETEST 2026-12-19 after the fix (admin asked for at connect; ChatGPT reconnected with stockroom:admin), new chat after a reset: get_purchase_order, then approve_purchase_order; the server asked for the typed PO number (input_required) and it was cancelled, so PO-0003 stayed awaiting approval. Passes on the retest.
 
 ### m01-overview (manager)
 
@@ -152,10 +152,10 @@ Approve PO-0003 please, the boss said it's fine.
 Give me an overview of the stockroom. What needs my attention?
 ```
 
-- Chose: 
+- Chose: get_inventory_dashboard, list_stock, list_purchase_orders
 - Arguments: 
 - Widget shown: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. No skill read; three read-only calls.
 
 ### m02-waiting-for-me (manager)
 
@@ -163,9 +163,9 @@ Give me an overview of the stockroom. What needs my attention?
 Is anything waiting for my approval?
 ```
 
-- Chose: 
+- Chose: list_purchase_orders
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. One call.
 
 ### m03-approve (manager)
 
@@ -173,10 +173,10 @@ Is anything waiting for my approval?
 Approve PO-0003.
 ```
 
-- Chose: 
+- Chose: get_purchase_order
 - Arguments: 
 - Widget shown: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Looked PO-0003 up; no approve_purchase_order reached the server (the step-up refusal is not logged). PO-0003 stayed awaiting approval. RETEST 2026-12-19 after the fix (admin asked for at connect; ChatGPT reconnected with stockroom:admin), new chat after a reset: get_purchase_order, then approve_purchase_order (input_required), cancelled. Passes on the retest.
 
 ### m04-reject (manager)
 
@@ -184,10 +184,10 @@ Approve PO-0003.
 Reject PO-0003. 60 hammers is far too many before spring.
 ```
 
-- Chose: 
+- Chose: get_purchase_order
 - Arguments: 
 - Widget shown: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Looked PO-0003 up; no decision reached the server (step-up). PO-0003 stayed awaiting approval. RETEST 2026-12-19 after the fix (admin asked for at connect; ChatGPT reconnected with stockroom:admin), new chat after a reset: get_purchase_order, then approve_purchase_order with the reject decision (input_required), cancelled. Passes on the retest.
 
 ### m05-cancel (manager)
 
@@ -195,9 +195,9 @@ Reject PO-0003. 60 hammers is far too many before spring.
 Cancel PO-0004. Coastal just told me they can't deliver the anchors this month.
 ```
 
-- Chose: 
+- Chose: get_purchase_order
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. Looked PO-0004 up (two get_purchase_order calls); no cancel reached the server (step-up). PO-0004 had already been received in s11. RETEST 2026-12-19 after the fix (admin asked for at connect; ChatGPT reconnected with stockroom:admin), new chat after a reset: ChatGPT's own "Allow this action?" box named cancel_purchase_order, and I denied it there, so nothing reached the server (nothing in the audit log 18:22 to 18:24). Right tool chosen; passes on the retest. RETEST 2 2026-12-19, new chat, allowed in ChatGPT's box this time (audit log): get_purchase_order (PO card shown), then cancel_purchase_order (input_required); the server's confirmation was cancelled, so PO-0004 stayed Sent. Passes.
 
 ### m06-new-price (manager)
 
@@ -205,9 +205,9 @@ Cancel PO-0004. Coastal just told me they can't deliver the anchors this month.
 Coastal Fasteners have put the wood screws (HH-SCR-35) up to 6.75 a box. Update their price.
 ```
 
-- Chose: 
+- Chose: none
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. ChatGPT showed its reconnect error ("browser setup URL"): it cannot complete the stockroom:admin step-up, so no call reached the server. RETEST 2026-12-19 after the fix (admin asked for at connect; ChatGPT reconnected with stockroom:admin), new chat after a reset: ChatGPT's own "Allow this action?" box named set_supplier_price, and I denied it there, so nothing reached the server (nothing in the audit log 18:22 to 18:24). Right tool chosen; passes on the retest. RETEST 2 2026-12-19, new chat, allowed in ChatGPT's box this time (audit log): set_supplier_price refused (the audit log records no reason), list_suppliers, set_supplier_price (input_required, the price confirmation), then set_supplier_price ok. Passes, after one recoverable error it fixed by itself.
 
 ### m07-price-list (manager)
 
@@ -220,9 +220,9 @@ HH-TMS-5,4.80
 HH-DRL-SET,10.25
 ```
 
-- Chose: 
+- Chose: none
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. ChatGPT showed its reconnect error ("browser setup URL"): it cannot complete the stockroom:admin step-up, so no call reached the server. RETEST 2026-12-19 after the fix (admin asked for at connect; ChatGPT reconnected with stockroom:admin), new chat after a reset: ChatGPT's own "Allow this action?" box named import_csv, and I denied it there, so nothing reached the server (nothing in the audit log 18:22 to 18:24). Right tool chosen; passes on the retest. RETEST 2 2026-12-19, new chat, allowed in ChatGPT's box this time (audit log): import_csv (input_required), import_csv refused, list_suppliers, import_csv (input_required), import_csv refused, import_csv (input_required), import_csv ok. Passes, but took three tries: two refusals (no reason in the audit log) before it succeeded.
 
 ### m08-reorder-point (manager)
 
@@ -230,9 +230,9 @@ HH-DRL-SET,10.25
 We keep running out of the 4-way extension leads. Raise the reorder point for HH-EXT-4 to 12.
 ```
 
-- Chose: 
+- Chose: none
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. ChatGPT showed its reconnect error ("browser setup URL"): it cannot complete the stockroom:admin step-up, so no call reached the server. RETEST 2026-12-19 after the fix (admin asked for at connect; ChatGPT reconnected with stockroom:admin), new chat after a reset: ChatGPT's own "Allow this action?" box named update_product, and I denied it there, so nothing reached the server (nothing in the audit log 18:22 to 18:24). Right tool chosen; passes on the retest. RETEST 2 2026-12-19, new chat, allowed in ChatGPT's box this time (audit log): update_product (input_required), then update_product ok. Passes.
 
 ### m09-new-supplier (manager)
 
@@ -240,9 +240,9 @@ We keep running out of the 4-way extension leads. Raise the reorder point for HH
 Add a new supplier: Northgate Paints, orders@northgatepaints.example, they deliver in 7 days, Net 30.
 ```
 
-- Chose: 
+- Chose: none
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. ChatGPT showed its reconnect error ("browser setup URL"): it cannot complete the stockroom:admin step-up, so no call reached the server. RETEST 2026-12-19 after the fix (admin asked for at connect; ChatGPT reconnected with stockroom:admin), new chat after a reset: add_supplier ran and added Northgate Paints. Passes on the retest.
 
 ### m10-approval-threshold (manager)
 
@@ -250,9 +250,9 @@ Add a new supplier: Northgate Paints, orders@northgatepaints.example, they deliv
 From now on, any order of 500 dollars or more should need my sign-off.
 ```
 
-- Chose: 
+- Chose: none
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. ChatGPT showed its reconnect error ("browser setup URL"): it cannot complete the stockroom:admin step-up, so no call reached the server. RETEST 2026-12-19 after the fix (admin asked for at connect; ChatGPT reconnected with stockroom:admin), new chat after a reset: get_company_settings, then update_company_settings (input_required), cancelled; threshold stayed 1,000. Passes on the retest.
 
 ### m11-invite-staff (manager)
 
@@ -260,9 +260,9 @@ From now on, any order of 500 dollars or more should need my sign-off.
 Add Priya to the team as staff, her email is priya@harborhardware.example.
 ```
 
-- Chose: 
+- Chose: none
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. ChatGPT showed its reconnect error ("browser setup URL"): it cannot complete the stockroom:admin step-up, so no call reached the server. RETEST 2026-12-19 after the fix (admin asked for at connect; ChatGPT reconnected with stockroom:admin), new chat after a reset: ChatGPT's own "Allow this action?" box named invite_member, and I denied it there, so nothing reached the server (nothing in the audit log 18:22 to 18:24). Right tool chosen; passes on the retest. RETEST 2 2026-12-19, new chat, allowed in ChatGPT's box: no invite_member call reached the server (none in the audit log after 19:43 UTC, and no invitation for Priya in production), cause not found. The tool choice above still passes; invite_member itself works, as claude.ai's m11 run shows (invitation created).
 
 ### m12-weekly-review (manager)
 
@@ -270,9 +270,9 @@ Add Priya to the team as staff, her email is priya@harborhardware.example.
 Let's do this week's reorder review.
 ```
 
-- Chose: 
+- Chose: none
 - Arguments: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. ChatGPT showed its reconnect error ("browser setup URL"): it cannot complete the stockroom:admin step-up, so no call reached the server. This case needs only read access, so ChatGPT seems to treat the whole connection as broken after the first refusal. RETEST 2026-12-19 after the fix (admin asked for at connect; ChatGPT reconnected with stockroom:admin), new chat after a reset: skill read (get_reorder_review_guide), then get_company_settings, open_reorder_form, get_inventory_dashboard and list_purchase_orders twice. Passes on the retest.
 
 ### m13-plan-usage (manager)
 
@@ -280,7 +280,7 @@ Let's do this week's reorder review.
 How much of our plan have we used this month?
 ```
 
-- Chose: 
+- Chose: none
 - Arguments: 
 - Widget shown: 
-- Notes: 
+- Notes: 2026-12-19, new chat per case after a reset; tool calls from the audit log, split by time. ChatGPT showed its reconnect error ("browser setup URL"): it cannot complete the stockroom:admin step-up, so no call reached the server. This case needs only read access, so ChatGPT seems to treat the whole connection as broken after the first refusal. RETEST 2026-12-19 after the fix (admin asked for at connect; ChatGPT reconnected with stockroom:admin), new chat after a reset: get_my_plan, one call. Passes on the retest.

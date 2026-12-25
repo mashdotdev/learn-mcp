@@ -39,12 +39,15 @@ export type Scope = (typeof SCOPE)[keyof typeof SCOPE];
 export const OAUTH_SCOPES = ["openid", "profile", "email", "offline_access", SCOPE.read, SCOPE.write, SCOPE.admin];
 
 // What a client asks for when it first connects: the 401 challenge names
-// these, and the protected-resource metadata lists our two. Admin is left
-// out on purpose (scope minimisation): the first admin tool a user calls
-// answers 403 insufficient_scope, and the client asks them to approve admin
-// access then (step-up). offline_access keeps the connection alive past the
-// one-hour access token, as before.
-export const CONNECT_SCOPES = ["offline_access", SCOPE.read, SCOPE.write];
+// these, and the discovery documents list them. Admin is included. It used
+// to be left out (scope minimisation, with admin asked for by a step-up on
+// the first manager tool), but the step 21 eval pass found that ChatGPT
+// can't complete that step-up, so no manager could approve, cancel or
+// change anything there. A scope never grants a role: a staff member's
+// token with stockroom:admin is still refused by the role check in every
+// manager tool, and the step-up path still works for a token without admin.
+// offline_access keeps the connection alive past the one-hour access token.
+export const CONNECT_SCOPES = ["offline_access", SCOPE.read, SCOPE.write, SCOPE.admin];
 
 // The scope each tool needs. tools/call is refused before the handler runs
 // if the token lacks it. A tool missing from this table can't be registered

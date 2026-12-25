@@ -6,6 +6,7 @@
 //   /accept-invitation  join a company a manager invited you to (step 7)
 //   /plans              the three plans and how to upgrade (step 20)
 //   /billing/done       where Stripe Checkout sends a payer back (step 20)
+//   /approve            a manager decides an order or a new approval limit
 //
 // Better Auth redirects to each page with a signed copy of the OAuth request
 // in the query string. The page sends that back unchanged as oauth_query, and
@@ -241,6 +242,110 @@ const PAGES: Record<string, { title: string; body: string; script: string }> = {
         } catch (err) { errorBox.textContent = err.message; }
       };
       load();`,
+  },
+  // Step 21: where a manager approves or rejects a purchase order, or saves a
+  // new approval limit. The tools only make the link (src/confirm.ts); the
+  // decision is this page's button, checked in src/approval-page.ts. Names and
+  // notes come from the database, so they are shown with textContent only.
+  "/approve": {
+    title: "Approve in Stockroom Inventory",
+    body: `
+      <h1 id="heading">Your approval is needed</h1>
+      <div id="signin" hidden>
+        <p class="muted" id="signin-why">Sign in to Stockroom to see what is waiting for you.</p>
+        <form id="form">
+          <label>Email <input name="email" type="email" autocomplete="email" required></label>
+          <label>Password <input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+          <button>Sign in</button>
+        </form>
+      </div>
+      <div id="review" hidden>
+        <p class="muted" id="who"></p>
+        <p id="summary"></p>
+        <table id="details"></table>
+        <p id="order-note"></p>
+        <p class="muted" id="asked"></p>
+        <div id="buttons">
+          <label id="note-row">Note (optional) <input id="note" maxlength="500"></label>
+          <button id="yes"></button>
+          <button id="no" class="secondary"></button>
+        </div>
+      </div>
+      <p id="done" role="status" hidden></p>`,
+    script: `
+      const link = new URLSearchParams(location.search).get("request") || "";
+      const el = (id) => document.getElementById(id);
+      const show = (id) => { for (const s of ["signin", "review", "done"]) el(s).hidden = s !== id; };
+      const finish = (text) => { el("done").textContent = text; show("done"); };
+      const BACK = " You can close this tab and go back to your chat.";
+      async function send(step, body) {
+        const res = await fetch("/approve/" + step, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ link, ...body }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) return data;
+        if (data.code === "sign_in" || data.code === "wrong_account") {
+          el("signin-why").textContent = data.message;
+          show("signin");
+          return null;
+        }
+        throw new Error(data.message || "Something went wrong. Please try again.");
+      }
+      function addRow(cells, tag) {
+        const row = document.createElement("tr");
+        for (const text of cells) {
+          const cell = document.createElement(tag);
+          cell.textContent = text;
+          row.append(cell);
+        }
+        el("details").append(row);
+      }
+      let isOrder = true;
+      async function load() {
+        el("error").textContent = "";
+        const data = await send("view", {});
+        if (!data) return;
+        isOrder = data.kind === "order";
+        el("heading").textContent = data.heading;
+        el("who").textContent = data.company + " · signed in as " + data.email;
+        el("summary").textContent = data.summary;
+        el("details").textContent = "";
+        addRow(data.columns, "th");
+        for (const row of data.rows) addRow(row, "td");
+        el("order-note").textContent = data.order_note ? "Note on the order: " + data.order_note : "";
+        el("asked").textContent = data.asked;
+        el("note").value = data.note || "";
+        el("note-row").hidden = !isOrder;
+        el("yes").textContent = data.yes;
+        el("no").textContent = data.no;
+        el("buttons").hidden = !data.can_decide;
+        show("review");
+      }
+      async function decide(decision) {
+        el("error").textContent = "";
+        el("yes").disabled = el("no").disabled = true;
+        try {
+          const data = await send("decide", isOrder ? { decision, note: el("note").value } : { decision });
+          if (data) finish(data.message + BACK);
+        } catch (err) {
+          el("error").textContent = err.message;
+        } finally {
+          el("yes").disabled = el("no").disabled = false;
+        }
+      }
+      el("yes").onclick = () => decide("approve");
+      // Keeping the settings needs no call: nothing changes.
+      el("no").onclick = () => (isOrder ? decide("reject") : finish("Nothing was changed." + BACK));
+      el("form").onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await post("/sign-in/email", { email: e.target.email.value, password: e.target.password.value }, false);
+          await load();
+        } catch (err) { el("error").textContent = err.message; }
+      };
+      load().catch((err) => { el("error").textContent = err.message; });`,
   },
 };
 

@@ -27,9 +27,10 @@ DATABASE_URL=postgresql://neondb_owner:password@ep-example-pooler.us-east-1.aws.
 # The CONNECTOR's connection string (role stockroom_app, migration 0001), used
 # by `npm run dev` and the tests. Don't write it by hand:
 # `npm run db:connector -- --dev` sets the role's password on the staging
-# branch and writes this line (--staging also sets the staging Worker's
-# secret of the same name). There is no Hyperdrive config: see src/db.ts.
-HYPERDRIVE_URL=postgresql://stockroom_app:password@ep-example-pooler.us-east-1.aws.neon.tech/neondb?sslmode=verify-full
+# branch and writes this line (--staging also updates the staging Hyperdrive
+# config, learn-mcp-step-21). It is the local stand-in for the HYPERDRIVE
+# binding, so it uses Neon's DIRECT endpoint (no -pooler), as Hyperdrive does.
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://stockroom_app:password@ep-example.us-east-1.aws.neon.tech/neondb?sslmode=verify-full
 
 # --- Environments --------------------------------------------------------------
 # Two deployed environments, each with its own D1 and Neon branch:

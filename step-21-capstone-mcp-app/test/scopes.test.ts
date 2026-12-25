@@ -201,15 +201,15 @@ describe("scopes for other methods", () => {
 });
 
 describe("discovery", () => {
-  it("advertises read and write, but not admin, so clients connect with the least they need", async () => {
+  it("advertises read, write and admin, so clients without a working step-up (ChatGPT) still get manager tools", async () => {
     const resource = (await (await exports.default.fetch(`${BASE}/.well-known/oauth-protected-resource`)).json()) as {
       scopes_supported?: string[];
     };
-    expect(resource.scopes_supported).toEqual([SCOPE.read, SCOPE.write]);
+    expect(resource.scopes_supported).toEqual([SCOPE.read, SCOPE.write, SCOPE.admin]);
     const issuer = (await (await exports.default.fetch(`${BASE}/.well-known/oauth-authorization-server/api/auth`)).json()) as {
       scopes_supported?: string[];
     };
-    expect(issuer.scopes_supported).not.toContain(SCOPE.admin);
+    expect(issuer.scopes_supported).toContain(SCOPE.admin);
   });
 });
 

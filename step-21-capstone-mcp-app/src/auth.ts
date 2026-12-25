@@ -172,9 +172,9 @@ export function createAuth(env: AuthEnv) {
         // a token actually gets is what the client asks for and the user
         // approves on the consent page.
         clientRegistrationDefaultScopes: OAUTH_SCOPES,
-        // What the discovery documents list: read and write, not admin.
-        // Clients ask for admin only when an admin tool challenges for it
-        // (MCP's scope-minimisation guidance: don't advertise everything).
+        // What the discovery documents list: read, write and admin, the
+        // scopes a client asks for at connect (see CONNECT_SCOPES for why
+        // admin is no longer left to a step-up).
         advertisedMetadata: { scopes_supported: ["openid", ...CONNECT_SCOPES] },
         // Our pages (src/pages.ts). Better Auth redirects to them with a
         // signed copy of the authorization request in the query string.
