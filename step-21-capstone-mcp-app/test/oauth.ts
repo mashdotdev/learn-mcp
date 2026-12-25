@@ -169,14 +169,19 @@ export async function connectNewUser(
 // Records a plan for a company in Neon, as the Stripe webhook would, and
 // gives the company's usage object the same copy, so its first call doesn't
 // spend a Neon round trip reading it back.
+//
+// Without DATABASE_URL (CI, a fresh clone) only the usage object gets the plan:
+// the check reads it first, so tests that need no other business data still run.
 export async function givePlan(orgId: string, plan: PlanId, status = "active") {
-  await withOwnerDb((db) =>
-    db.query(
-      `INSERT INTO company_plans (org_id, plan_id, status) VALUES ($1, $2, $3)
-       ON CONFLICT (org_id) DO UPDATE SET plan_id = EXCLUDED.plan_id, status = EXCLUDED.status, updated_at = now()`,
-      [orgId, plan, status],
-    ),
-  );
+  if (env.DATABASE_URL) {
+    await withOwnerDb((db) =>
+      db.query(
+        `INSERT INTO company_plans (org_id, plan_id, status) VALUES ($1, $2, $3)
+         ON CONFLICT (org_id) DO UPDATE SET plan_id = EXCLUDED.plan_id, status = EXCLUDED.status, updated_at = now()`,
+        [orgId, plan, status],
+      ),
+    );
+  }
   await companyUsage({ orgId }).setPlan(plan, status);
 }
 

@@ -149,7 +149,8 @@ describe("scopes per tool", () => {
 
   it("lets a read-write connection read, and steps up to stockroom:admin for every manager tool", async () => {
     const { token } = await connectNewUser("Read Write", READ_WRITE);
-    const read = await callTool(token, "get_company_settings");
+    // Reads D1 only, so this also runs in CI, without Neon.
+    const read = await callTool(token, "list_my_companies");
     expect(read.status).toBe(200);
     expect((await replyOf(read)).result?.isError).toBeFalsy();
     for (const [tool, scope] of Object.entries(TOOL_SCOPES)) {
@@ -177,7 +178,7 @@ describe("scopes per tool", () => {
 
   it("lets a manager with stockroom:admin use a manager tool", async () => {
     const manager = await connectNewUser("Scoped Manager");
-    const reply = await replyOf(await callTool(manager.token, "update_company_settings", { currency: "USD" }));
+    const reply = await replyOf(await callTool(manager.token, "invite_member", { email: "someone@example.com" }));
     // Past the scope and role checks: the tool now asks the user to confirm
     // (the two-call fallback, since this request declares no elicitation).
     const text = reply.result?.content?.map((c) => c.text).join("\n") ?? "";

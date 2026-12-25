@@ -41,6 +41,8 @@ async function readFile(uri: string, as = token) {
   return callMethod<{ contents: { uri: string; mimeType?: string; text?: string }[] }>(as, "resources/read", { uri }, uri);
 }
 
+// Listing or reading skills looks up the company's playbook in Neon, so those
+// tests are skipped without DATABASE_URL.
 describe("skills over MCP", () => {
   it("declares the extension, with resources, in server/discover", async () => {
     const { result, error } = await callMethod<{ capabilities: Record<string, Record<string, unknown>> }>(token, "server/discover");
@@ -49,7 +51,7 @@ describe("skills over MCP", () => {
     expect(result?.capabilities.resources).toBeDefined();
   });
 
-  it("lists the shared weekly-reorder-review skill, privately cached", async () => {
+  it.skipIf(!env.DATABASE_URL)("lists the shared weekly-reorder-review skill, privately cached", async () => {
     const { result } = await callMethod<{ skills: SkillEntry[]; cacheScope: string; ttlMs: number }>(token, "skills/list");
     expect(result?.cacheScope).toBe("private");
     expect(result?.ttlMs).toBe(60_000);
@@ -60,14 +62,14 @@ describe("skills over MCP", () => {
     expect((skill?.resources as { uri: string }[]).map((r) => r.uri).sort()).toEqual([REVIEW_TEMPLATE_URI, WEEKLY_REORDER_REVIEW_URI].sort());
   });
 
-  it("gets the same entry with skills/get", async () => {
+  it.skipIf(!env.DATABASE_URL)("gets the same entry with skills/get", async () => {
     const listed = await callMethod<{ skills: SkillEntry[] }>(token, "skills/list");
     const { result } = await callMethod<{ skill: SkillEntry; cacheScope: string }>(token, "skills/get", { uri: WEEKLY_REORDER_REVIEW_URI });
     expect(result?.cacheScope).toBe("private");
     expect(result?.skill).toEqual(listed.result?.skills.find((s) => s.uri === WEEKLY_REORDER_REVIEW_URI));
   });
 
-  it("serves every file exactly as its digest and size say, as a host verifies before loading", async () => {
+  it.skipIf(!env.DATABASE_URL)("serves every file exactly as its digest and size say, as a host verifies before loading", async () => {
     const { result } = await callMethod<{ skill: SkillEntry }>(token, "skills/get", { uri: WEEKLY_REORDER_REVIEW_URI });
     const files = result?.skill.resources as { uri: string; digest: string; size: number }[];
     expect(files).toHaveLength(2);
@@ -80,7 +82,7 @@ describe("skills over MCP", () => {
     }
   });
 
-  it("serves SKILL.md with matching frontmatter, a link to its template, and only tools that exist", async () => {
+  it.skipIf(!env.DATABASE_URL)("serves SKILL.md with matching frontmatter, a link to its template, and only tools that exist", async () => {
     const text = (await readFile(WEEKLY_REORDER_REVIEW_URI)).result?.contents[0]?.text ?? "";
     expect(text).toMatch(/^---\r?\nname: weekly-reorder-review\r?\n/);
     expect(text).toContain("](references/review-template.md)");
@@ -92,7 +94,7 @@ describe("skills over MCP", () => {
     for (const tool of named) expect(names.has(tool), tool).toBe(true);
   });
 
-  it("answers an unknown skill with the spec's -32602, and an unknown file as not found", async () => {
+  it.skipIf(!env.DATABASE_URL)("answers an unknown skill with the spec's -32602, and an unknown file as not found", async () => {
     const get = await callMethod(token, "skills/get", { uri: `${SKILL_URI_ROOT}no-such-skill/SKILL.md` });
     expect(get.error?.code).toBe(-32602);
     const read = await readFile(`${SKILL_URI_ROOT}weekly-reorder-review/secrets.md`);
@@ -100,7 +102,7 @@ describe("skills over MCP", () => {
     expect(read.error).toBeDefined();
   });
 
-  it("lists SKILL.md in resources/list, for clients without the extension", async () => {
+  it.skipIf(!env.DATABASE_URL)("lists SKILL.md in resources/list, for clients without the extension", async () => {
     const { result } = await callMethod<{ resources: { uri: string; mimeType?: string }[] }>(token, "resources/list");
     expect(result?.resources).toContainEqual(expect.objectContaining({ uri: WEEKLY_REORDER_REVIEW_URI, mimeType: "text/markdown" }));
   });

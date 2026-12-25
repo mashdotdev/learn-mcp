@@ -145,7 +145,8 @@ describe("through /mcp", () => {
 
   it("refuses a manager tool to a demoted manager on their next call, with the same token", async () => {
     const user = await connectNewUser("Dee Demoted");
-    expect((await callTool(user.token, "get_company_settings", {})).result?.isError).toBeFalsy();
+    // Reads D1 only, so this also runs in CI, without Neon.
+    expect((await callTool(user.token, "list_my_companies", {})).result?.isError).toBeFalsy();
     await setRole(user, "staff");
     const reply = await callTool(user.token, "update_company_settings", { approval_threshold: 100 }, undefined, { confirm: false });
     expect(reply.result?.isError).toBe(true);

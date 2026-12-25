@@ -1,4 +1,5 @@
 // Step 9: widget links checked the way a host sees them.
+import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { callMethod } from "./mcp";
 import { connectNewUser } from "./oauth";
@@ -34,7 +35,7 @@ describe("widget links", () => {
     }
   });
 
-  it("serves every linked widget as an MCP App resource", async () => {
+  it.skipIf(!env.DATABASE_URL)("serves every linked widget as an MCP App resource", async () => {
     const { result } = await callMethod<{ resources: { uri: string; mimeType?: string }[] }>(token, "resources/list");
     for (const uri of new Set(Object.values(LINKS))) {
       const listed = result!.resources.find((r) => r.uri === uri);

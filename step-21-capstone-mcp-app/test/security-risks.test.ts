@@ -139,7 +139,7 @@ describe("risk 6: one company's use is bounded by its plan", () => {
     expect(reply.result?.content[0]?.text).toMatch(/limit/i);
   });
 
-  it("refuses work for a company with no plan", async () => {
+  it.skipIf(!env.DATABASE_URL)("refuses work for a company with no plan", async () => {
     const user = await connectNewUser("Risk Six No Plan", undefined, { plan: null });
     const reply = await callTool(user.token, "get_company_settings", {});
     expect(reply.result?.isError).toBe(true);
@@ -150,7 +150,7 @@ describe("risk 6: one company's use is bounded by its plan", () => {
 
 describe("risk 7: one company never reaches another's data", () => {
   // More: test/tenancy/cross-tenant.test.ts and test/confirmations.test.ts.
-  it("refuses a confirmation sealed for company A when a manager of company B sends it", async () => {
+  it.skipIf(!env.DATABASE_URL)("refuses a confirmation sealed for company A when a manager of company B sends it", async () => {
     const a = await connectNewUser("Risk Seven A");
     const b = await connectNewUser("Risk Seven B");
     await callTool(a.token, "update_company_settings", { currency: "USD" });
