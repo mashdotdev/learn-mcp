@@ -128,7 +128,8 @@ jobs:
       - if: steps.gate.outputs.run == 'true'
         name: Read the baseline
         id: baseline
-        run: echo "passed=$(grep -A2 '^## Part 1: choice only' evals/RESULTS.md 2>/dev/null | grep -oE '\*\*[0-9]+ of' | grep -oE '[0-9]+' | head -1)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "passed=$(grep -A2 '^## Part 1: choice only' evals/RESULTS.md 2>/dev/null | grep -oE '\*\*[0-9]+ of' | grep -oE '[0-9]+' | head -1)" >> "$GITHUB_OUTPUT"
       # Choice only: nothing runs against staging's data but tools/list.
       - if: steps.gate.outputs.run == 'true'
         run: npm run evals -- --part choice
