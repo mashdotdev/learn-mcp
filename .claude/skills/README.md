@@ -19,15 +19,11 @@ folders and update the commit hash above.
 `McpAgent` class, which Cloudflare has since deprecated. The bootcamp steps use the stateless
 `createMcpHandler` instead, and their prompts say so; follow the step prompts where they differ.
 
-## karpathy-guidelines (vendored)
+## The bootcamp's own skills
 
-`karpathy-guidelines` is copied unchanged from
-[`multica-ai/andrej-karpathy-skills`](https://github.com/multica-ai/andrej-karpathy-skills)
-(`skills/karpathy-guidelines`), at commit `2c606141936f1eeef17fa3043a72095b4765b9c2` (2026-04-20). It is licensed under MIT
-(declared in its `SKILL.md` frontmatter; the upstream repo ships no separate `LICENSE` file).
-
-It is a short set of coding guidelines: think before coding, simplicity first, surgical changes,
-goal-driven execution. Claude loads it when writing, reviewing or refactoring code.
-
-To update, copy `skills/karpathy-guidelines/SKILL.md` from a newer commit of that repo and update
-the commit hash above.
+`work-checker` and `practice-questions` are copies of the bootcamp's own skills in [`skills/`](../../skills/),
+which is their source. They are here so that the Code tab of Claude Desktop, the `claude` CLI and cloud
+sessions on your fork have them already. Claude project threads and the chat tab don't load this folder,
+so learners upload `skills/work-checker-skill.zip` and `skills/practice-questions-skill.zip` to their Claude
+account once ([Step 00, instruction 2](../../step-00-readiness-check/README.md#build-it-with-claude-code)).
+Edit them in `skills/`, never here, then copy them over and rebuild the zips.
